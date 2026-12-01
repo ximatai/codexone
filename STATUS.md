@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.58](https://github.com/ximatai/codexone/releases/tag/v1.26.58)**（2026-11-26），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.60](https://github.com/ximatai/codexone/releases/tag/v1.26.60)**（2026-12-01），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.60 将数据 HTTP 正文读取的默认空闲期限延长至 20 秒，开放上传空闲、上传总期限和数据面上游建连期限的启动配置，并将 Responses WebSocket 中断确认归入已知协议观测。见[发布说明](CHANGELOG.md)。
 
 v1.26.58 对齐了 Codex CLI 0.172.0 对无状态上游过载和开支上限的错误识别。网关分别返回 503 和 429，并保留原始错误码和有效的重试提示。见[发布说明](CHANGELOG.md)。
 
