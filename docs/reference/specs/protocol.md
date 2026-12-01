@@ -35,7 +35,7 @@
 
 默认无输出也不等于可重试。未发送请求可有限重选；适配器明确证明未执行的拒绝可按总 deadline/attempt 预算重试；已发送后断线/超时、已返回 ID 或语义输出一律不透明重放。跨账号还需全部引用无归属冲突且主体允许。旧凭证 401 只有明确拒绝未执行时，单飞刷新后最多重试一次；429 尊重 Retry-After，固定谱系不跨账号。一般重试有独立 attempt 和上游成本记录。压缩 HTTP 的输出前 415 协商失败是例外：同账号、同 attempt，以原唯一编码 Data 明文重发且仅一次，不计协商拒绝的健康惩罚或 unknown；400、其他状态、断开与超时不因此重发。
 
-Rust 数据面 HTTP 在 TCP 建连失败后可在原有 10 秒连接预算及执行总期限内退避重试，最多三次重拨。使用显式代理时始终拨同一代理。代理 CONNECT、TLS 和首次 HTTP 派发都在 TCP 建连成功后进行，三者的失败不触发拨号重试。取消也会结束退避等待。
+Rust 数据面 HTTP 在 TCP 建连失败后可在 `upstreamConnectTimeoutSeconds` 建连预算（默认 10 秒，1—60 秒）及执行总期限内退避重试，最多三次重拨。使用显式代理时始终拨同一代理。代理 CONNECT、TLS 和首次 HTTP 派发都在 TCP 建连成功后进行，三者的失败不触发拨号重试。取消也会结束退避等待。
 
 排队、连接/TLS、响应头、首语义事件、活跃进展、下游写、总 turn 和连接寿命分别限时。下游连接关闭即使上游静默也必须触发取消；图片/思考可有较长 idle 策略，但不延长慢消费者期限。单调时钟用于 deadline，UTC 用于账期。
 
@@ -65,7 +65,7 @@ edits 必须支持已验证 Desktop 参考图编辑契约所需的图片输入�
 
 单身份 Key 先验证，再由应用层按模型与每个硬引用的主体/命名空间/身份判定准入。模型目录仅列可信配置允许的模型。`/v1` 与 `/backend-api/codex` 的显式 HTTP 路由共用同一授权和执行用例，不做任意后缀匹配；尾斜杠未定义时明确拒绝。HTTP 请求以 `application/json` 输入，不接受压缩请求体；字段、工具与对象类型按 P27 透传。
 
-数据 Nginx 模板对超过 65 MiB 的正文在准入前返回固定 413 JSON（invalid_request_error/request_too_large），包含缩小上下文或图片的提示、x-should-retry: false 与 Cache-Control: no-store；不拦截或改写网关错误。网关 request_too_large 同样提供缩小请求提示。请求体为 64 MiB（与下游传输聚合一致）、JSON 深度 64、硬引用 32；input 条目与工具声明数量只受总字节约束。普通 Responses 上游 JSON 与累计流 32 MiB，单 SSE 事件/WS 帧 8 MiB。普通数据连接由私有 `dataConnections` 配置（默认128，8—1024），额外固定16条连接为控制接口留余量；入站异步通道高/低水位为 4/1，单次接收分配最大 64 KiB；请求读取无进度 10 秒且总计最多 120 秒、上游建连 10 秒；单次执行总期限默认600秒（可信配置1—1800秒），首响应默认30秒（1—120秒）、有效进度空闲默认60秒（1—300秒），显式阶段期限不能超过总期限，省略时取总期限的较小值。阶段计时由独立owner覆盖HTTP/WS/compact，SSE注释、ping/pong、重复created/in_progress和空delta不续期；JSON正文按非空负载字节推进，仍受总期限和大小约束。底层HTTP读取使用较长保护期限，不抢先替代阶段错误；发送至消费/绑定/输出始终在单调总期限内，下游写入 5 秒超时关闭连接。后续图片使用独立验证过的负载边界，不沿用文本限制冒充图片能力。
+数据 Nginx 模板对超过 65 MiB 的正文在准入前返回固定 413 JSON（invalid_request_error/request_too_large），包含缩小上下文或图片的提示、x-should-retry: false 与 Cache-Control: no-store；不拦截或改写网关错误。网关 request_too_large 同样提供缩小请求提示。请求体为 64 MiB（与下游传输聚合一致）、JSON 深度 64、硬引用 32；input 条目与工具声明数量只受总字节约束。普通 Responses 上游 JSON 与累计流 32 MiB，单 SSE 事件/WS 帧 8 MiB。普通数据连接由私有 `dataConnections` 配置（默认128，8—1024），额外固定16条连接为控制接口留余量；入站异步通道高/低水位为 4/1，单次接收分配最大 64 KiB；数据 HTTP 正文空闲期限由私有 `requestBodyIdleTimeoutSeconds` 设置（默认 20 秒，1—120 秒），上传总期限由 `requestBodyTotalTimeoutSeconds` 设置（默认 120 秒，1—600 秒），显式空闲期限不得超过上传总期限，省略时取 20 秒与上传总期限的较小值；上游建连由 `upstreamConnectTimeoutSeconds` 设置（默认 10 秒，1—60 秒）；单次执行总期限默认600秒（可信配置1—1800秒），首响应默认30秒（1—120秒）、有效进度空闲默认60秒（1—300秒），显式阶段期限不能超过总期限，省略时取总期限的较小值。阶段计时由独立owner覆盖HTTP/WS/compact，SSE注释、ping/pong、重复created/in_progress和空delta不续期；JSON正文按非空负载字节推进，仍受总期限和大小约束。底层HTTP读取使用较长保护期限，不抢先替代阶段错误；发送至消费/绑定/输出始终在单调总期限内，下游写入 5 秒超时关闭连接。后续图片使用独立验证过的负载边界，不沿用文本限制冒充图片能力。
 
 归属持久屏障在每个含对象的上游事件写下游之前完成；先确认终态属于当前执行，再观察可信用量，随后做对象绑定/输出。HTTP SSE的生命周期事件 response.id 及任何 response_id 必须与本执行首次出现的 response ID 一致，不从外来终态获取计量证据；稀疏HTTP流不额外要求先created。提供者输出前明确拒绝的零用量证据仅按[U13](usage.md#u13输出前明确拒绝的零用量证据)结算；除此之外，上游 EOF、无终态或缺失用量不得伪造成成功/零消耗。部分证据的计数只表示已观察下界，完整度为 partial，继续保留未知暴露。发生核心持久故障后停止后续发送，数据/管理 readiness 反映不可用，liveness 不作为账号额度判断。
 
@@ -211,7 +211,7 @@ Responses HTTP、compact、Images、控制接口和上游 WS 握手共用客户�
 
 状态头在原始载体上验证，畸形、重复或声明为逐跳成员时明确拒绝；有效状态在既有头部容量内优先保留，不能因过滤变成无状态请求。HTTP SSE 与 WS 共用 metadata 状态提取规则，SSE 已提交头后仍观察来源。原生 WS 首轮状态校验失败遵守 P10 的标准错误帧契约并记录拒绝，握手状态无效则在升级前拒绝。
 
-普通连接限制 `dataConnections` 默认128、允许8—1024；总接受容量为该值加固定16条控制余量。普通连接达到上限后保持既有容量拒绝：WS 握手明确返回 HTTP 503 `capacity_exceeded` envelope 后关闭，不等待握手超时；控制舱壁仍能返回429。显式 Key 活动限制、每账号 16 并发、握手期限及共享正文预算共同生效；全局记账参考值不阻断。HTTP 与 WS 上游连接期限10秒，HTTP 仅发送前的连接建立可在原请求总期限内退避重试；请求发送后不重放、不换账号。HTTP 保持 HTTP/1、`maximumUsesPerConnection = 1`，避免陈旧连接的发送后失败。单身份和账号池原生 WS 首个有效 create 均先持久准入，再建立上游；握手拒绝能由该执行 owner 最终化。
+普通连接限制 `dataConnections` 默认128、允许8—1024；总接受容量为该值加固定16条控制余量。普通连接达到上限后保持既有容量拒绝：WS 握手明确返回 HTTP 503 `capacity_exceeded` envelope 后关闭，不等待握手超时；控制舱壁仍能返回429。显式 Key 活动限制、每账号 16 并发、握手期限及共享正文预算共同生效；全局记账参考值不阻断。HTTP 与 WS 上游建连期限共用 `upstreamConnectTimeoutSeconds`（默认 10 秒），HTTP 仅发送前的连接建立可在原请求总期限内退避重试；请求发送后不重放、不换账号。HTTP 保持 HTTP/1、`maximumUsesPerConnection = 1`，避免陈旧连接的发送后失败。单身份和账号池原生 WS 首个有效 create 均先持久准入，再建立上游；握手拒绝能由该执行 owner 最终化。
 
 请求 reasoning.effort/service_tier 的只读账本观察及终态实际档位见 U10 补充；该观察不增加协议值白名单、不拒绝或改写提供者参数，原有 null 省略规则不变。
 
@@ -221,7 +221,7 @@ Responses HTTP、compact、Images、控制接口和上游 WS 握手共用客户�
 
 保留传输内容、提取业务事实、判断执行风险互相独立。ProviderEventSemantics 仅映射已知 lifecycle、output_item、part/delta 及工具阶段；未知事件原样转发（须先满足 lane/response 隔离与资源边界），不能因携带 item/item_id/call_id 就授予归属、续期或终态。已知 output_item 封套仍可建立 item ID；function_call/custom_tool_call 才解释 call_id。未知事件、metadata 和空 delta 不推进 first/idle；原生 Images 只将已知 completed 与非空 partial_image 作为进展，未知图片事件不续期。total 期限继续独立生效；既有工具阶段事件的重复语义未在此承诺全面去重。
 
-协议观测对 response.metadata、codex.response.metadata、responsesapi.websocket_timing 和 response.output_item.interrupted 识别名称；诊断名称识别不参与执行进度、响应归属、结算或 1009 分类。
+协议观测识别 `response.metadata`、`codex.response.metadata`、`responsesapi.websocket_timing`、`response.output_item.interrupted`、`response.interrupt.accepted` 和 `response.interrupt.failed` 的名称。诊断名称识别独立于执行进度、响应归属、结算和 1009 分类。
 
 未知应用事件即使暂时不能关联到响应，也否定未处理的假设：reader 在入队/丢弃前关闭该 turn 的 1009 例外，无法归属到在途 lane 时保守作用于该连接已派发的在途 lane，但不将事件作为它们的归属、用量或完成证据。明确属于旧 response 的事件继续隔离，不污染新 turn。Rust 原生 WS 对已结束轮次丢弃已知生成输出事件，以及携带其他可绑定对象或不具备有效响应 ID 的迟到生命周期帧。仅重复已知响应 ID 的生命周期帧仍可透传，重复的 response.created 继续丢弃。中断确认、符合既有约束的遥测及不授予对象归属的扩展沿用原转发规则。rate_limits.updated、codex.rate_limits、response.metadata、codex.response.metadata 仅在不携带 response/response_id/item/item_id/delta/output 时可作为连接元数据例外。transport 关闭后保留当前 turn 的风险证据供 1009 分类；仅连接上唯一已派发在途 turn 可接受该未处理例外，多 lane 同时在途时连接级 1009 无法证明每轮均未处理，保持 unknown。其他关闭不据此重放。
 
@@ -269,7 +269,7 @@ Responses 首个上游事件前失败时，可记录有界诊断，包含连接�
 
 原生 generations 的 PNG/JPEG/WebP 及省略输出格式时，按客户端 stream 选择上游媒体类型。省略 stream 或显式 false 时保留请求并发送 Accept: application/json。若上游仍返回 SSE，在同一次响应内按既有边界聚合，不追加请求。GIF/SVG 默认可尝试，改用非流式 JSON，不强制 SSE，不需要格式开关或逐账号确认配置，仍受图片启用与有效图片模型权限约束；实际可用性由提供者判定，不更换模型、不重放。普通 SVG 使用上游默认编写模型；显式非 null svg 对象暂以 400 unsupported_svg_model_selection 拒绝，不派发；当前固定 Codex 工具未暴露该选择，客户端演进后需重新对齐。扩展格式拒绝 stream=true、partial_images、mask 与 output_compression；SVG 另限 generation、n=1（或省略）、无 prompt_rewriter，400 unsupported_image_format_combination，均不派发。其他参数仍按 P27 透传。非流式客户端不接收预览，等完整流结束并验证全部完成事件后返回 200 application/json。不同图片的完成事件按到达顺序聚合 data；完成事件的 created_at 映射 created，b64_json/revised_prompt 放入 data 的图片项，其余结果元数据和 usage 保留；已有 created/data 完整结果保持字段。不得伪造缺失时间、图片或用量。编辑向上游请求非流式（客户端 stream=true 时按完整 JSON 转完成事件）。错误头状态沿原映射；非流式 SSE 内错误在提交前返回 JSON error，截断、重复投递同一完成事件或无终态均失败，已观察用量不因后续断流丢失、不重放。JSON 对象字段顺序/空白不承诺与另一种上游格式字节相同，字段和值按受测原生映射保留。显式 GIF/SVG 原生结果在提交前校验已解码格式头。格式不符返回 502 `invalid_upstream_image_format`，保留已观察用量和未知责任。校验只识别 GIF 签名或有界 UTF-8 SVG 根元素头，不解析或执行内容。真实提供者格式等价仍须独立验收。
 
-入站 HTTP 正文超时以 408 request_body_timeout JSON envelope 结束，公开文案说明上传未完成且未转发上游；有限频率私有诊断记录请求 UUID、固定 idle/total 原因、是否收到正文、已接收大小桶和总耗时/最后读取进展后的毫秒数，不记录正文、身份、地址、请求头或路径。连接仍可写、已解析请求头且尚未提交响应时发送错误，随后关闭，不复用未读完的连接。只收到不完整请求头或空闲 keep-alive 超时直接关闭。正文读取与超时共用原子结束屏障，超时后的 buffered end 不能进入准入；活跃上传更新空闲期限但不延长 120 秒总期限。未映射执行错误与 downstream_json_write 诊断含有界 cause：固定通道/执行/JSON/HTTPClient 分类、有限 errno 或 other，不记录错误描述、正文或路径；映射状态与 unknown 语义不变。
+入站 HTTP 正文超时以 408 request_body_timeout JSON envelope 结束，公开文案说明上传未完成且未转发上游；有限频率私有诊断记录请求 UUID、固定 idle/total 原因、是否收到正文、已接收大小桶和总耗时/最后读取进展后的毫秒数，不记录正文、身份、地址、请求头或路径。连接仍可写、已解析请求头且尚未提交响应时发送错误，随后关闭，不复用未读完的连接。只收到不完整请求头或空闲 keep-alive 超时直接关闭。正文读取与超时共用原子结束屏障，超时后的 buffered end 不能进入准入；活跃上传更新空闲期限但不延长配置的上传总期限（默认 120 秒）。未映射执行错误与 downstream_json_write 诊断含有界 cause：固定通道/执行/JSON/HTTPClient 分类、有限 errno 或 other，不记录错误描述、正文或路径；映射状态与 unknown 语义不变。
 
 数据面 HTTP/1 每个请求仅交付一个响应头。流内错误沿已提交响应的正文通道写出；写入失败沿用断连与执行核对语义。旧 Swift 的出站序列告警见[归档规范](https://github.com/ximatai/codexone/blob/65624e4c45ee1f86560b7640abe42bec31a25f60/docs/reference/specs/protocol.md)。
 

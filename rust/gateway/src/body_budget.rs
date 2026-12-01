@@ -97,12 +97,20 @@ impl Budget {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct DataBodies(Arc<Budget>);
+#[derive(Clone)]
+pub struct DataBodies {
+    budget: Arc<Budget>,
+    pub(crate) idle_timeout: Duration,
+    pub(crate) total_timeout: Duration,
+}
 
 impl DataBodies {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(idle_timeout: Duration, total_timeout: Duration) -> Self {
+        Self {
+            budget: Arc::default(),
+            idle_timeout,
+            total_timeout,
+        }
     }
 
     /// Reserve an empty lease for the first frame of a WebSocket message.
@@ -135,7 +143,7 @@ impl DataBodies {
         }
         let deadline = deadline.min(Instant::now() + WAIT);
         let id = {
-            let mut state = self.0.state();
+            let mut state = self.budget.state();
             if Instant::now() >= deadline {
                 return Err(ReadError::Capacity);
             }
@@ -167,13 +175,13 @@ impl DataBodies {
             id
         };
         let _ticket = WaitTicket {
-            budget: &self.0,
+            budget: &self.budget,
             id,
         };
         loop {
-            let changed = self.0.changed.notified();
+            let changed = self.budget.changed.notified();
             if let Some(reservation) = {
-                let mut state = self.0.state();
+                let mut state = self.budget.state();
                 if Instant::now() >= deadline {
                     return Err(ReadError::Capacity);
                 }
@@ -186,7 +194,7 @@ impl DataBodies {
                 }
                 available
             } {
-                self.0.changed.notify_waiters();
+                self.budget.changed.notify_waiters();
                 return Ok(self.permit(reservation));
             }
             timeout_at(deadline, changed)
@@ -208,7 +216,7 @@ impl DataBodies {
         shared_only: bool,
     ) -> Result<(), ReadError> {
         assert!(
-            Arc::ptr_eq(&self.0, &permit.budget),
+            Arc::ptr_eq(&self.budget, &permit.budget),
             "lease belongs to another body budget"
         );
         if total > MAX_REQUEST_BYTES {
@@ -219,7 +227,7 @@ impl DataBodies {
             return Ok(());
         }
         let next = {
-            let mut state = self.0.state();
+            let mut state = self.budget.state();
             let next = state
                 .available(old, total, |small| {
                     (!small || !shared_only) && (old.bytes > 0 || state.is_turn(small, None))
@@ -230,14 +238,14 @@ impl DataBodies {
         };
         permit.reservation = next;
         if old.small != next.small {
-            self.0.changed.notify_waiters();
+            self.budget.changed.notify_waiters();
         }
         Ok(())
     }
 
     fn permit(&self, reservation: Reservation) -> BodyPermit {
         BodyPermit {
-            budget: self.0.clone(),
+            budget: self.budget.clone(),
             reservation,
         }
     }
@@ -289,7 +297,7 @@ mod tests {
 
     #[tokio::test]
     async fn waiters_are_bounded_and_keep_shared_fifo_with_small_headroom() {
-        let budget = DataBodies::new();
+        let budget = DataBodies::new(Duration::from_secs(10), Duration::from_secs(120));
         let full = budget.reserve_first(MAX_REQUEST_BYTES).await.unwrap();
         let deadline = Instant::now() + WAIT;
         let mut first = Box::pin(budget.reserve_http(SMALL + 1, Some("key-a"), deadline));
@@ -322,7 +330,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_increment_keeps_its_lease_until_drop() {
-        let budget = DataBodies::new();
+        let budget = DataBodies::new(Duration::from_secs(10), Duration::from_secs(120));
         let shared = budget.reserve_first(MAX_REQUEST_BYTES).await.unwrap();
         let mut partial = budget.reserve_first(0).await.unwrap();
         budget.grow(&mut partial, SMALL).unwrap();

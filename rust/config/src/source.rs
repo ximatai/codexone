@@ -74,6 +74,9 @@ pub struct ResponsesConfiguration {
     pub client_fingerprint: ClientFingerprint,
     pub reserved_micros: i64,
     pub data_connections: u16,
+    pub request_body_idle_timeout_seconds: u64,
+    pub request_body_total_timeout_seconds: u64,
+    pub upstream_connect_timeout_seconds: u64,
     pub image_concurrency: u8,
     pub upstream_transport: UpstreamTransport,
     pub upstream_zstd_minimum_bytes: Option<u64>,
@@ -366,6 +369,12 @@ struct SourceFields {
     #[serde(default, deserialize_with = "integer::optional")]
     data_connections: Option<i64>,
     #[serde(default, deserialize_with = "integer::optional")]
+    request_body_idle_timeout_seconds: Option<i64>,
+    #[serde(default, deserialize_with = "integer::optional")]
+    request_body_total_timeout_seconds: Option<i64>,
+    #[serde(default, deserialize_with = "integer::optional")]
+    upstream_connect_timeout_seconds: Option<i64>,
+    #[serde(default, deserialize_with = "integer::optional")]
     image_concurrency: Option<i64>,
     image_generation: Option<ImageConfiguration>,
     models: Vec<Model>,
@@ -389,6 +398,7 @@ struct SourceFields {
 impl SourceFields {
     fn validate(&self) -> Option<ExecutionBudget> {
         let total = self.execution_timeout_seconds.unwrap_or(600);
+        let upload_total = self.request_body_total_timeout_seconds.unwrap_or(120);
         let first = self.first_response_timeout_seconds.unwrap_or(total.min(30));
         let image_first = self
             .image_first_response_timeout_seconds
@@ -399,6 +409,11 @@ impl SourceFields {
             || !(1..=total.min(300)).contains(&progress)
             || !(1..=total).contains(&image_first)
             || !(8..=1024).contains(&self.data_connections.unwrap_or(128))
+            || !(1..=600).contains(&upload_total)
+            || self
+                .request_body_idle_timeout_seconds
+                .is_some_and(|seconds| !(1..=upload_total.min(120)).contains(&seconds))
+            || !(1..=60).contains(&self.upstream_connect_timeout_seconds.unwrap_or(10))
             || !(1..=8).contains(&self.image_concurrency.unwrap_or(2))
             || !(0..=1_000_000_000_000).contains(&self.reserved_micros)
             || self
@@ -429,12 +444,20 @@ impl SourceFields {
             apply_profile_snapshot(path, &mut self.models, now)?;
         }
         let budget = self.validate()?;
+        let upload_total = self.request_body_total_timeout_seconds.unwrap_or(120);
         Some(ResponsesConfiguration {
             models: self.models,
             image_generation: self.image_generation,
             client_fingerprint: self.client_fingerprint.unwrap_or_default(),
             reserved_micros: self.reserved_micros,
             data_connections: self.data_connections.unwrap_or(128) as u16,
+            request_body_idle_timeout_seconds: self
+                .request_body_idle_timeout_seconds
+                .unwrap_or(upload_total.min(20))
+                as u64,
+            request_body_total_timeout_seconds: upload_total as u64,
+            upstream_connect_timeout_seconds: self.upstream_connect_timeout_seconds.unwrap_or(10)
+                as u64,
             image_concurrency: self.image_concurrency.unwrap_or(2) as u8,
             upstream_transport: self.upstream_transport.unwrap_or(UpstreamTransport::Http),
             upstream_zstd_minimum_bytes: (self.upstream_request_compression

@@ -18,11 +18,16 @@
 | `CODEXONE_ADMIN_PUBLIC_ORIGIN` | 与浏览器地址完全一致的受信 origin |
 | `CODEXONE_WEB_DIRECTORY` | 管理 SPA 目录，启动加载安全快照 |
 | `CODEXONE_BACKUP_DIRECTORY` | 已存在的私有备份绝对目录；省略则不启用在线备份 |
+| `CODEXONE_HTTP_BODY_STAGING` | `on`/`off`，默认 `off`。为已知长度的大 Responses HTTP 上传启用短时加密暂存，须配置数据目录 |
 | `CODEXONE_UPSTREAM_HTTP_PROXY` | 无认证 HTTP CONNECT，空值直连，配置失败不绕过 |
 
 ## 账号池 JSON
 
 参考[合成模板](../../deploy/pool.example.json)和[账号配置字段](account-credentials.md)。模型权限、价格和上限分别表达；未知字段拒绝。`modelProfilesFile` 指向已审核离线快照，格式见[模型 profile](model-profiles.md)。`clientFingerprint` 影响上游 Codex 标识，风险见[协议兼容](compatibility.md)。
+
+`requestBodyIdleTimeoutSeconds` 控制数据入口 HTTP 正文的空闲期限，默认 20 秒，整数范围 1—120。`requestBodyTotalTimeoutSeconds` 控制上传总期限，默认 120 秒，整数范围 1—600。显式空闲值不得超过上传总期限，省略空闲值时取 20 秒与上传总期限的较小值。两项适用于账号池与单身份配置，启动时读取。正文超时诊断中的 `idle` 表示读取停顿，`total` 表示到达上传总期限。反向代理还可能独立中止上传，项目 Nginx 模板的 `client_body_timeout` 为 30 秒。
+
+`upstreamConnectTimeoutSeconds` 控制数据请求的上游建连期限，默认 10 秒，整数范围 1—60。涵盖 TCP、代理 CONNECT、TLS 及 WebSocket Upgrade，仍受调用方的总执行期限与取消约束。OAuth、账号刷新和独立额度观测使用各自的客户端设置。
 
 `dataConnections` 默认 128、范围 8—1024。`executionTimeoutSeconds` 总期限默认 600 秒（1—1800），`firstResponseTimeoutSeconds` 普通首响应 30 秒（1—120），`progressTimeoutSeconds` 进度空闲 60 秒（1—300）；显式阶段值不能超过总期限。原生 Images 的 `imageFirstResponseTimeoutSeconds` 独立设置首响应期限，默认 min(600, 总执行期限) 秒，显式范围为 1 至总执行期限；生成、编辑、流式与非流式共用，上传结束后起算，不继承普通首响应配置。总期限与进度空闲期限仍共用。`imageConcurrency` 默认 2（1—8）。这些值不是可用吞吐或内存承诺，须结合实际负载验收。
 

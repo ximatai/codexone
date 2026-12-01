@@ -176,6 +176,10 @@ def main():
                     root=owner/(transport+'-'+mode);root.mkdir(mode=0o700)
                     secret=root/'upstream';secret.write_text('synthetic-private-upstream-token-never-log');secret.chmod(0o600)
                     config=root/'identity.json';config.write_text(json.dumps(dict(upstreamTokenFile=str(secret),principal='synthetic-principal',keyID='synthetic-key',keySHA256=hashlib.sha256(TOKEN.encode()).hexdigest(),namespace='synthetic-proxy',identity='synthetic-upstream',reservedMicros=1,upstreamTransport=transport,models=[dict(id='synthetic-text',inputMicrosPerMillion=0,outputMicrosPerMillion=0)],upstreamBaseURL=f'http://127.0.0.1:{provider.server_port}/v1',executionTimeoutSeconds=15,firstResponseTimeoutSeconds=12,progressTimeoutSeconds=12)));config.chmod(0o600)
+                    if mode=='stall':
+                        settings=json.loads(config.read_text())
+                        settings['upstreamConnectTimeoutSeconds']=1
+                        config.write_text(json.dumps(settings))
                     proxy.mode='stall' if mode=='cancel' else mode;proxy.connected.clear();before=provider.sequence;tunnels=proxy.requests
                     process,ports=start(binary,config,root,upstream_proxy=f'http://127.0.0.1:{proxy.server_address[1]}')
                     try:
@@ -211,6 +215,8 @@ def main():
                             error=json.loads(body)['error'];assert set(error)=={'type','code','message','request_id'}
                             assert error['request_id'] in error['message'] and provider.sequence==before
                             if mode=='reject':assert error['code']=='upstream_proxy_authentication_required',error['code']
+                            if mode=='stall':
+                                assert .9<=time.monotonic()-began<5 and proxy.requests==tunnels+1
                             deadline=time.monotonic()+3
                             while ledger(root)!=[('unknown',)]:
                                 assert time.monotonic()<deadline,(transport,mode,ledger(root))

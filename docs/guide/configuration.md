@@ -22,6 +22,10 @@
 
 ## 请求等待期限
 
+在 `secrets/pool.json` 或单身份配置的顶层，可设置 `requestBodyIdleTimeoutSeconds`（正文读取空闲，默认 20 秒）及 `requestBodyTotalTimeoutSeconds`（上传总期限，默认 120 秒）。升级后可显式设置 `"requestBodyIdleTimeoutSeconds": 10` 以沿用旧的空闲期限。正文超时会返回 `408 request_body_timeout`。使用项目的 Nginx 模板时，代理自身的正文空闲期限为 30 秒。
+
+`upstreamConnectTimeoutSeconds` 控制数据请求的上游 HTTP/WS 建连期限，默认 10 秒。各字段范围见[配置参考](../reference/configuration.md)。回退至不支持这些字段的版本前，需删除新增字段。
+
 在 `secrets/pool.json` 配置 `executionTimeoutSeconds`（总执行期限）、`firstResponseTimeoutSeconds`（普通首响应）、`imageFirstResponseTimeoutSeconds`（原生生图首响应）及 `progressTimeoutSeconds`（无进展期限），单位均为秒。单身份配置也支持相同字段。
 
 生图首响应默认 min(600, 总执行期限)，显式值不能超过总期限。普通首响应仍最多 120 秒，生图生成和编辑均使用独立值。例如总期限 1800、普通首响应 120、生图首响应 600、无进展期限 300。上传结束才开始首响应计时，总期限仍覆盖上传。客户端或反向代理若提前断开，更长网关期限无法保证请求完成。

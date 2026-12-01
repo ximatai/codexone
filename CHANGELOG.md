@@ -2,6 +2,32 @@
 
 记录公开版本中对使用者有影响的变化。
 
+## 1.26.59（2026-12-01）
+
+### 升级注意
+
+从 v1.26.58 或 v1.26.59-rc.1 升级沿用 schema v19、现有私有配置、主密钥和客户端设置。升级前保留旧镜像的不可变引用，停服后创建并校验完整备份。若已填写以下新增字段，回退 v1.26.58 前需从私有 JSON 删除它们。
+
+### 修复
+
+- 数据 HTTP 正文无进展的默认等待时间由 10 秒延长至 20 秒，允许暂时停顿的大请求继续上传。默认上传总期限为 120 秒。
+- 将 `response.interrupt.accepted` 和 `response.interrupt.failed` 识别为已知控制事件，清除协议观测中的误报。路由、结算和回退规则沿用现有逻辑。
+
+### 配置
+
+- 账号池和单身份私有 JSON 支持 `requestBodyIdleTimeoutSeconds`、`requestBodyTotalTimeoutSeconds` 和 `upstreamConnectTimeoutSeconds`，重启后生效。需要沿用 10 秒正文空闲期限的部署可显式设置该值。[配置指南](docs/guide/configuration.md#请求等待期限)
+
+## 1.26.59-rc.1（2026-12-01）
+
+### 升级注意
+
+从 v1.26.58 升级沿用 schema v19、现有私有配置、主密钥和客户端设置。停服前保留旧镜像的不可变引用，停服后创建并校验完整备份。若为此版本添加了下述字段，回退 v1.26.58 前需从私有 JSON 删除这些字段。
+
+### 修复
+
+- 数据 HTTP 正文读取的默认空闲期限从 10 秒延长到 20 秒，给暂停后恢复的大请求上传留出更多时间。默认上传总期限仍为 120 秒。
+- 私有配置支持 `requestBodyIdleTimeoutSeconds`、`requestBodyTotalTimeoutSeconds` 和 `upstreamConnectTimeoutSeconds`，修改后重启生效。
+
 ## 1.26.58（2026-11-26）
 
 ### 升级注意

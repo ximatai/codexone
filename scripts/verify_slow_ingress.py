@@ -7,6 +7,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import select
 import socket
 import sqlite3
 import tempfile
@@ -87,6 +88,59 @@ def end_race(port, delay):
         return status
 
 
+def stalled(port, length, timeout):
+    with socket.create_connection(('127.0.0.1', port), timeout=timeout) as peer:
+        peer.sendall(request_head(length) + b'{')
+        begin = time.monotonic()
+        status, document = read_reply(peer)
+        assert status == 408 and document['error']['code'] == 'request_body_timeout'
+        return time.monotonic() - begin
+
+
+def progressing_until_timeout(port, length):
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as peer:
+        peer.sendall(request_head(length) + b'{')
+        begin = time.monotonic()
+        while not select.select([peer], [], [], .2)[0]:
+            assert time.monotonic() - begin < 5, 'Upload exceeded configured total deadline'
+            peer.sendall(b' ')
+        status, document = read_reply(peer)
+        assert status == 408 and document['error']['code'] == 'request_body_timeout'
+        assert 2.5 <= time.monotonic() - begin < 5
+
+
+def configured_idle(binary, root, config, server):
+    root.mkdir()
+    settings = json.loads(config.read_text())
+    settings['requestBodyIdleTimeoutSeconds'] = 1
+    settings['requestBodyTotalTimeoutSeconds'] = 3
+    config = root / 'identity.json'
+    config.write_text(json.dumps(settings))
+    config.chmod(0o600)
+    process, ports = start(binary, config, root, http_body_staging=True)
+    calls = server.calls
+    try:
+        # Small bodies stay in memory; known lengths above 8 MiB use staging.
+        for length in (1024, 32 * 1024 * 1024):
+            assert .9 <= stalled(ports['data'], length, timeout=5) < 5
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            list(workers.map(lambda length: progressing_until_timeout(ports['data'], length),
+                             (1024, 32 * 1024 * 1024)))
+        assert server.calls == calls
+        with sqlite3.connect(root / 'state/core.sqlite') as db:
+            assert db.execute('SELECT COUNT(*) FROM attempts').fetchone() == (0,)
+        process.terminate()
+        process.wait(10)
+        logs = process.stdout.read()
+        assert logs.count(b'timeout_reason=idle ') == 2
+        assert logs.count(b'timeout_reason=total ') == 2
+    except BaseException:
+        dump_gateway_failure(process)
+        raise
+    finally:
+        stop(process)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
@@ -115,15 +169,12 @@ def main():
                 for job in jobs:
                     job.result()
                 assert server.calls == 2
-                races = list(workers.map(lambda delay: end_race(port, delay), (9.85, 10.0, 10.2)))
+                timeout = workers.submit(stalled, port, 32 * 1024 * 1024, 25)
+                races = list(workers.map(lambda delay: end_race(port, delay), (11, 20.0, 20.2)))
+                assert races[0] == 200, 'Default timeout did not allow an 11-second pause'
+                assert 19.5 <= timeout.result() < 23
             expected = 2 + races.count(200)
             assert server.calls == expected
-            with socket.create_connection(('127.0.0.1', port), timeout=15) as peer:
-                peer.sendall(request_head(32 * 1024 * 1024) + b'{')
-                begin = time.monotonic()
-                status, document = read_reply(peer)
-                assert status == 408 and document['error']['code'] == 'request_body_timeout'
-                assert 9.5 <= time.monotonic() - begin < 12
             # Partial-body cancellation must return the 32 MiB lease before a large healthy request.
             with socket.create_connection(('127.0.0.1', port), timeout=5) as peer:
                 peer.sendall(request_head(32 * 1024 * 1024) + b'{')
@@ -168,7 +219,9 @@ def main():
                     causes += b'cause=upstream_response_headers_incomplete' in fields
             assert causes == 1, 'Missing or repeated bounded disconnect cause for the 502 request'
             assert all(marker.encode() not in logs for marker in (TOKEN, 'synthetic-race', DROP_INPUT))
-            print('PASS: concurrent paced Content-Length/chunked >10s, timeout/end races, 408 JSON, cancellation/budget release, unmapped cause, single dispatch and ledger')
+            print('PASS: paced uploads, 11s pause recovery, default 20s 408, timeout/end races, cancellation/budget release, unmapped cause, single dispatch and ledger')
+            configured_idle(str(args.binary.resolve()), root / 'configured', config, server)
+            print('PASS: configured 1s idle and 3s total timeouts for ordinary and staged bodies, no dispatch or attempt')
         except BaseException:
             if process:
                 dump_gateway_failure(process, output=logs)

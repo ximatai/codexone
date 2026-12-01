@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use codexone_config::{
@@ -108,7 +108,10 @@ impl DataPlane {
         proxy: Option<upstream::Proxy>,
         managed: Option<Arc<ManagedRoute>>,
     ) -> Result<Self, ()> {
-        let upstream = upstream::HttpUpstream::new(proxy).with_connection_establishment_retry();
+        let connect_timeout = Duration::from_secs(configuration.upstream_connect_timeout_seconds);
+        let upstream = upstream::HttpUpstream::new(proxy)
+            .with_connect_timeout(connect_timeout)
+            .with_connection_establishment_retry();
         let generation_url: Uri = format!("{base}/responses").parse().map_err(|_| ())?;
         let contract = match contract {
             UpstreamContract::Responses => protocol::Contract::Responses,
@@ -126,6 +129,10 @@ impl DataPlane {
             .transpose()?;
         let control = crate::control::Control::new(base.parse().map_err(|_| ())?);
         let protocol_extensions = Arc::new(ClientProtocolExtensions::default());
+        let bodies = DataBodies::new(
+            Duration::from_secs(configuration.request_body_idle_timeout_seconds),
+            Duration::from_secs(configuration.request_body_total_timeout_seconds),
+        );
         Ok(Self {
             images: Arc::new(NativeImages::new(
                 configuration,
@@ -147,7 +154,7 @@ impl DataPlane {
             uploads: Arc::new(HttpUploads::new().map_err(|_| ())?),
             staging: None,
             upstream,
-            bodies: DataBodies::new(),
+            bodies,
             control,
         })
     }
@@ -383,12 +390,19 @@ impl DataPlane {
             && !compact
             && !parts.headers.contains_key(header::TRANSFER_ENCODING)
         {
-            let staged = listener::read_staged(incoming, staging, length, request_id)
-                .await
-                .map_err(|error| match error {
-                    StagedReadError::Read(error) => bad_read(error),
-                    StagedReadError::Stage(error) => bad_stage(error),
-                })?;
+            let staged = listener::read_staged(
+                incoming,
+                staging,
+                length,
+                request_id,
+                self.bodies.idle_timeout,
+                self.bodies.total_timeout,
+            )
+            .await
+            .map_err(|error| match error {
+                StagedReadError::Read(error) => bad_read(error),
+                StagedReadError::Stage(error) => bad_stage(error),
+            })?;
             let permit = self
                 .bodies
                 .reserve_http(length, Some(key_id), Instant::now() + WAIT)

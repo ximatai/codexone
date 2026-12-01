@@ -19,6 +19,9 @@
 | models[].catalog | 可选 displayName（1—128 UTF-8 字节）、description（≤1024 字节）、contextWindow（4096—2000000，默认32768）、maxContextWindow（不小于contextWindow，最大2000000，省略则相同）、reasoningEfforts（不重复的已知枚举，≤8）及其中的 defaultReasoningEffort；Codex 目录还需非空 baseInstructions 权威指导，容量与替换语义见下；不改变价格指纹 |
 | clientFingerprint | 可选离线 version/os/arch/terminal，规则和缺省见下文；原生标识保持，不在线查询 |
 | dataConnections | 可选整数8—1024，默认128，另有固定16条控制余量；不改变活动生成限制 |
+| requestBodyIdleTimeoutSeconds | 可选整数 1—120，默认 20，控制入站数据 HTTP 正文空闲秒数 |
+| requestBodyTotalTimeoutSeconds | 可选整数 1—600，默认 120，控制入站数据 HTTP 正文总期限 |
+| upstreamConnectTimeoutSeconds | 可选整数 1—60，默认 10，控制数据请求的上游 HTTP/WS 建连期限 |
 | reservedMicros | 单执行运营预留，不声称是真实最大消耗 |
 | upstreamContract | 可选 responses/codex-subscription；loopback缺省responses，可选订阅契约供合成测试；非loopback订阅固定codex-subscription，不允许降为responses |
 | upstreamTransport | 可选 http（默认）或 websocket；后者同时启用原生 WS 与 HTTP→WS 桥接 |
@@ -96,7 +99,7 @@ CLI 0.163.0 接入模型目录须在临时配置显式设置 `[features].api_key
 
 账号模型候选发现使用独立的客户端版本基线 0.169.1。其 client_version 查询参数和 User-Agent 使用同一版本，省略 version 时不取模型 profile 快照的来源版本。显式 clientFingerprint.version 仍优先，其余指纹字段沿用配置及上述缺省值。
 
-`dataConnections` 必须是8—1024的整数，省略为128；额外16条控制余量固定。该值不是活动生成许可，Key/全局并发、控制舱壁、正文预算不随之放宽。上游HTTP/WS连接期限10秒，HTTP允许总期限内发送前的连接建立重试，单连接最多使用一次，发送后失败不重放。容量资源测量见[迁移就绪验证](../reference/specs/operations.md)，不能外推为目标宿主容量保证。
+`dataConnections` 必须是8—1024的整数，省略为128；额外16条控制余量固定。该值不是活动生成许可，Key/全局并发、控制舱壁、正文预算不随之放宽。上游 HTTP/WS 建连期限默认 10 秒，可用 `upstreamConnectTimeoutSeconds` 调整，HTTP允许总期限内发送前的连接建立重试，单连接最多使用一次，发送后失败不重放。容量资源测量见[迁移就绪验证](../reference/specs/operations.md)，不能外推为目标宿主容量保证。
 
 ## 相关文档
 
