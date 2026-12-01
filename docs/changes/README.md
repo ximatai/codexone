@@ -41,8 +41,6 @@
 - [upstream-zstd](upstream-zstd/proposal.md) · [任务](upstream-zstd/tasks.md) · [验证](upstream-zstd/verification.md)
 - [memory-retention](memory-retention/proposal.md) · [任务](memory-retention/tasks.md)
 - [Responses HTTP 正文生命周期](http-body-lifetime/proposal.md) · [任务](http-body-lifetime/tasks.md)
-- [数据上传与上游建连期限](request-body-idle-timeout/proposal.md) · [任务](request-body-idle-timeout/tasks.md)
-- [中断确认的协议观测](interrupt-control-observation/proposal.md) · [任务](interrupt-control-observation/tasks.md)
 
 - [first-response-after-upload](first-response-after-upload/proposal.md) · [任务](first-response-after-upload/tasks.md)
 
