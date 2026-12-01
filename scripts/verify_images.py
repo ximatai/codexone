@@ -31,6 +31,7 @@ OUTPUTS = {'png': PNG,
     'synthetic-future': base64.b64encode(b'synthetic-future-output-container').decode()}
 GIF_ANIMATION = {'frame_count': 2, 'frame_duration_ms': 200}
 SECOND_IMAGE = base64.b64encode(b'synthetic-second-image').decode()
+UPLOAD_IDLE_SECONDS = 10
 IMAGE_METADATA = [
     {'generation_id': 'synthetic-first', 'image_metadata': {'ordinal': 1}},
     {'generation_id': 'synthetic-second', 'image_metadata': {'ordinal': 2}},
@@ -284,6 +285,7 @@ def main():
                 token = root / 'upstream-token'; token.write_text('synthetic-upstream-token-for-images'); token.chmod(0o600)
                 config.write_text(json.dumps({'managedKeys': True, 'namespace': 'synthetic', 'identity': 'synthetic-account',
                     'reservedMicros': 10, 'executionTimeoutSeconds': 60, 'firstResponseTimeoutSeconds': 60,
+                    'requestBodyIdleTimeoutSeconds': UPLOAD_IDLE_SECONDS,
                     'upstreamTransport': transport, 'imageConcurrency': 1, 'upstreamTokenFile': str(token),
                     'upstreamBaseURL': f'http://127.0.0.1:{upstream.server_port}/v1',
                     'models': [{'id': 'synthetic-host', 'imageGeneration': True, 'visionInput': True,
@@ -790,7 +792,7 @@ def main():
                         assert waiting.result(timeout=15)[0] == 200
                     assert ledger()[0] == 'settled'
                     before = upstream.calls; intents = count_intents()
-                    with socket.create_connection(('127.0.0.1', port), timeout=12) as stalled:
+                    with socket.create_connection(('127.0.0.1', port), timeout=UPLOAD_IDLE_SECONDS + 5) as stalled:
                         stalled.sendall(reservation_header + b'{"model":')
                         started = time.monotonic()
                         response = http.client.HTTPResponse(stalled); response.begin()
@@ -809,7 +811,7 @@ def main():
                         assert len(lines) == 1, 'Missing bounded ingress timeout diagnostic'
                         assert b'timeout_reason=idle' in lines[0] and b'body_started=true' in lines[0]
                         assert b'received_size_bucket=at_most_16_mib' in lines[0]
-                        assert time.monotonic() - started >= 9
+                        assert time.monotonic() - started >= UPLOAD_IDLE_SECONDS - 1
                     assert upstream.calls == before and count_intents() == intents
                     assert request(large_native, '/backend-api/codex/images/generations')[0] == 200
                     assert ledger()[0] == 'settled'
