@@ -171,11 +171,12 @@ impl UpstreamHandshake {
     pub async fn connect_over<T: SocketIo + 'static>(
         self,
         dial: impl Future<Output = Result<T, codexone_http_upstream::Error>>,
+        connect_timeout: Duration,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(Socket, HeaderMap), ConnectFailure> {
         let config = Some(limits(codexone_responses::MAX_EVENT_BYTES));
-        bounded_connect(deadline, cancellation, async {
+        bounded_connect(deadline, connect_timeout, cancellation, async {
             let io = dial.await.map_err(ConnectFailure::TransportSetup)?;
             let (socket, response) = tokio_tungstenite::client_async_with_config(
                 self.request,
@@ -195,7 +196,7 @@ impl UpstreamHandshake {
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(Socket, HeaderMap), ConnectFailure> {
-        bounded_connect(deadline, cancellation, async {
+        bounded_connect(deadline, CONNECT_LIMIT, cancellation, async {
             // Keep the post-handshake stream (including buffered frames) through type erasure.
             let target = self.request.uri();
             let host = target.host().ok_or(ConnectFailure::InvalidTarget)?;
@@ -223,13 +224,14 @@ impl UpstreamHandshake {
 
 async fn bounded_connect<T>(
     deadline: Instant,
+    connect_timeout: Duration,
     cancellation: &CancellationToken,
     operation: impl Future<Output = Result<T, ConnectFailure>>,
 ) -> Result<T, ConnectFailure> {
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(ConnectFailure::Cancelled),
-        result = timeout_at(deadline.min(Instant::now() + CONNECT_LIMIT), operation) =>
+        result = timeout_at(deadline.min(Instant::now() + connect_timeout), operation) =>
             result.unwrap_or(Err(ConnectFailure::TimedOut)),
     }
 }

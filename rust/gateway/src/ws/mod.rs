@@ -80,6 +80,7 @@ impl Connector {
         let (socket, headers) = handshake
             .connect_over(
                 self.transport.connect_stream(&self.http_target),
+                self.transport.connect_timeout(),
                 deadline,
                 stop,
             )

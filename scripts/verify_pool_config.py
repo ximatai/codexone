@@ -44,21 +44,27 @@ def main():
         snapshot.chmod(0o600)
         profile_document = {**document, 'modelProfilesFile': str(snapshot), 'executionTimeoutSeconds': 600,
                             'firstResponseTimeoutSeconds': 30, 'progressTimeoutSeconds': 60}
-        def check_profile(value, succeeds):
+        def check_config(value, succeeds):
             config.write_text(json.dumps(value))
             result = subprocess.run([binary, '--check-config'], env=env, capture_output=True, timeout=15)
-            assert (result.returncode == 0) == succeeds, 'Profile configuration acceptance mismatch'
+            assert (result.returncode == 0) == succeeds, 'Pool configuration acceptance mismatch'
             assert not (root / 'state').exists()
             for private in (str(root).encode(), admin.read_bytes(), master.read_bytes(), b'Synthetic approved guidance.'):
                 assert private not in result.stdout + result.stderr
-        check_profile(profile_document, True)
-        snapshot.chmod(0o644); check_profile(profile_document, False); snapshot.chmod(0o600)
+        for seconds, succeeds in ((0, False), (1, True), (20, True), (120, True), (121, False), (1.5, False)):
+            check_config({**document, 'requestBodyIdleTimeoutSeconds': seconds}, succeeds)
+        for field, maximum in (('requestBodyTotalTimeoutSeconds', 600), ('upstreamConnectTimeoutSeconds', 60)):
+            for seconds, succeeds in ((0, False), (1, True), (maximum, True), (maximum + 1, False)):
+                check_config({**document, field: seconds}, succeeds)
+        check_config({**document, 'requestBodyIdleTimeoutSeconds': 20, 'requestBodyTotalTimeoutSeconds': 10}, False)
+        check_config(profile_document, True)
+        snapshot.chmod(0o644); check_config(profile_document, False); snapshot.chmod(0o600)
         link = root / 'profile-link.json'; link.symlink_to(snapshot)
-        check_profile({**profile_document, 'modelProfilesFile': str(link)}, False)
-        check_profile({**profile_document, 'models': [dict(id='synthetic-missing', inputMicrosPerMillion=1, outputMicrosPerMillion=1)]}, False)
-        check_profile({**document, 'models': [{**document['models'][0], 'profileProvenance': None}]}, False)
-        check_profile({**profile_document, 'progressTimeoutSeconds': 601}, False)
-        snapshot.write_text('{"version":999}'); check_profile(profile_document, False)
+        check_config({**profile_document, 'modelProfilesFile': str(link)}, False)
+        check_config({**profile_document, 'models': [dict(id='synthetic-missing', inputMicrosPerMillion=1, outputMicrosPerMillion=1)]}, False)
+        check_config({**document, 'models': [{**document['models'][0], 'profileProvenance': None}]}, False)
+        check_config({**profile_document, 'progressTimeoutSeconds': 601}, False)
+        snapshot.write_text('{"version":999}'); check_config(profile_document, False)
         config.write_text(json.dumps(document))
         config.chmod(0o644)
         rejected = subprocess.run([binary, '--check-config'], env=env, capture_output=True, timeout=15)

@@ -304,6 +304,7 @@ async fn provider_pair_with_fault(
     let (client, provider) = tokio::join!(
         handshake.connect_over(
             ready(Ok(FaultySocket { io: client, fault })),
+            TEST_TIMEOUT,
             Instant::now() + TEST_TIMEOUT,
             &cancellation
         ),

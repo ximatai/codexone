@@ -130,6 +130,7 @@ pub struct HttpUpstream {
     proxy: Option<Proxy>,
     tls: Arc<ClientConfig>,
     retry_tcp: bool,
+    connect_timeout: Duration,
     #[cfg(feature = "test-support")]
     drivers: DriverProbe,
 }
@@ -147,6 +148,7 @@ impl HttpUpstream {
             proxy,
             tls: Arc::new(connect::tls_config()),
             retry_tcp: false,
+            connect_timeout: CONNECT_TIMEOUT,
             #[cfg(feature = "test-support")]
             drivers: DriverProbe::default(),
         }
@@ -157,6 +159,15 @@ impl HttpUpstream {
     pub fn with_connection_establishment_retry(mut self) -> Self {
         self.retry_tcp = true;
         self
+    }
+
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
+    pub fn connect_timeout(&self) -> Duration {
+        self.connect_timeout
     }
 
     /// Use a trusted explicit root store, for example when the platform supplies private CA roots.
@@ -266,7 +277,7 @@ impl HttpUpstream {
             _ = options.cancellation.cancelled() => return Err(Error::Cancelled),
             _ = sleep_until(options.deadline) => return Err(Error::DeadlineExceeded),
             error = progress.wait_for_expiry() => return Err(error),
-            io = timeout(CONNECT_TIMEOUT, connect::connect(&uri, self.proxy.as_ref(), self.tls.clone(), self.retry_tcp)) => {
+            io = timeout(self.connect_timeout, connect::connect(&uri, self.proxy.as_ref(), self.tls.clone(), self.retry_tcp)) => {
                 io.map_err(|_| Error::ConnectTimeout)??
             }
         };

@@ -68,7 +68,7 @@ Runtime `AccountRefreshSupervisor` 由入口注入 Core 凭证用例及可信 `A
 
 ## 订阅账号池的 HTTP 入口配置
 
-`CODEXONE_ACCOUNT_POOL_CONFIG` 指向权限 0600、当前进程所有的私有 JSON，须同时设置数据目录、管理凭证和独立账号主密钥；与 `CODEXONE_IDENTITY_CONFIG` 互斥。配置只接受 `models`、`reservedMicros`、`executionTimeoutSeconds`、`firstResponseTimeoutSeconds`、`progressTimeoutSeconds`、`modelProfilesFile`、`imageGeneration`、`imageConcurrency`、`upstreamTransport`、`clientFingerprint`、`dataConnections`，未知根字段拒绝。模型/profile 与单身份配置使用同一校验；目录采用仍要求每个模型的明确非空基础指导。例：
+`CODEXONE_ACCOUNT_POOL_CONFIG` 指向权限 0600、当前进程所有的私有 JSON，须同时设置数据目录、管理凭证和独立账号主密钥；与 `CODEXONE_IDENTITY_CONFIG` 互斥。配置只接受 `models`、`reservedMicros`、`executionTimeoutSeconds`、`firstResponseTimeoutSeconds`、`progressTimeoutSeconds`、`modelProfilesFile`、`imageGeneration`、`imageConcurrency`、`upstreamTransport`、`clientFingerprint`、`dataConnections`、`requestBodyIdleTimeoutSeconds`、`requestBodyTotalTimeoutSeconds`、`upstreamConnectTimeoutSeconds`，未知根字段拒绝。模型/profile 与单身份配置使用同一校验；目录采用仍要求每个模型的明确非空基础指导。例：
 
 ```json
 {

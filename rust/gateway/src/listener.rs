@@ -40,7 +40,6 @@ use crate::{
 pub use crate::body_budget::DataBodies;
 
 const READ_IDLE: Duration = Duration::from_secs(10);
-const DATA_UPLOAD_LIMIT: Duration = Duration::from_secs(120);
 const DRAIN_LIMIT: Duration = Duration::from_secs(4);
 const DATA_WRITE_IDLE: Duration = Duration::from_secs(5);
 const DATA_REFUSAL_SLOTS: usize = 16;
@@ -355,7 +354,7 @@ impl DataBodies {
                     })
             })
             .transpose()?;
-        let deadline = Instant::now() + DATA_UPLOAD_LIMIT;
+        let deadline = Instant::now() + self.total_timeout;
         let reservation =
             self.reserve_http_with_pool(declared.unwrap_or(0), key, deadline, shared_only);
         tokio::pin!(reservation);
@@ -385,6 +384,7 @@ impl DataBodies {
             body,
             declared.unwrap_or(maximum),
             deadline,
+            self.idle_timeout,
             Some(request_id),
             prefetched,
             |received| {
@@ -420,20 +420,28 @@ pub(crate) async fn read_staged(
     stage: &BodyStaging,
     length: usize,
     request_id: &str,
+    idle_timeout: Duration,
+    total_timeout: Duration,
 ) -> Result<StagedBody, StagedReadError> {
     use StagedReadError::Read;
     if length > codexone_responses::MAX_REQUEST_BYTES {
         crate::ws::record_size(crate::ws::SizePath::Ingress, length);
         return Err(Read(ReadError::TooLarge));
     }
-    let deadline = Instant::now() + DATA_UPLOAD_LIMIT;
+    let deadline = Instant::now() + total_timeout;
     let mut writer = timeout_at(deadline, stage.begin(length))
         .await
         .map_err(|_| Read(ReadError::Timeout))??;
     let mut received = 0;
-    while let Some(frame) = data_frame(&mut body, deadline, Some(request_id), received)
-        .await
-        .map_err(Read)?
+    while let Some(frame) = data_frame(
+        &mut body,
+        deadline,
+        idle_timeout,
+        Some(request_id),
+        received,
+    )
+    .await
+    .map_err(Read)?
     {
         if let Ok(mut bytes) = frame.into_data() {
             if bytes.len() > length - received {
@@ -462,10 +470,11 @@ pub(crate) async fn read_staged(
 async fn data_frame(
     body: &mut Incoming,
     deadline: Instant,
+    idle_timeout: Duration,
     request_id: Option<&str>,
     received: usize,
 ) -> Result<Option<http_body::Frame<Bytes>>, ReadError> {
-    let limit = deadline.min(Instant::now() + READ_IDLE);
+    let limit = deadline.min(Instant::now() + idle_timeout);
     timeout_at(limit, body.frame())
         .await
         .map_err(|_| {
@@ -483,13 +492,14 @@ pub async fn read_body(
     maximum: usize,
     deadline: Instant,
 ) -> Result<Bytes, ReadError> {
-    collect_body(body, maximum, deadline, None, None, |_| Ok(())).await
+    collect_body(body, maximum, deadline, READ_IDLE, None, None, |_| Ok(())).await
 }
 
 async fn collect_body(
     mut body: Incoming,
     maximum: usize,
     deadline: Instant,
+    idle_timeout: Duration,
     request_id: Option<&str>,
     mut prefetched: Option<http_body::Frame<Bytes>>,
     mut reserve: impl FnMut(usize) -> Result<(), ReadError>,
@@ -502,7 +512,14 @@ async fn collect_body(
         let frame = if let Some(frame) = prefetched.take() {
             Some(frame)
         } else {
-            data_frame(&mut body, deadline, request_id, contents.len()).await?
+            data_frame(
+                &mut body,
+                deadline,
+                idle_timeout,
+                request_id,
+                contents.len(),
+            )
+            .await?
         };
         let Some(frame) = frame else {
             return Ok(contents.freeze());
