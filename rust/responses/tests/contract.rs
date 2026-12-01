@@ -279,11 +279,27 @@ fn streaming_extensions_and_foreign_events_do_not_grant_evidence() {
     let mut stream = ResponseStream::new(true, TEXT);
     let extension = r#"{"type":"synthetic.future","item_id":"foreign","item":{"id":"bad"},"usage":{"input_tokens":9999}}"#;
     let observed = event(&mut stream, extension);
+    assert_eq!(
+        observed.upstream_extension.as_deref(),
+        Some("synthetic.future")
+    );
     assert!(observed.usage.is_empty());
     let delivery = observed.result.unwrap();
     assert_eq!(delivery.progress, Progress::None);
     assert!(delivery.bindings.is_empty());
     assert_eq!(delivery.document, Some(json(extension)));
+
+    for kind in ["response.interrupt.accepted", "response.interrupt.failed"] {
+        let control = format!(r#"{{"type":"{kind}","response_id":"right"}}"#);
+        let observed = event(&mut stream, &control);
+        assert!(observed.upstream_extension.is_none());
+        assert!(observed.usage.is_empty());
+        let delivery = observed.result.unwrap();
+        assert_eq!(delivery.progress, Progress::None);
+        assert_eq!(delivery.terminal, None);
+        assert!(delivery.bindings.is_empty());
+        assert_eq!(delivery.document, Some(json(&control)));
+    }
 
     let observed = event(
         &mut stream,

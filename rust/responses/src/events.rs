@@ -166,6 +166,8 @@ impl EventSemantics {
                         | "codex.response.metadata"
                         | "responsesapi.websocket_timing"
                         | "response.output_item.interrupted"
+                        | "response.interrupt.accepted"
+                        | "response.interrupt.failed"
                 ),
             progress: if terminal
                 || carries_item
