@@ -302,6 +302,12 @@ pub enum ReadError {
     Capacity,
 }
 
+#[derive(Clone, Copy)]
+struct UploadDiagnostic<'a> {
+    request_id: &'a str,
+    declared: Option<usize>,
+}
+
 impl DataBodies {
     pub async fn read(
         &self,
@@ -385,7 +391,10 @@ impl DataBodies {
             declared.unwrap_or(maximum),
             deadline,
             self.idle_timeout,
-            Some(request_id),
+            Some(UploadDiagnostic {
+                request_id,
+                declared,
+            }),
             prefetched,
             |received| {
                 if declared.is_none() {
@@ -433,11 +442,15 @@ pub(crate) async fn read_staged(
         .await
         .map_err(|_| Read(ReadError::Timeout))??;
     let mut received = 0;
+    let diagnostic = UploadDiagnostic {
+        request_id,
+        declared: Some(length),
+    };
     while let Some(frame) = data_frame(
         &mut body,
         deadline,
         idle_timeout,
-        Some(request_id),
+        Some(diagnostic),
         received,
     )
     .await
@@ -471,15 +484,24 @@ async fn data_frame(
     body: &mut Incoming,
     deadline: Instant,
     idle_timeout: Duration,
-    request_id: Option<&str>,
+    diagnostic: Option<UploadDiagnostic<'_>>,
     received: usize,
 ) -> Result<Option<http_body::Frame<Bytes>>, ReadError> {
     let limit = deadline.min(Instant::now() + idle_timeout);
     timeout_at(limit, body.frame())
         .await
         .map_err(|_| {
-            if let Some(request_id) = request_id {
-                record_upload_timeout(request_id, received, limit == deadline);
+            if let Some(UploadDiagnostic {
+                request_id,
+                declared,
+            }) = diagnostic
+            {
+                crate::diagnostics::upload_timeout(
+                    request_id,
+                    declared,
+                    received,
+                    limit == deadline,
+                );
             }
             ReadError::Timeout
         })?
@@ -500,7 +522,7 @@ async fn collect_body(
     maximum: usize,
     deadline: Instant,
     idle_timeout: Duration,
-    request_id: Option<&str>,
+    diagnostic: Option<UploadDiagnostic<'_>>,
     mut prefetched: Option<http_body::Frame<Bytes>>,
     mut reserve: impl FnMut(usize) -> Result<(), ReadError>,
 ) -> Result<Bytes, ReadError> {
@@ -516,7 +538,7 @@ async fn collect_body(
                 &mut body,
                 deadline,
                 idle_timeout,
-                request_id,
+                diagnostic,
                 contents.len(),
             )
             .await?
@@ -526,7 +548,7 @@ async fn collect_body(
         };
         if let Ok(bytes) = frame.into_data() {
             if bytes.len() > maximum - contents.len() {
-                if request_id.is_some() {
+                if diagnostic.is_some() {
                     crate::ws::record_size(
                         crate::ws::SizePath::Ingress,
                         contents.len().saturating_add(bytes.len()),
@@ -538,39 +560,6 @@ async fn collect_body(
             contents.extend_from_slice(&bytes);
         }
     }
-}
-
-fn record_upload_timeout(request_id: &str, received: usize, total: bool) {
-    use std::time::Instant as Monotonic;
-    static LIMIT: Mutex<Option<(Monotonic, u8)>> = Mutex::new(None);
-    let now = Monotonic::now();
-    let mut gate = LIMIT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (window, count) = gate.get_or_insert((now, 0));
-    if now.duration_since(*window) >= Duration::from_secs(60) {
-        (*window, *count) = (now, 0);
-    }
-    if *count >= 16 {
-        return;
-    }
-    *count += 1;
-    drop(gate);
-    let mib = 1024 * 1024;
-    let bucket = if received <= 16 * mib {
-        "at_most_16_mib"
-    } else if received <= 24 * mib {
-        "16_to_24_mib"
-    } else if received <= 32 * mib {
-        "24_to_32_mib"
-    } else {
-        "over_32_mib"
-    };
-    let reason = if total { "total" } else { "idle" };
-    eprintln!(
-        "Request body read timed out request_id={request_id} timeout_reason={reason} received_size_bucket={bucket} body_started={}",
-        received > 0
-    );
 }
 
 struct DownstreamIo {

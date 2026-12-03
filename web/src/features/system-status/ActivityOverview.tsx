@@ -234,7 +234,7 @@ export function ActivityOverview({
         </Group>
       ) : (
         !!live.stale.length && (
-          <Text size="xs" c="orange.8">
+          <Text size="xs" c="var(--mantine-color-orange-light-color)">
             {live.stale.length} 项数据待更新
           </Text>
         )
@@ -339,7 +339,11 @@ export function ActivityOverview({
               )}
             </Title>
             {live?.flightUnconfirmed && (
-              <Text size="xs" c="orange.8" role="status">
+              <Text
+                size="xs"
+                c="var(--mantine-color-orange-light-color)"
+                role="status"
+              >
                 正在核对请求，显示上次状态。
               </Text>
             )}

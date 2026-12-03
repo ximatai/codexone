@@ -356,6 +356,58 @@ fn first_event_refusal_only_yields_zero_before_activity() {
 }
 
 #[test]
+fn model_catalog_subreason_survives_only_on_model_not_found() {
+    let catalog_miss = r#""model_not_in_accessible_catalog""#;
+    for (code, subreason, expected) in [
+        (
+            "model_not_found",
+            catalog_miss,
+            Some("model_not_in_accessible_catalog"),
+        ),
+        ("model_not_found", r#""synthetic_unknown""#, None),
+        ("model_not_found", r#"{"value":"synthetic_unknown"}"#, None),
+        ("invalid_request_error", catalog_miss, None),
+    ] {
+        let expected = expected.map(|value| JsonValue::String(value.into()));
+        let error = format!(r#"{{"code":"{code}","subreason":{subreason}}}"#);
+        let body = format!(r#"{{"error":{error}}}"#);
+        let failure = http_provider_failure(400, Some(body.as_bytes()), &[], &[], false);
+        assert_eq!(
+            failure.protocol,
+            ProtocolError::new(400, "upstream_rejected")
+        );
+        assert!(
+            failure
+                .http_rejection_usage(false)
+                .unwrap()
+                .provider_rejected_before_output
+        );
+        assert!(failure.client_retry_after.is_none());
+        let downstream = error_envelope(failure.protocol, Some(&failure), "ref");
+        let output = downstream.get("error").unwrap();
+        assert_eq!(output.get("code").and_then(JsonValue::as_str), Some(code));
+        assert_eq!(output.get("subreason"), expected.as_ref());
+
+        let mut stream = ResponseStream::new(true, TEXT);
+        event(
+            &mut stream,
+            r#"{"type":"response.created","response":{"id":"resp_synthetic"}}"#,
+        );
+        let failed = format!(
+            r#"{{"type":"response.failed","response":{{"id":"resp_synthetic","status":"failed","error":{error}}}}}"#
+        );
+        let observed = event(&mut stream, &failed);
+        assert!(observed.usage.is_empty());
+        let delivery = observed.result.unwrap();
+        assert_eq!(delivery.terminal, Some(Terminal::Failed));
+        let downstream = delivery.document.unwrap();
+        let output = downstream.get("response").unwrap().get("error").unwrap();
+        assert_eq!(output.get("code").and_then(JsonValue::as_str), Some(code));
+        assert_eq!(output.get("subreason"), expected.as_ref());
+    }
+}
+
+#[test]
 fn statusless_provider_errors_normalize_only_the_client_status() {
     let overload = "server_is_overloaded";
     let project = "project_spend_limit_exceeded";

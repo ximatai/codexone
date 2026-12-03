@@ -6,7 +6,7 @@ import { UsageChartCard } from "../../shared/ui/UsageChartCard";
 import styles from "./usage.module.css";
 
 const series = [
-  { name: "admitted", label: "已准入", color: "brand.7" },
+  { name: "admitted", label: "已准入", color: "var(--app-chart-brand-strong)" },
   { name: "rejected", label: "已记录准入前拒绝", color: "brand.3" },
 ];
 

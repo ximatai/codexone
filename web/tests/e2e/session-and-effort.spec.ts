@@ -101,6 +101,9 @@ test("browser login form and request effort evidence", async ({ page }) => {
   await expect(
     page.getByRole("columnheader", { name: "推理", exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "切换到暗色模式" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(page.getByRole("region", { name: "请求趋势" })).toBeVisible();
   const rows = page.locator(".usage-table tbody tr");
   await expect(rows.nth(0)).toContainText("xhigh");
   await expect(rows.nth(1)).toContainText("默认 · high");
@@ -108,6 +111,7 @@ test("browser login form and request effort evidence", async ({ page }) => {
   await expect(rows.nth(3).locator("td").nth(2)).toHaveText("推理默认");
   await rows.nth(0).click();
   const drawer = page.getByRole("dialog", { name: "请求详情" });
+  await expect(drawer).toHaveCSS("color-scheme", "dark");
   await expect(drawer).toContainText("请求服务档位");
   await expect(drawer).toContainText("priority");
   await expect(drawer).toContainText("实际服务档位");
@@ -118,16 +122,25 @@ test("browser login form and request effort evidence", async ({ page }) => {
   await expect.poll(() => selectedEffort).toBe("xhigh");
   expect(logins).toHaveLength(3);
   expect(
-    await page.evaluate(() => [localStorage.length, sessionStorage.length]),
-  ).toEqual([0, 0]);
+    await page.evaluate(() => [
+      Object.keys(localStorage),
+      sessionStorage.length,
+    ]),
+  ).toEqual([["codexone.color-scheme"], 0]);
   await page.screenshot({
     path: "../artifacts/session-effort-1440.png",
     fullPage: true,
+    animations: "disabled",
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoHorizontalOverflow(page);
   await page.screenshot({
     path: "../artifacts/session-effort-390.png",
     fullPage: true,
+    animations: "disabled",
   });
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.getByRole("button", { name: "切换到浅色模式" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
+  await expectNoHorizontalOverflow(page);
 });

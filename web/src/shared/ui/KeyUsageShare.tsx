@@ -8,7 +8,7 @@ import styles from "./usage-charts.module.css";
 
 const compactRows = 4;
 const colors = [
-  "brand.7",
+  "var(--app-chart-brand-strong)",
   "teal.6",
   "grape.6",
   "orange.6",

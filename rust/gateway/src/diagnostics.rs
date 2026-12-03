@@ -37,11 +37,40 @@ impl<const LIMIT: u16> Gate<LIMIT> {
 
 static REJECTIONS: Gate<16> = Gate::new();
 static SETUP: Gate<16> = Gate::new();
+static UPLOAD_TIMEOUTS: Gate<16> = Gate::new();
 static EXTENSION_LOGS: Gate<128> = Gate::new();
 static MISSING_STREAM_TYPE: AtomicBool = AtomicBool::new(false);
 
 fn safe_request_id(value: &str) -> Option<&str> {
     (value.len() == 36 && Uuid::parse_str(value).is_ok()).then_some(value)
+}
+
+pub(crate) fn body_size_bucket(bytes: usize) -> &'static str {
+    const MIB: usize = 1024 * 1024;
+    match bytes.div_ceil(MIB) {
+        0..=16 => "at_most_16_mib",
+        17..=24 => "16_to_24_mib",
+        25..=32 => "24_to_32_mib",
+        _ => "over_32_mib",
+    }
+}
+
+pub(crate) fn upload_timeout(
+    request_id: &str,
+    declared: Option<usize>,
+    received: usize,
+    total: bool,
+) {
+    if !UPLOAD_TIMEOUTS.admit() {
+        return;
+    }
+    let received_bucket = body_size_bucket(received);
+    let declared_bucket = declared.map_or("unknown", body_size_bucket);
+    let reason = if total { "total" } else { "idle" };
+    eprintln!(
+        "Request body read timed out request_id={request_id} timeout_reason={reason} received_size_bucket={received_bucket} body_started={} declared_size_bucket={declared_bucket}",
+        received > 0
+    );
 }
 
 pub fn missing_stream_type(request_id: &str) {

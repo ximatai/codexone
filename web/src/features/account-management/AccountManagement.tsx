@@ -756,7 +756,7 @@ function AccountDetailPanels({
                 </Title>
                 {account.mode === "draining" ? (
                   <Stack gap="xs">
-                    <Text size="sm" c="yellow.8">
+                    <Text size="sm" c="var(--mantine-color-yellow-light-color)">
                       当前仅续接已有会话。
                     </Text>
                     <Group>

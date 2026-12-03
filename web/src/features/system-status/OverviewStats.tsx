@@ -69,7 +69,7 @@ function Sparkline({
         h={64}
         data={values.map((value, index) => ({ day: String(index), value }))}
         dataKey="day"
-        series={[{ name: "value", color: "brand.5" }]}
+        series={[{ name: "value", color: "var(--app-chart-brand)" }]}
         withXAxis={false}
         withYAxis={false}
         tooltipAnimationDuration={0}
@@ -144,7 +144,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
           { x: start.index, y: start.value },
           { x: end.index, y: end.value },
         ] as const,
-        color: "brand.5",
+        color: "var(--app-chart-brand)",
         strokeDasharray: "2 2",
         strokeOpacity: 0.55,
       },
@@ -181,7 +181,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
             h="100%"
             data={hours}
             dataKey="index"
-            series={[{ name: "value", color: "brand.5" }]}
+            series={[{ name: "value", color: "var(--app-chart-brand)" }]}
             lineChartProps={{
               margin: { top: 5, right: 17, bottom: 0, left: 0 },
             }}

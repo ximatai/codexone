@@ -9,6 +9,7 @@ import {
   Title,
   Alert,
   Text,
+  useMantineColorScheme,
 } from "@mantine/core";
 import {
   createContext,
@@ -22,7 +23,7 @@ import * as api from "./management";
 import { useSearchParams } from "react-router";
 import { ViewMemory } from "./view-memory";
 import { PrivacyMask } from "./privacy-mask";
-import { IconEye, IconEyeOff } from "@tabler/icons-react";
+import { IconEye, IconEyeOff, IconMoon, IconSun } from "@tabler/icons-react";
 
 const privacyPreference = "codexone.privacy-mask";
 
@@ -56,6 +57,11 @@ export function ManagementSession({
   children: ReactNode;
   publicView?: boolean;
 }) {
+  const { colorScheme, setColorScheme } = useMantineColorScheme({
+    keepTransitions: true,
+  });
+  const dark = colorScheme === "dark";
+  const schemeLabel = dark ? "切换到浅色模式" : "切换到暗色模式";
   const [, setParams] = useSearchParams();
   const currentNavigation = useRef(setParams);
   currentNavigation.current = setParams;
@@ -243,6 +249,20 @@ export function ManagementSession({
   return (
     <Context.Provider value={owner}>
       <div className={styles.action}>
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          size={44}
+          aria-label={schemeLabel}
+          title={schemeLabel}
+          onClick={() => setColorScheme(dark ? "light" : "dark")}
+        >
+          {dark ? (
+            <IconSun size={21} aria-hidden="true" />
+          ) : (
+            <IconMoon size={21} aria-hidden="true" />
+          )}
+        </ActionIcon>
         {status === "authenticated" && (
           <>
             <ActionIcon

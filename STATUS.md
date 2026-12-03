@@ -147,7 +147,7 @@ v0.26.10将订阅上游已知准入前 `unsupported_backend_parameter/400` 归�
 - [多账号路由治理](docs/requirements/account-routing-governance.md)与故障切换的完整兼容验收。
 - [用量分析](docs/changes/usage-analytics/proposal.md)：模型/客户端分布及 CSV。
 - [Key 自助查询](docs/changes/key-self-service/proposal.md)：只读、隔离的设备用量入口。
-- 暗色模式与交互改进。
+- 管理台交互改进。浅色与暗色切换已完成本地验收，待随下一版发布。
 - 在可验证的客户端读取契约基础上评估有限恢复缓存。
 
 仍有未完成验证的变更保留在[活动提案](docs/changes/README.md)，不因文档整理标为完成。

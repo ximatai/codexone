@@ -235,7 +235,7 @@ export function RuntimeResources({
           服务器运行资源
         </Title>
         {stale && (
-          <Text size="xs" c="orange.8">
+          <Text size="xs" c="var(--mantine-color-orange-light-color)">
             快照已陈旧
           </Text>
         )}

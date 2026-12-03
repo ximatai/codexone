@@ -13,6 +13,36 @@
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
   color: var(--app-text);
   background: var(--app-surface);
+  --app-subtle-surface: light-dark(
+    var(--mantine-color-gray-0),
+    var(--mantine-color-dark-6)
+  );
+  --app-accent: var(--mantine-color-brand-7);
+  --app-chart-brand: var(--mantine-color-brand-5);
+  --app-chart-brand-strong: var(--app-accent);
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  --mantine-color-dark-0: #e4e6e9;
+  --mantine-color-dark-1: #c5c9ce;
+  --mantine-color-dark-2: #a7adb5;
+  --mantine-color-dark-3: #7e848b;
+  --mantine-color-dark-4: #3c4045;
+  --mantine-color-dark-5: #33363a;
+  --mantine-color-dark-6: #2c2e31;
+  --mantine-color-dark-7: #222426;
+  --mantine-color-dark-8: #1c1e20;
+  --mantine-color-dark-9: #151617;
+  --app-accent: #9bb5e4;
+  --app-chart-brand: #809ed0;
+  --app-chart-brand-strong: var(--app-chart-brand);
+  --mantine-color-brand-text: var(--app-accent);
+  --mantine-color-brand-light: #2a3547;
+  --mantine-color-brand-light-hover: var(--mantine-color-brand-light);
+  --mantine-color-brand-light-color: var(--app-accent);
+  --mantine-color-brand-outline: var(--app-accent);
+  --mantine-color-brand-filled: #3c5277;
+  --mantine-color-brand-filled-hover: #324667;
 }
 
 body {

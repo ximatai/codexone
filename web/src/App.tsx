@@ -1,7 +1,7 @@
 import { AttentionNavigationObserver } from "./shared/attention-navigation";
 import { Notifications } from "@mantine/notifications";
 import { WorkspaceFrame } from "./app/WorkspaceFrame";
-import { MantineProvider } from "@mantine/core";
+import { localStorageColorSchemeManager, MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { HashRouter, Navigate, Route, Routes, useLocation } from "react-router";
@@ -35,6 +35,9 @@ const UsagePage = lazy(() =>
 import { useManagementSession, ManagementSession } from "./shared/session";
 import { busyRetryDelay, retryWhenBusy } from "./shared/query-retry";
 import { theme } from "./app/theme";
+const colorSchemeManager = localStorageColorSchemeManager({
+  key: "codexone.color-scheme",
+});
 function OwnedQueries({ children }: { children: ReactNode }) {
   const [client] = useState(
     () =>
@@ -105,7 +108,8 @@ export function App() {
   return (
     <MantineProvider
       theme={theme}
-      forceColorScheme="light"
+      defaultColorScheme="light"
+      colorSchemeManager={colorSchemeManager}
       withCssVariables={false}
       withGlobalClasses={false}
     >
