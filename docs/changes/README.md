@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [模型目录拒绝子原因](model-catalog-error-subreason/proposal.md) · [任务](model-catalog-error-subreason/tasks.md)
+
 - [管理后台暗色模式](admin-dark-mode/proposal.md) · [任务](admin-dark-mode/tasks.md)
 
 - [原生 WebSocket 预热的空输出](native-ws-warmup/proposal.md) · [任务](native-ws-warmup/tasks.md)

@@ -329,6 +329,13 @@ pub(crate) fn sanitized_error(value: Option<&JsonValue>) -> Option<JsonObject> {
             ("resets_at" | "resets_in_seconds", JsonValue::Number(_)) => {
                 result.insert(key, value.clone());
             }
+            ("subreason", JsonValue::String(value))
+                if value == "model_not_in_accessible_catalog"
+                    && fields.get("code").and_then(JsonValue::as_str)
+                        == Some("model_not_found") =>
+            {
+                result.insert(key, JsonValue::String(value.clone()));
+            }
             _ => {}
         }
     }
