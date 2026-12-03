@@ -180,8 +180,14 @@
   padding: 10px 12px;
 }
 .modelPermission[data-selected="true"] {
-  border-color: var(--mantine-color-brand-2);
-  background: var(--mantine-color-brand-0);
+  border-color: light-dark(
+    var(--mantine-color-brand-2),
+    var(--mantine-color-brand-outline)
+  );
+  background: light-dark(
+    var(--mantine-color-brand-0),
+    var(--mantine-color-brand-light)
+  );
 }
 .modelEfforts {
   border-top: 1px solid var(--mantine-color-default-border);

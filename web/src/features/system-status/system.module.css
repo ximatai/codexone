@@ -31,8 +31,11 @@
   font-size: 12px;
   padding: 6px 10px;
   border-radius: 8px;
-  color: var(--mantine-color-green-9);
-  background: var(--mantine-color-green-0);
+  color: light-dark(var(--mantine-color-green-9), var(--mantine-color-green-3));
+  background: light-dark(
+    var(--mantine-color-green-0),
+    var(--mantine-color-green-light)
+  );
 }
 .root ul {
   list-style: none;
@@ -51,7 +54,7 @@
   color: var(--mantine-color-dimmed);
 }
 .good {
-  color: var(--mantine-color-green-8);
+  color: var(--mantine-color-green-light-color);
 }
 .root button {
   border: 1px solid var(--mantine-color-default-border);
@@ -68,6 +71,6 @@
   outline-offset: 3px;
 }
 .root button.secondary {
-  background: var(--mantine-color-gray-0);
+  background: var(--app-subtle-surface);
   color: var(--mantine-color-text);
 }

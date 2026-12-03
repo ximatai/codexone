@@ -10,7 +10,7 @@
 }
 .filterBar > button {
   min-height: 32px;
-  color: var(--mantine-primary-color-filled);
+  color: var(--app-accent);
 }
 .filterChevron {
   transition: transform 150ms ease;
@@ -169,9 +169,16 @@
 }
 .warning {
   padding: 12px;
-  border: 1px solid var(--mantine-color-yellow-3);
+  border: 1px solid
+    light-dark(
+      var(--mantine-color-yellow-3),
+      var(--mantine-color-yellow-outline)
+    );
   border-radius: var(--mantine-radius-md);
-  background: var(--mantine-color-yellow-0);
+  background: light-dark(
+    var(--mantine-color-yellow-0),
+    var(--mantine-color-yellow-light)
+  );
   font-size: var(--mantine-font-size-sm);
 }
 
@@ -193,7 +200,7 @@
   padding-top: var(--mantine-spacing-sm);
 }
 .keyIdentifiers summary {
-  color: var(--mantine-primary-color-filled);
+  color: var(--app-accent);
   cursor: pointer;
   font-size: var(--mantine-font-size-sm);
 }
@@ -221,7 +228,7 @@
 }
 
 .rejectionGroup {
-  color: var(--mantine-primary-color-filled);
+  color: var(--app-accent);
   font-size: var(--mantine-font-size-sm);
   padding-block: 3px;
   overflow-wrap: anywhere;

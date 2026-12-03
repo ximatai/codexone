@@ -32,7 +32,7 @@ export const theme = createTheme({
   },
   headings: { fontFamily: "inherit", fontWeight: "600" },
   components: {
-    Anchor: { defaultProps: { c: "brand.7" } },
+    Anchor: { defaultProps: { c: "var(--mantine-primary-color-light-color)" } },
     Button: { defaultProps: { radius: "md" } },
     Paper: { defaultProps: { radius: "md", shadow: "none" } },
     Drawer: { defaultProps: { shadow: "none" } },
@@ -55,8 +55,8 @@ export const theme = createTheme({
     ],
   },
   other: {
-    surface: { light: "#f6f7f9", dark: "#161b22" },
-    text: { light: "#1b2330", dark: "#e8edf4" },
+    surface: { light: "#f6f7f9", dark: "var(--mantine-color-dark-9)" },
+    text: { light: "#1b2330", dark: "var(--mantine-color-dark-0)" },
   },
 });
 /** The provider and Vite share the exact same resolved theme, without runtime style tags. */
@@ -69,10 +69,11 @@ export function themeCss() {
       .join("\n")}\n}\n`;
   return (
     block(":root", variables.variables) +
-    ["light", "dark"]
+    (["light", "dark"] as const)
       .map((scheme) =>
         block(`[data-mantine-color-scheme="${scheme}"]`, {
-          ...variables[scheme as "light" | "dark"],
+          ...variables[scheme],
+          "color-scheme": scheme,
           "--app-surface": resolved.other.surface[scheme],
           "--app-text": resolved.other.text[scheme],
         }),

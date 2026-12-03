@@ -334,7 +334,10 @@ export function AdminOverview() {
                           </Text>
                         )}
                         {(quotaStatus || quota?.failure) && (
-                          <Text size="xs" c="orange.8">
+                          <Text
+                            size="xs"
+                            c="var(--mantine-color-orange-light-color)"
+                          >
                             {[
                               quotaStatus,
                               quota?.failure ? "最近读取失败" : null,

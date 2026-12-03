@@ -141,6 +141,10 @@ test("real login and confirmed updates before and after a live disconnect @smoke
   );
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (/Content Security Policy/.test(message.text()))
+      errors.push(message.text());
+  });
   // Keep the initial socket native and close it on demand after proving live delivery.
   await page.addInitScript(() => {
     const Original = WebSocket;
@@ -159,6 +163,9 @@ test("real login and confirmed updates before and after a live disconnect @smoke
   });
 
   await login(page, gateway.admin);
+  await page.getByRole("button", { name: "切换到暗色模式" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(page.locator("style")).toHaveCount(0);
   await expect(connectionStatus(page)).toHaveAttribute(
     "data-live-mode",
     "live",

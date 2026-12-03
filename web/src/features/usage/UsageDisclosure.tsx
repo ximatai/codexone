@@ -19,7 +19,7 @@ export function UsageDisclosure({
         control: {
           padding: "4px 0",
           fontSize: "var(--mantine-font-size-sm)",
-          color: "var(--mantine-primary-color-filled)",
+          color: "var(--app-accent)",
         },
         content: { padding: "8px 0" },
       }}
