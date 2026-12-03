@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.60](https://github.com/ximatai/codexone/releases/tag/v1.26.60)**（2026-12-01），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.61](https://github.com/ximatai/codexone/releases/tag/v1.26.61)**（2026-12-03），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.61 为管理台加入暗色模式，在 HTTP 正文超时诊断中记录声明大小区间，并保留 Codex CLI 可识别的模型目录拒绝子原因。见[发布说明](CHANGELOG.md)。
 
 v1.26.60 将数据 HTTP 正文读取的默认空闲期限延长至 20 秒，开放上传空闲、上传总期限和数据面上游建连期限的启动配置，并将 Responses WebSocket 中断确认归入已知协议观测。见[发布说明](CHANGELOG.md)。
 
@@ -147,7 +149,7 @@ v0.26.10将订阅上游已知准入前 `unsupported_backend_parameter/400` 归�
 - [多账号路由治理](docs/requirements/account-routing-governance.md)与故障切换的完整兼容验收。
 - [用量分析](docs/changes/usage-analytics/proposal.md)：模型/客户端分布及 CSV。
 - [Key 自助查询](docs/changes/key-self-service/proposal.md)：只读、隔离的设备用量入口。
-- 管理台交互改进。浅色与暗色切换已完成本地验收，待随下一版发布。
+- 管理台交互改进。
 - 在可验证的客户端读取契约基础上评估有限恢复缓存。
 
 仍有未完成验证的变更保留在[活动提案](docs/changes/README.md)，不因文档整理标为完成。
