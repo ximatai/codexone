@@ -40,11 +40,6 @@ pub fn record_size(path: Path, bytes: usize) {
         Path::Ingress => ("reject_ingress", ""),
         Path::Budget => ("reject_budget", ""),
     };
-    let bucket = match bytes {
-        ..=16_777_216 => "at_most_16_mib",
-        16_777_217..=25_165_824 => "16_to_24_mib",
-        25_165_825..=33_554_432 => "24_to_32_mib",
-        _ => "over_32_mib",
-    };
+    let bucket = crate::diagnostics::body_size_bucket(bytes);
     eprintln!("Request body size boundary path={path} size_bucket={bucket}{close}");
 }

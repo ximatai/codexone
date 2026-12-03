@@ -8,6 +8,8 @@
 
 - [模型目录拒绝子原因](model-catalog-error-subreason/proposal.md) · [任务](model-catalog-error-subreason/tasks.md)
 
+- [上传超时的声明大小诊断](upload-timeout-size/proposal.md) · [任务](upload-timeout-size/tasks.md)
+
 - [管理后台暗色模式](admin-dark-mode/proposal.md) · [任务](admin-dark-mode/tasks.md)
 
 - [原生 WebSocket 预热的空输出](native-ws-warmup/proposal.md) · [任务](native-ws-warmup/tasks.md)

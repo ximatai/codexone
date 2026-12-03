@@ -88,9 +88,9 @@ def end_race(port, delay):
         return status
 
 
-def stalled(port, length, timeout):
+def stalled(port, length, timeout, *, chunked=False):
     with socket.create_connection(('127.0.0.1', port), timeout=timeout) as peer:
-        peer.sendall(request_head(length) + b'{')
+        peer.sendall(request_head(length, chunked) + (b'1\r\n{\r\n' if chunked else b'{'))
         begin = time.monotonic()
         status, document = read_reply(peer)
         assert status == 408 and document['error']['code'] == 'request_body_timeout'
@@ -123,6 +123,7 @@ def configured_idle(binary, root, config, server):
         # Small bodies stay in memory; known lengths above 8 MiB use staging.
         for length in (1024, 32 * 1024 * 1024):
             assert .9 <= stalled(ports['data'], length, timeout=5) < 5
+        assert .9 <= stalled(ports['data'], 0, timeout=5, chunked=True) < 5
         with ThreadPoolExecutor(max_workers=2) as workers:
             list(workers.map(lambda length: progressing_until_timeout(ports['data'], length),
                              (1024, 32 * 1024 * 1024)))
@@ -132,8 +133,20 @@ def configured_idle(binary, root, config, server):
         process.terminate()
         process.wait(10)
         logs = process.stdout.read()
-        assert logs.count(b'timeout_reason=idle ') == 2
-        assert logs.count(b'timeout_reason=total ') == 2
+        diagnostics = [line for line in logs.splitlines() if b'Request body read timed out ' in line]
+        expected = {
+            (b'idle', b'at_most_16_mib'),
+            (b'idle', b'24_to_32_mib'),
+            (b'idle', b'unknown'),
+            (b'total', b'at_most_16_mib'),
+            (b'total', b'24_to_32_mib'),
+        }
+        assert len(diagnostics) == len(expected), diagnostics
+        for reason, declared in expected:
+            fields = (b'timeout_reason=' + reason
+                      + b' received_size_bucket=at_most_16_mib body_started=true'
+                      + b' declared_size_bucket=' + declared)
+            assert sum(fields in line for line in diagnostics) == 1, diagnostics
     except BaseException:
         dump_gateway_failure(process)
         raise
@@ -221,7 +234,7 @@ def main():
             assert all(marker.encode() not in logs for marker in (TOKEN, 'synthetic-race', DROP_INPUT))
             print('PASS: paced uploads, 11s pause recovery, default 20s 408, timeout/end races, cancellation/budget release, unmapped cause, single dispatch and ledger')
             configured_idle(str(args.binary.resolve()), root / 'configured', config, server)
-            print('PASS: configured 1s idle and 3s total timeouts for ordinary and staged bodies, no dispatch or attempt')
+            print('PASS: configured idle/total timeouts, ordinary/staged/chunked size diagnostics, no dispatch or attempt')
         except BaseException:
             if process:
                 dump_gateway_failure(process, output=logs)
