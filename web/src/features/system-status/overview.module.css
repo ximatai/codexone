@@ -80,6 +80,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .outputRatePlot {
@@ -88,7 +89,15 @@
 }
 
 .outputRateHeader {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  align-items: center;
   gap: 4px var(--mantine-spacing-xs);
+  margin-block-end: var(--mantine-spacing-xs);
+}
+
+.outputRateRange {
+  justify-self: start;
 }
 
 .outputRateValue {
@@ -96,10 +105,26 @@
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
-  margin-inline-start: auto;
+  justify-self: end;
   font-size: var(--mantine-font-size-md);
   font-weight: 650;
   white-space: nowrap;
+}
+
+@container (max-width: 335px) {
+  .outputRateHeader {
+    grid-template-columns: 1fr auto;
+    row-gap: 2px;
+    margin-block-end: 4px;
+  }
+  .outputRateRange {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .outputRateValue {
+    grid-column: 2;
+    grid-row: 1;
+  }
 }
 
 .outputRateValue > [data-continuous-value] {

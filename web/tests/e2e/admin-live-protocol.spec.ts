@@ -251,7 +251,21 @@ test("a new server epoch replaces the in-flight snapshot", async ({
     page.getByRole("heading", { name: "进行中请求", exact: true }),
   ).toBeVisible();
   await expect(page.getByText("暂无速率数据")).toBeVisible();
-  const sendHourlyRate = (sequence: number, median: number, count: number) => {
+  const rateCard = page
+    .getByRole("heading", { name: "Token 输出速率" })
+    .locator("xpath=../..");
+  const today = rateCard.getByText("今日", { exact: true });
+  const week = rateCard.getByText("近 7 天", { exact: true });
+  await expect(rateCard.getByRole("radio", { name: "近 7 天" })).toBeChecked();
+  await today.click();
+  await expect(rateCard.getByText("今日暂无速率数据")).toBeVisible();
+  await week.click();
+  const sendHourlyRate = (
+    sequence: number,
+    median: number,
+    count: number,
+    endUnixSeconds = day,
+  ) => {
     socket!.send(
       JSON.stringify({
         protocol: 1,
@@ -279,7 +293,7 @@ test("a new server epoch replaces the in-flight snapshot", async ({
               overflow: 0,
               recentRequestOutputRateMedian: 42.5,
               requestOutputRateByHour: {
-                endUnixSeconds: day,
+                endUnixSeconds,
                 offsetMinutes: 480,
                 points: {
                   [day - 11 * 3600]: { median: 14, count: 1 },
@@ -307,9 +321,6 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   const resources = page.getByRole("heading", { name: "服务器运行资源" });
   await expect(trend).toBeVisible();
   await expect(trend).toHaveAccessibleName(/最近有样本的小时 43 Token\/s/);
-  const rateCard = page
-    .getByRole("heading", { name: "Token 输出速率" })
-    .locator("xpath=../..");
   const share = page.getByRole("region", { name: "今日 Key 用量占比" });
   const kpi = page
     .getByLabel("关键指标", { exact: true })
@@ -368,13 +379,33 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   }
   const narrowTrend = (await trend.boundingBox())!;
   expect(narrowTrend.x + narrowTrend.width).toBeLessThanOrEqual(320);
+  await today.click();
+  await expect(rateCard.getByRole("radio", { name: "今日" })).toBeChecked();
+  const todayTrend = rateCard.getByRole("img", {
+    name: /^今日 Token 输出速率/,
+  });
+  await expect(todayTrend).toHaveAccessibleName(/最近有样本的小时 0 Token\/s/);
+  await expect(todayTrend.getByText("00:00", { exact: true })).toBeVisible();
+  await expect(todayTrend.getByText("23:00", { exact: true })).toBeVisible();
+  // The first two points are from the previous business day in UTC+08:00.
+  await expect(
+    todayTrend.locator("line.recharts-reference-line-line"),
+  ).toHaveCount(1);
+  const todayBounds = (await todayTrend.boundingBox())!;
+  expect(todayBounds.x + todayBounds.width).toBeLessThanOrEqual(320);
+  // At the next business midnight all fixture samples still belong to yesterday.
+  sendHourlyRate(5, 21, 2, day + 16 * 3600);
+  await expect(rateCard.getByRole("radio", { name: "今日" })).toBeChecked();
+  await expect(rateCard.getByText("今日暂无速率数据")).toBeVisible();
+  await week.click();
+  await expect(trend).toHaveAccessibleName(/最近有样本的小时 21 Token\/s/);
   await page.setViewportSize(originalViewport);
   const resourceTop = await resources.evaluate(
     (heading) => heading.getBoundingClientRect().top,
   );
   for (const [sequence, freshness, heading] of [
-    [5, "stale", "进行中请求"],
-    [6, "fresh", "进行中请求 · 43 Token/s"],
+    [6, "stale", "进行中请求"],
+    [7, "fresh", "进行中请求 · 43 Token/s"],
   ] as const) {
     socket!.send(
       JSON.stringify({
@@ -384,7 +415,7 @@ test("a new server epoch replaces the in-flight snapshot", async ({
         kind: "update",
         sections: {
           inFlight: {
-            version: 4,
+            version: 5,
             sampledAtUnixSeconds: sections.inFlight.sampledAtUnixSeconds,
             lastSuccessAt: sections.inFlight.lastSuccessAt,
             freshness,
