@@ -14,14 +14,16 @@ import {
   Anchor,
   Group,
   Paper,
+  SegmentedControl,
   Text,
   ThemeIcon,
   Skeleton,
   Title,
 } from "@mantine/core";
+import { useState } from "react";
 import { tokenTotal, type DailyBucket } from "./round2-api";
 import { Link } from "react-router";
-import { businessDate } from "../../shared/business-day";
+import { businessDate, dayStart } from "../../shared/business-day";
 import { failures } from "../../shared/presentation";
 import {
   compactCount,
@@ -30,8 +32,10 @@ import {
 import styles from "./overview.module.css";
 import type { HourlyOutputRate } from "./useOverviewLive";
 const outputTrendHours = 168;
+const hoursPerDay = 24;
 const maxBridgedHours = 2;
 const outputDateTicks = [0, 56, 112, outputTrendHours - 1];
+const outputHourTicks = [0, 6, 12, 18, hoursPerDay - 1];
 const chartShortDay = new Intl.DateTimeFormat("en-US", {
   month: "2-digit",
   day: "2-digit",
@@ -115,20 +119,35 @@ const chartHour = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
   timeZone: "UTC",
 });
+const chartShortHour = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "UTC",
+});
 
 export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
+  const [range, setRange] = useState<"week" | "today">("week");
+  const today = range === "today";
+  const end = history?.endUnixSeconds ?? 0;
+  const offset = history?.offsetMinutes ?? 0;
+  const start = today
+    ? dayStart(end, offset)
+    : end - (outputTrendHours - 1) * 3600;
+  const businessHour = (index: number) =>
+    (start + index * 3600 + offset * 60) * 1000;
   const hours = history
-    ? Array.from({ length: outputTrendHours }, (_, index) => {
-        const hour =
-          history.endUnixSeconds - (outputTrendHours - 1 - index) * 3600;
-        const point = history.points[hour];
-        return {
-          index,
-          businessTime: (hour + history.offsetMinutes * 60) * 1000,
-          value: point?.median ?? null,
-          count: point?.count,
-        };
-      })
+    ? Array.from(
+        { length: Math.floor((end - start) / 3600) + 1 },
+        (_, index) => {
+          const point = history.points[start + index * 3600];
+          return {
+            index,
+            value: point?.median ?? null,
+            count: point?.count,
+          };
+        },
+      )
     : [];
   const observed = hours.flatMap(({ index, value }) =>
     value === null ? [] : [{ index, value }],
@@ -154,7 +173,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
     value.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
   return (
     <Paper withBorder p="md" className={styles.outputRateCard}>
-      <Group className={styles.outputRateHeader} align="baseline" mb="xs">
+      <div className={styles.outputRateHeader}>
         <Title
           order={3}
           size="h5"
@@ -162,6 +181,17 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
         >
           Token 输出速率
         </Title>
+        <SegmentedControl
+          className={styles.outputRateRange}
+          aria-label="输出速率时段"
+          size="xs"
+          value={range}
+          onChange={setRange}
+          data={[
+            { label: "近 7 天", value: "week" },
+            { label: "今日", value: "today" },
+          ]}
+        />
         {latest && (
           <div className={styles.outputRateValue} title="最近有样本的小时">
             <ContinuousValue text={rate(latest.value)} />
@@ -170,12 +200,12 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
             </Text>
           </div>
         )}
-      </Group>
+      </div>
       {latest ? (
         <div
           className={styles.outputRatePlot}
           role="img"
-          aria-label={`Token 输出速率近 7 天：最近有样本的小时 ${rate(latest.value)} Token/s`}
+          aria-label={`${today ? "今日 Token 输出速率" : "Token 输出速率近 7 天"}：最近有样本的小时 ${rate(latest.value)} Token/s`}
         >
           <LineChart
             h="100%"
@@ -187,15 +217,17 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
             }}
             xAxisProps={{
               type: "number",
-              domain: [0, outputTrendHours - 1],
-              ticks: outputDateTicks,
+              domain: [0, (today ? hoursPerDay : outputTrendHours) - 1],
+              ticks: today ? outputHourTicks : outputDateTicks,
               interval: 0,
               height: 18,
               tickSize: 3,
               axisLine: false,
               tick: { fontSize: 10, fill: "currentColor" },
               tickFormatter: (index) =>
-                chartShortDay.format(hours[index].businessTime),
+                (today ? chartShortHour : chartShortDay).format(
+                  businessHour(index),
+                ),
               padding: { left: 8, right: 4 },
             }}
             yAxisProps={{
@@ -231,7 +263,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
                 return (
                   <Paper withBorder p="xs" shadow="sm" role="tooltip">
                     <Text size="xs" c="dimmed">
-                      {chartHour.format(hour.businessTime)}
+                      {chartHour.format(businessHour(hour.index))}
                     </Text>
                     <Text size="sm" fw={600}>
                       {hour.value == null
@@ -246,7 +278,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
         </div>
       ) : (
         <Text size="sm" c="dimmed">
-          暂无速率数据
+          {today ? "今日暂无速率数据" : "暂无速率数据"}
         </Text>
       )}
     </Paper>

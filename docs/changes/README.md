@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [首页输出速率时段](output-rate-range/proposal.md) · [任务](output-rate-range/tasks.md)
+
 - [原生 WebSocket 预热的空输出](native-ws-warmup/proposal.md) · [任务](native-ws-warmup/tasks.md)
 
 - [首页 Key 今日估算费用](overview-key-estimated-cost/proposal.md) · [任务](overview-key-estimated-cost/tasks.md)
