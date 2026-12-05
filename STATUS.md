@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.61](https://github.com/ximatai/codexone/releases/tag/v1.26.61)**（2026-12-03），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.62](https://github.com/ximatai/codexone/releases/tag/v1.26.62)**（2026-12-05），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.62 为管理台首页 Token 输出速率新增「近 7 天」和「今日」切换。见[发布说明](CHANGELOG.md)。
 
 v1.26.61 为管理台加入暗色模式，在 HTTP 正文超时诊断中记录声明大小区间，并保留 Codex CLI 可识别的模型目录拒绝子原因。见[发布说明](CHANGELOG.md)。
 
