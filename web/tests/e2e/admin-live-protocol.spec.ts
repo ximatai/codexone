@@ -4,6 +4,70 @@ import { keySummary } from "../../src/features/system-status/round2-api";
 import { reviewFixture } from "./ui-review-fixture";
 import type { WebSocketRoute } from "@playwright/test";
 
+test("late Key usage keeps the confirmed Fast setting and revision", async ({
+  page,
+}) => {
+  const state = await reviewFixture(page);
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket("**/api/overview/live", (route) => {
+    socket = route;
+  });
+  await page.goto("/");
+  await expect.poll(() => !!socket).toBe(true);
+  const sections = await initialSections(page);
+  const report = keySummary.parse(sections.keys.data);
+  const row = { ...report.keys[0], revision: 1, fastMode: false };
+  const initial = {
+    ...sections.keys,
+    data: { ...report, keys: [row] },
+  };
+  socket!.send(
+    JSON.stringify({
+      protocol: 1,
+      epoch: "synthetic-fast",
+      sequence: 1,
+      kind: "snapshot",
+      sections: { ...sections, keys: initial },
+    }),
+  );
+  const panel = page.getByRole("region", { name: "今日 Key 请求汇总" });
+  const toggle = panel.getByRole("switch", { name: "team-0 Fast" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
+
+  socket!.send(
+    JSON.stringify({
+      protocol: 1,
+      epoch: "synthetic-fast",
+      sequence: 2,
+      kind: "update",
+      sections: {
+        keys: {
+          ...initial,
+          version: 2,
+          data: { ...report, keys: [{ ...row, tokens: "654321" }] },
+        },
+      },
+    }),
+  );
+  await expect(panel.getByTitle("合计 Token 654,321")).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  expect(state.writes).toEqual([
+    {
+      path: "/api/keys/synthetic-key-0/fast-mode",
+      body: { fastMode: true, revision: 1 },
+    },
+    {
+      path: "/api/keys/synthetic-key-0/fast-mode",
+      body: { fastMode: false, revision: 2 },
+    },
+  ]);
+});
+
 test("live metadata preserves content, invalid sections fall back, and revocation clears private data", async ({
   page,
 }) => {

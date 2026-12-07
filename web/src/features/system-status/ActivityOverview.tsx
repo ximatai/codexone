@@ -5,7 +5,11 @@ import {
   accountName,
   type AccountName,
 } from "../../shared/account-presentation";
-import { useQuery } from "@tanstack/react-query";
+import {
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import autoAnimate, { type AutoAnimationPlugin } from "@formkit/auto-animate";
 import {
   Anchor,
@@ -30,12 +34,42 @@ import { localTime } from "../../shared/presentation";
 import { KeyResults, keySummaryName } from "./KeyResults";
 import { KeyUsageShare } from "../../shared/ui/KeyUsageShare";
 import { businessDate } from "../../shared/business-day";
-import { fetchDaily, fetchInFlight, fetchKeySummary } from "./round2-api";
+import {
+  fetchDaily,
+  fetchInFlight,
+  fetchKeySummary,
+  type KeySummaryReport,
+} from "./round2-api";
 import { useOverviewRefresh } from "./useOverviewRefresh";
 import { queryKeys } from "../../shared/query-keys";
 import { useManagedMutation } from "../../shared/useManagedMutation";
 import { setFastMode } from "../key-management/api";
 import { useOverviewMotion } from "../../shared/ui/ContinuousValue";
+const overviewKeys = [...queryKeys.overview.all, "keys"] as const;
+
+function mergeKeySummary(previousValue: unknown, nextValue: unknown) {
+  const previous = previousValue as KeySummaryReport | undefined;
+  const next = nextValue as KeySummaryReport;
+  if (!previous) return next;
+
+  // HTTP and live snapshots share the cache but can arrive out of order.
+  const previousRows = new Map(previous.keys.map((row) => [row.keyID, row]));
+  return replaceEqualDeep(previous, {
+    ...next,
+    keys: next.keys.map((row) => {
+      const current = previousRows.get(row.keyID);
+      if (current?.revision != null && current.revision > (row.revision ?? 0)) {
+        return {
+          ...row,
+          revision: current.revision,
+          fastMode: current.fastMode,
+        };
+      }
+      return row;
+    }),
+  });
+}
+
 const animateRequestCard: AutoAnimationPlugin = (element, action) => {
   if (action === "add") {
     return new KeyframeEffect(
@@ -128,6 +162,7 @@ export function ActivityOverview({
   accounts?: readonly AccountName[];
 }) {
   const owner = useManagementSession();
+  const queryClient = useQueryClient();
   const localRefresh = useOverviewRefresh();
   const motion = useOverviewMotion();
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -177,8 +212,9 @@ export function ActivityOverview({
   // All overview snapshots share the same pause and refresh cadence.
   const keySummary = overviewQuery(
     useQuery({
-      queryKey: ["overview", "keys"],
+      queryKey: overviewKeys,
       queryFn: ({ signal }) => fetchKeySummary(signal),
+      structuralSharing: mergeKeySummary,
       ...options,
     }),
     live?.sources.keys,
@@ -189,7 +225,7 @@ export function ActivityOverview({
   };
   const fastMode = useManagedMutation({
     scope: "keys",
-    invalidate: [queryKeys.keys.all, [...queryKeys.overview.all, "keys"]],
+    invalidate: [queryKeys.keys.all, overviewKeys],
     refresh: refreshKeys,
   });
   const keysLocked = owner.locked("keys");
@@ -520,11 +556,33 @@ export function ActivityOverview({
               change: (keyID, revision, enabled) => {
                 void fastMode.run(
                   async (csrf, signal) => {
-                    await setFastMode(
+                    const updated = await setFastMode(
                       { id: keyID, revision },
                       enabled,
                       csrf,
                       signal,
+                    );
+                    if (signal.aborted) return;
+                    await queryClient.cancelQueries({
+                      queryKey: overviewKeys,
+                      exact: true,
+                    });
+                    if (signal.aborted) return;
+                    queryClient.setQueryData<KeySummaryReport>(
+                      overviewKeys,
+                      (report) =>
+                        report && {
+                          ...report,
+                          keys: report.keys.map((row) =>
+                            row.keyID === updated.id
+                              ? {
+                                  ...row,
+                                  revision: updated.revision,
+                                  fastMode: updated.fastMode,
+                                }
+                              : row,
+                          ),
+                        },
                     );
                   },
                   enabled ? "Fast 已开启。" : "Fast 已关闭。",
