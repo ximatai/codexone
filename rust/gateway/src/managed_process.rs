@@ -1286,7 +1286,21 @@ fn serve_ws(
         let prompt = event["input"][0]["content"].as_str().unwrap();
         match prompt {
             "hold-rate" => assert_eq!(event["service_tier"], "flex"),
-            "new-rate-native" | "new-rate-bridge" => assert_eq!(event["service_tier"], "priority"),
+            "new-rate-native" => {
+                assert_eq!(
+                    event["previous_response_id"],
+                    format!("resp_pool_{index}_{turn}")
+                );
+                assert_eq!(event["service_tier"], "priority");
+            }
+            "rate-native-fast-off" => {
+                assert_eq!(
+                    event["previous_response_id"],
+                    format!("resp_pool_{index}_{turn}")
+                );
+                assert_eq!(event["service_tier"], "flex");
+            }
+            "new-rate-bridge" => assert_eq!(event["service_tier"], "priority"),
             _ => {}
         }
         report
@@ -2371,10 +2385,16 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     assert_eq!(flight["rows"][0]["serviceTier"], "flex");
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
-    assert_eq!(ws_event(&mut native)["type"], "response.completed");
+    let first = ws_event(&mut native);
+    assert_eq!(first["type"], "response.completed");
 
-    ws_create(&mut native, "new-rate-native", None);
-    assert_eq!(ws_event(&mut native)["type"], "response.completed");
+    let mut turn = json!({
+        "type":"response.create", "model":"synth-text", "input":"new-rate-native",
+        "previous_response_id": first["response"]["id"], "service_tier":"flex",
+    });
+    native.send(Message::text(turn.to_string())).unwrap();
+    let second = ws_event(&mut native);
+    assert_eq!(second["type"], "response.completed");
     assert_eq!(
         reports.recv_timeout(WAIT).unwrap(),
         ("account-a".into(), "new-rate-native".into(), 1)
@@ -2383,6 +2403,21 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     assert_eq!(
         reports.recv_timeout(WAIT).unwrap(),
         ("account-a".into(), "new-rate-bridge".into(), 2)
+    );
+
+    let (status, disabled) = manage(
+        "PUT",
+        &fast_path,
+        Some(json!({"revision":fast.1["key"]["revision"],"fastMode":false})),
+    );
+    assert_eq!(status, 200, "{disabled}");
+    turn["input"] = json!("rate-native-fast-off");
+    turn["previous_response_id"] = second["response"]["id"].clone();
+    native.send(Message::text(turn.to_string())).unwrap();
+    assert_eq!(ws_event(&mut native)["type"], "response.completed");
+    assert_eq!(
+        reports.recv_timeout(WAIT).unwrap(),
+        ("account-a".into(), "rate-native-fast-off".into(), 1)
     );
 
     assert_eq!(
@@ -2435,7 +2470,12 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
         rows.iter()
             .map(|(state, estimate, _)| (state.as_str(), *estimate))
             .collect::<Vec<_>>(),
-        [("settled", 8), ("settled", 19), ("settled", 19)]
+        [
+            ("settled", 8),
+            ("settled", 19),
+            ("settled", 19),
+            ("settled", 19)
+        ]
     );
     assert_ne!(rows[0].2, rows[1].2);
     assert_eq!(rows[1].2, rows[2].2);
@@ -2456,6 +2496,7 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
             (1, "flex".into(), Some("default".into())),
             (2, "priority".into(), Some("fast".into())),
             (2, "priority".into(), None),
+            (3, "flex".into(), None),
         ]
     );
 }
