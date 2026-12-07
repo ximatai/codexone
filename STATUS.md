@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.62](https://github.com/ximatai/codexone/releases/tag/v1.26.62)**（2026-12-05），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.63](https://github.com/ximatai/codexone/releases/tag/v1.26.63)**（2026-12-07），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.63 支持在管理台首页和 Key 详情按 Key 开启 Fast，默认关闭。请求历史区分请求档位与上游报告的档位。见[发布说明](CHANGELOG.md)。
 
 v1.26.62 为管理台首页 Token 输出速率新增「近 7 天」和「今日」切换。见[发布说明](CHANGELOG.md)。
 
