@@ -424,7 +424,7 @@ impl DataPlane {
             (body, permit, None)
         };
         let image_ids = image_ids(configuration);
-        let request = protocol::Request::parse(
+        let mut request = protocol::Request::parse(
             &body,
             if compact {
                 protocol::Mode::Compact
@@ -434,6 +434,12 @@ impl DataPlane {
             image_models(configuration, &image_ids),
         )?;
         drop(body);
+        if authorization
+            .as_ref()
+            .is_some_and(execution::AuthenticatedKey::fast_mode)
+        {
+            request.apply_fast_mode();
+        }
         let snapshot = self.managed.as_deref().and_then(ManagedRoute::snapshot);
         let models = snapshot
             .as_ref()

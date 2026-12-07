@@ -145,7 +145,8 @@ pub(crate) fn in_flight(
             CASE WHEN json_extract(a.admission_json,'$.mode')='priming' THEN a.principal END),
           json_extract(a.admission_json,'$.model'),COALESCE(json_extract(a.admission_json,'$.mode'),'generation'),
           a.identity,c.display_name,a.created_at_epoch,json_extract(k.metadata_json,'$.displayName'),
-          json_extract(a.admission_json,'$.reasoningEffort'),json_extract(a.admission_json,'$.requestMetadataRecorded')
+          json_extract(a.admission_json,'$.reasoningEffort'),json_extract(a.admission_json,'$.requestMetadataRecorded'),
+          json_extract(a.admission_json,'$.serviceTier')
         FROM attempts a LEFT JOIN managed_keys k ON k.id=a.key_id LEFT JOIN accounts c ON c.id=a.identity
         WHERE a.state='intent' ORDER BY a.created_at_epoch DESC,a.id DESC LIMIT ?", &[limit.into()], |row| {
         let id: String = row.get(0)?;
@@ -171,6 +172,9 @@ pub(crate) fn in_flight(
         }
         if let Some(recorded) = row.get::<_, Option<bool>>(10)? {
             record["requestMetadataRecorded"] = json!(recorded);
+        }
+        if let Some(tier) = row.get::<_, Option<String>>(11)? {
+            record["serviceTier"] = json!(safe_metadata(&tier));
         }
         Ok(record)
     })?;
@@ -245,7 +249,8 @@ pub(crate) fn keys(
           MIN(CASE WHEN {today} THEN a.created_at_epoch END),MAX(CASE WHEN {today} THEN a.created_at_epoch END),
           CASE WHEN MAX(a.created_at_epoch) IS NULL THEN {lifetime_rollup}
             WHEN {lifetime_rollup} IS NULL THEN MAX(a.created_at_epoch)
-            ELSE MAX(MAX(a.created_at_epoch),{lifetime_rollup}) END
+            ELSE MAX(MAX(a.created_at_epoch),{lifetime_rollup}) END,
+          json_extract(k.metadata_json,'$.revision'),COALESCE(json_extract(k.metadata_json,'$.fastMode'),0)
         FROM managed_keys k LEFT JOIN attempts a ON a.key_id=k.id
         WHERE ?3 OR json_extract(k.metadata_json,'$.archivedAtUnixSeconds') IS NULL
         GROUP BY k.id ORDER BY k.id LIMIT 257"), &[start.into(), end.into(), i64::from(include_archived).into()], |row| {
@@ -268,6 +273,7 @@ pub(crate) fn keys(
             "firstUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(16)?,
             "lastUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(17)?,
             "lastUsedAtUnixSeconds": row.get::<_, Option<i64>>(18)?,
+            "revision": row.get::<_, Option<i64>>(19)?, "fastMode": row.get::<_, bool>(20)?,
         }))
     })?;
     Ok(json!({

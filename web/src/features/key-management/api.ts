@@ -16,6 +16,7 @@ export interface ManagedKey {
   principal: string;
   revision: number;
   enabled: boolean;
+  fastMode?: boolean;
   models: string[] | null;
   reasoningEfforts?: Record<string, string[]>;
   visionInput?: boolean;
@@ -138,6 +139,7 @@ export function parseKey(value: unknown): ManagedKey {
         }),
     principal: data.principal,
     enabled: data.enabled,
+    fastMode: data.fastMode === undefined ? false : boolean(data.fastMode),
     revision: boundedNumber(data.revision, 1, 1_000_000),
     createdAtUnixSeconds: boundedNumber(data.createdAtUnixSeconds, 0),
     archivedAtUnixSeconds:
@@ -292,6 +294,24 @@ export async function rotateKey(
       csrf,
       signal,
     }),
+  );
+}
+
+export async function setFastMode(
+  key: Pick<ManagedKey, "id" | "revision">,
+  fastMode: boolean,
+  csrf: string,
+  signal?: AbortSignal,
+): Promise<ManagedKey> {
+  return parseKey(
+    record(
+      await request(`/api/keys/${encodeURIComponent(key.id)}/fast-mode`, {
+        method: "PUT",
+        body: { revision: key.revision, fastMode },
+        csrf,
+        signal,
+      }),
+    ).key,
   );
 }
 

@@ -32,6 +32,45 @@ fn subscription_rewrite_preserves_order_and_only_strips_known_nulls() {
 }
 
 #[test]
+fn fast_mode_changes_only_ordinary_generation_and_keeps_json_order() {
+    let body = br#"{"model":"synthetic","input":"x","service_tier":"flex","extension":null}"#;
+    let mut request = Request::parse(body, Mode::Generation, None).unwrap();
+    request.apply_fast_mode();
+    assert_eq!(request.service_tier.as_deref(), Some("priority"));
+    assert_eq!(
+        request.document().encode(false),
+        br#"{"model":"synthetic","input":"x","service_tier":"priority","extension":null}"#
+    );
+    let mut without_tier = Request::parse(
+        br#"{"model":"synthetic","input":"x"}"#,
+        Mode::Generation,
+        None,
+    )
+    .unwrap();
+    without_tier.apply_fast_mode();
+    assert_eq!(
+        without_tier.document().encode(false),
+        br#"{"model":"synthetic","input":"x","service_tier":"priority"}"#
+    );
+
+    let images = Some(ImageModels {
+        default_model: "synthetic-image",
+        allowed_models: &["synthetic-image"],
+    });
+    for (mode, body, images) in [
+        (Mode::Warmup, body.as_slice(), None),
+        (Mode::Compact, body.as_slice(), None),
+        (Mode::Generation, br#"{"model":"synthetic","input":[{"type":"compaction_trigger"}],"service_tier":"flex"}"#, None),
+        (Mode::Generation, br#"{"model":"synthetic","input":"x","tools":[{"type":"image_generation"}],"service_tier":"flex"}"#, images),
+    ] {
+        let mut request = Request::parse(body, mode, images).unwrap();
+        request.apply_fast_mode();
+        assert_eq!(request.service_tier.as_deref(), Some("flex"));
+        assert_eq!(request.document().get("service_tier").and_then(JsonValue::as_str), Some("flex"));
+    }
+}
+
+#[test]
 fn local_rejection_precedence_matches_subscription_contract() {
     for (body, code) in [
         (

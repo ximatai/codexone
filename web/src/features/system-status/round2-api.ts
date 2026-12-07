@@ -55,6 +55,7 @@ export const flight = z.object({
         model: z.string().nullish(),
         mode: z.string(),
         reasoningEffort: z.string().nullish(),
+        serviceTier: z.string().nullish(),
         requestMetadataRecorded: z.boolean().nullish(),
         accountID: z.string().nullable(),
         accountDisplayName: z.string().nullable().optional(),
@@ -108,6 +109,8 @@ export const keySummary = z
           .object({
             keyID: z.string(),
             enabled: z.boolean().optional(),
+            revision: z.number().int().min(1).max(1_000_000).nullish(),
+            fastMode: z.boolean().optional(),
             tokens: metric.optional(),
             tokenBreakdown: z
               .object({ input: metric, output: metric })

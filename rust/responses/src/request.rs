@@ -344,6 +344,17 @@ impl Request {
         Ok(())
     }
 
+    pub fn apply_fast_mode(&mut self) {
+        if self.mode == Mode::Generation && self.image_model.is_none() {
+            let tier = "priority".to_owned();
+            self.document
+                .as_object_mut()
+                .expect("parsed request object")
+                .insert("service_tier", JsonValue::String(tier.clone()));
+            self.service_tier = Some(tier);
+        }
+    }
+
     /// Consume the request to avoid a second in-memory copy of large inline content.
     pub fn into_upstream_document(
         mut self,

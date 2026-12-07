@@ -239,7 +239,7 @@ fn durable_pool_and_governance() {
         request(data, "POST", "/v1/responses", Some(key), Some(denied)).0,
         403
     );
-    let query = json!({"model": "synth-text", "input": "synthetic"});
+    let query = json!({"model": "synth-text", "input": "synthetic", "service_tier": "flex"});
     let (status, first) = request(
         data,
         "POST",
@@ -285,9 +285,27 @@ fn durable_pool_and_governance() {
     );
     assert_eq!(status, 200, "{enabled}");
     assert_eq!(request(admin, "GET", "/health/ready", None, None).0, 200);
-    let (status, second) = request(data, "POST", "/v1/responses", Some(key), Some(query));
+    let (status, fast) = request(
+        admin,
+        "PUT",
+        &format!("/api/keys/{key_id}/fast-mode"),
+        Some(ADMIN),
+        Some(json!({"revision": issued["key"]["revision"], "fastMode":true})),
+    );
+    assert_eq!(status, 200, "{fast}");
+    let mut stream = query;
+    stream["stream"] = json!(true);
+    let (status, headers, second) =
+        request_with_headers(data, "POST", "/v1/responses", Some(key), Some(stream));
     assert_eq!(status, 200, "{second}");
-    assert_eq!(second["id"], "resp_synth_3");
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("content-type: text/event-stream")
+    );
+    let sse = second.as_str().unwrap();
+    assert!(sse.contains("response.completed"));
+    assert!(sse.contains("resp_synth_3"));
 
     let (status, image) = request(
         data,
@@ -393,7 +411,7 @@ fn durable_pool_and_governance() {
         &format!("/api/keys/{key_id}"),
         Some(ADMIN),
         Some(
-            json!({"revision": issued["key"]["revision"], "enabled": false, "models": ["synth-text"],
+            json!({"revision": fast["key"]["revision"], "enabled": false, "models": ["synth-text"],
              "limits": {"tokens": null, "active": 2}}),
         ),
     );
@@ -486,15 +504,14 @@ fn durable_pool_and_governance() {
         .unwrap(),
         1
     );
-    assert_eq!(
-        db.query_row(
-            "SELECT COUNT(*) FROM key_events WHERE key_id=?",
-            [key_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .unwrap(),
-        2
-    );
+    let key_events = db
+        .prepare("SELECT action FROM key_events WHERE key_id=? ORDER BY revision")
+        .unwrap()
+        .query_map([key_id], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(key_events, ["create", "fast_mode", "disable"]);
 }
 
 fn seed_account(
@@ -701,10 +718,15 @@ fn request_with_headers(
     socket.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let value = if head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
+    let header_lower = head.to_ascii_lowercase();
+    let parse = |bytes: &[u8]| {
+        if header_lower.contains("content-type: text/event-stream") {
+            Value::String(String::from_utf8(bytes.to_vec()).unwrap())
+        } else {
+            serde_json::from_slice(bytes).unwrap()
+        }
+    };
+    let value = if header_lower.contains("transfer-encoding: chunked") {
         let mut remaining = body;
         let mut bytes = Vec::new();
         loop {
@@ -716,7 +738,9 @@ fn request_with_headers(
             bytes.extend_from_slice(&chunk.as_bytes()[..size]);
             remaining = &chunk[size + 2..];
         }
-        serde_json::from_slice(&bytes).unwrap()
+        parse(&bytes)
+    } else if header_lower.contains("content-type: text/event-stream") {
+        parse(body.as_bytes())
     } else {
         serde_json::from_str(body).unwrap_or(Value::Null)
     };
@@ -788,6 +812,12 @@ fn serve(mut socket: TcpStream, capture: &Mutex<Vec<String>>) {
     assert_eq!(request["stream"], true);
     assert_eq!(request["store"], false);
     assert_eq!(request["model"], "synth-text");
+    if index == 1 {
+        assert_eq!(request["service_tier"], "flex");
+    }
+    if index == 3 {
+        assert_eq!(request["service_tier"], "priority");
+    }
     if index == 2 {
         assert_eq!(request["input"][0]["id"], "msg_synth_1");
         write_response(
@@ -1254,6 +1284,11 @@ fn serve_ws(
         let event: Value = serde_json::from_str(input.as_str()).unwrap();
         assert_eq!(event["type"], "response.create");
         let prompt = event["input"][0]["content"].as_str().unwrap();
+        match prompt {
+            "hold-rate" => assert_eq!(event["service_tier"], "flex"),
+            "new-rate-native" | "new-rate-bridge" => assert_eq!(event["service_tier"], "priority"),
+            _ => {}
+        }
         report
             .send((account.clone(), prompt.into(), index))
             .unwrap();
@@ -1283,6 +1318,12 @@ fn serve_ws(
                 }
             }
         });
+        if prompt == "hold-rate" {
+            reply["response"]["service_tier"] = json!("default");
+        }
+        if prompt == "new-rate-native" {
+            reply["response"]["service_tier"] = json!("fast");
+        }
         if let Some(lane) = event.get("stream_id") {
             reply["stream_id"] = lane.clone();
         }
@@ -2301,7 +2342,9 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     };
 
     let mut native = dial_ws(data, key);
-    ws_create(&mut native, "hold-rate", None);
+    native.send(Message::text(json!({
+        "type":"response.create", "model":"synth-text", "input":"hold-rate", "service_tier":"flex",
+    }).to_string())).unwrap();
     assert_eq!(ws_event(&mut native)["type"], "response.created");
     assert_eq!(
         reports.recv_timeout(WAIT).unwrap(),
@@ -2316,6 +2359,16 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     );
     assert_eq!(status, 200, "{changed}");
     assert_eq!(changed["revision"], 1);
+    let key_id = issued["key"]["id"].as_str().unwrap();
+    let fast_path = format!("/api/keys/{key_id}/fast-mode");
+    let fast = manage(
+        "PUT",
+        &fast_path,
+        Some(json!({"revision":1,"fastMode":true})),
+    );
+    assert_eq!(fast.0, 200, "{fast:?}");
+    let (_, flight) = manage("GET", "/api/usage/in-flight", None);
+    assert_eq!(flight["rows"][0]["serviceTier"], "flex");
     *gate.0.lock().unwrap() = true;
     gate.1.notify_all();
     assert_eq!(ws_event(&mut native)["type"], "response.completed");
@@ -2386,6 +2439,25 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     );
     assert_ne!(rows[0].2, rows[1].2);
     assert_eq!(rows[1].2, rows[2].2);
+    let tiers: Vec<(i64, String, Option<String>)> = database
+        .prepare(
+            "SELECT json_extract(admission_json,'$.keyRevision'),
+                json_extract(admission_json,'$.serviceTier'),
+                json_extract(outcome_json,'$.actualServiceTier') FROM attempts ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        tiers,
+        [
+            (1, "flex".into(), Some("default".into())),
+            (2, "priority".into(), Some("fast".into())),
+            (2, "priority".into(), None),
+        ]
+    );
 }
 
 mod cli_effort;

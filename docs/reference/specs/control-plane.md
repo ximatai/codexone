@@ -178,7 +178,13 @@ unknownReconciliation 返回 count、beforeUnixSeconds（两者同快照）、pe
 
 明细（含首页最近请求所用查询）返回可空 reasoningEffort、serviceTier、actualServiceTier 和布尔 requestMetadataRecorded。来源及有界值规则见 U10。requestMetadataRecorded 标记准入请求的元数据是否已记录。准入前拒绝仍为 false，两个服务档位为 null。模型或推理档位拒绝可独立返回 reasoningEffort，包括固定的 missing 与 invalid 标签。筛选 reasoningEffort 接受 `[a-z0-9_-]{1,32}`，精确匹配准入和拒绝行的已记录值。筛选作用于明细、区间合计、小时桶和缺时间历史计数，全时间治理占用沿用既有口径。
 
-options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从可信配置 catalog.defaultReasoningEffort 或 upstream.default_reasoning_level 提取，不在线请求上游。明细表的“推理”列在准入行显示显式档位或“默认”，目录有值时显示“默认 · high”等，历史元数据缺失时显示“—”。拒绝行显示记录的档位，或“未提交”“无效”“未记录”。详情显示请求推理强度、请求服务档位和实际服务档位，实际未提供显示“—”。默认值仅说明当前目录设置。
+options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从可信配置 catalog.defaultReasoningEffort 或 upstream.default_reasoning_level 提取，不在线请求上游。明细表的“推理”列在准入行显示显式档位或“默认”，目录有值时显示“默认 · high”等，历史元数据缺失时显示“—”。拒绝行显示记录的档位，或“未提交”“无效”“未记录”。详情显示请求推理强度、请求服务档位和实际服务档位。实际档位报告 `fast` 或 `priority` 时显示 Fast，缺失时显示“未确认”。默认值仅说明当前目录设置。
+
+## 按 Key 请求 Fast
+
+托管 Key 的创建结果、列表和更新结果返回布尔字段 `fastMode`。现有记录缺失该字段时按关闭处理，新建默认关闭。修改使用 `PUT /api/keys/:id/fast-mode`，正文必填 `revision` 和布尔值 `fastMode`，沿用管理认证、Origin、CSRF、CAS 和普通审计容量。成功返回含新 revision 的 `key` 并记录 `fast_mode` 审计。过期 revision 返回 409 `revision_conflict`，归档 Key 拒绝修改。Key 的创建和策略更新保持原有请求体。
+
+首页今日 Key 汇总的快照和实时更新返回 `revision` 与 `fastMode`。管理员可在汇总行和 Key 详情修改开关。遇到冲突先重新读取设置，交由管理员确认后再提交。
 
 ## Key 归档与模型范围
 

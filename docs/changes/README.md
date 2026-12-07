@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [按 Key 请求 Fast 服务档位](key-fast-mode/proposal.md) · [任务](key-fast-mode/tasks.md)
+
 - [首页输出速率时段](output-rate-range/proposal.md) · [任务](output-rate-range/tasks.md)
 
 - [原生 WebSocket 预热的空输出](native-ws-warmup/proposal.md) · [任务](native-ws-warmup/tasks.md)

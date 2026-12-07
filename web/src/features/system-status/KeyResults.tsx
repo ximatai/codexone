@@ -9,6 +9,7 @@ import {
   Group,
   Paper,
   Stack,
+  Switch,
   Text,
   Title,
 } from "@mantine/core";
@@ -73,7 +74,13 @@ export function keySummaryName(row: KeySummary) {
 export function KeyResults({
   query,
   oldWindow,
+  fastMode,
 }: {
+  fastMode?: {
+    disabled: boolean;
+    reconcile?: () => Promise<void>;
+    change: (keyID: string, revision: number, enabled: boolean) => void;
+  };
   oldWindow: boolean;
   query: Pick<
     UseQueryResult<KeySummaryReport, Error>,
@@ -139,6 +146,23 @@ export function KeyResults({
             )}
             {row.enabled === false && <Badge color="gray">已停用</Badge>}
           </Group>
+          {fastMode && row.revision != null && row.fastMode !== undefined && (
+            <Switch
+              size="xs"
+              label="Fast"
+              aria-label={`${masked ? "已隐藏 Key" : keySummaryName(row)} Fast`}
+              title="为后续 Responses 生成请求优先档位"
+              checked={row.fastMode}
+              disabled={fastMode.disabled}
+              onChange={(event) =>
+                fastMode.change(
+                  row.keyID,
+                  row.revision!,
+                  event.currentTarget.checked,
+                )
+              }
+            />
+          )}
           {(row.cancelled > 0 || unknown(row) > 0) && (
             <Group gap={8}>
               {row.cancelled > 0 && (
@@ -348,6 +372,15 @@ export function KeyResults({
             <IconExternalLink size={16} />
           </ActionIcon>
         </Group>
+        {fastMode?.reconcile && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            onClick={fastMode.reconcile}
+          >
+            刷新 Key 设置
+          </Button>
+        )}
         {report && (
           <Text
             size="xs"

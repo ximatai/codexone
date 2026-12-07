@@ -29,6 +29,7 @@ vi.mock("./api", async (original) => ({
   createKey: vi.fn(),
   updateKey: vi.fn(),
   setExpiration: vi.fn(),
+  setFastMode: vi.fn(),
   setDisplayName: vi.fn(),
   setArchived: vi.fn(),
 }));
@@ -53,6 +54,35 @@ async function openKeyDetails() {
   if (!screen.queryByRole("dialog", { name: "密钥详情" }))
     fireEvent.click(await screen.findByRole("button", { name: "查看详情" }));
 }
+it("changes Fast in Key details and keeps the edit draft", async () => {
+  vi.mocked(api.fetchSession).mockResolvedValue({ csrf: "synthetic-csrf" });
+  vi.mocked(api.fetchKeys).mockResolvedValue([key]);
+  vi.mocked(api.fetchOptions).mockResolvedValue({
+    models: ["synthetic-text"],
+    imageModels: [],
+  });
+  vi.mocked(api.setFastMode).mockResolvedValue({
+    ...key,
+    fastMode: true,
+    revision: 2,
+  });
+  render(<KeyManagement />);
+  await openKeyDetails();
+  const toggle = await screen.findByRole("switch", { name: "Fast" });
+  const name = screen.getByRole("textbox", { name: "显示名" });
+  fireEvent.change(name, { target: { value: "未保存的合成别名" } });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  expect(api.setFastMode).toHaveBeenCalledWith(
+    key,
+    true,
+    "synthetic-csrf",
+    expect.any(AbortSignal),
+  );
+  expect(name).toHaveValue("未保存的合成别名");
+});
+
 it("clears one-time secrets on expiry and ignores a late clipboard completion", async () => {
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,

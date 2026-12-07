@@ -1,11 +1,13 @@
 import { keyReport } from "../../../tests/usage-reports";
 import { dailyReport } from "../../../tests/usage-reports";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderPrivate } from "../../../tests/render";
 import { ActivityOverview } from "./ActivityOverview";
 import * as api from "./round2-api";
 import * as management from "../../shared/management";
+import { setFastMode } from "../key-management/api";
+vi.mock("../key-management/api", () => ({ setFastMode: vi.fn() }));
 vi.mock("./round2-api", async (original) => ({
   ...(await original<typeof api>()),
   fetchDaily: vi.fn(),
@@ -63,6 +65,7 @@ it("keeps trend evidence accessible and shows principal names instead of key ide
     {
       id: "synthetic-flight",
       reasoningEffort: "xhigh",
+      serviceTier: "priority",
       requestMetadataRecorded: true,
       keyID: "hidden-key-identifier",
       principal: "合成工作站",
@@ -124,12 +127,70 @@ it("keeps trend evidence accessible and shows principal names instead of key ide
   expect(screen.queryByText(/hidden-key-identifier/)).toBeNull();
   expect(screen.getByText("等待响应")).toBeVisible();
   expect(screen.getByText("极高")).toBeVisible();
+  expect(screen.getByRole("img", { name: "已请求 Fast" })).toBeVisible();
   const keyResults = screen.getByRole("region", { name: "今日 Key 请求汇总" });
   expect(await within(keyResults).findByText("汇总别名")).toBeVisible();
   expect(screen.queryByText("最近请求")).toBeNull();
   expect(screen.getByLabelText("结果未明 3")).toBeVisible();
   expect(screen.queryByText(/object Object/)).toBeNull();
   expect(screen.getAllByText(/活动账号/)[0]).toBeVisible();
+});
+
+it("toggles Fast from the daily summary using the displayed revision", async () => {
+  vi.mocked(management.fetchSession).mockResolvedValue({
+    csrf: "synthetic-csrf",
+  });
+  vi.mocked(api.fetchDaily).mockResolvedValue(dailyReport([]));
+  vi.mocked(api.fetchInFlight).mockResolvedValue([]);
+  const start = Math.floor(Date.now() / 86400000) * 86400;
+  const row = {
+    keyID: "synthetic-key",
+    displayName: "合成设备",
+    revision: 4,
+    fastMode: false,
+    admitted: 1,
+    succeeded: 1,
+    failed: 0,
+    cancelled: 0,
+    pending: 0,
+    inFlight: 0,
+  };
+  const report = {
+    ...keyReport([row]),
+    startUnixSeconds: start,
+    endUnixSeconds: start + 86400,
+  };
+  vi.mocked(api.fetchKeySummary).mockResolvedValue(report);
+  vi.mocked(setFastMode).mockImplementation(async () => {
+    vi.mocked(api.fetchKeySummary).mockResolvedValue({
+      ...report,
+      keys: [{ ...row, revision: 5, fastMode: true }],
+    });
+    return {
+      id: row.keyID,
+      principal: "synthetic",
+      enabled: true,
+      models: null,
+      limits: { tokens: null, active: null },
+      createdAtUnixSeconds: 1,
+      revision: 5,
+      fastMode: true,
+    };
+  });
+  renderPrivate(<ActivityOverview />);
+  const toggle = await screen.findByRole("switch", { name: "合成设备 Fast" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toBeChecked());
+  expect(setFastMode).toHaveBeenCalledWith(
+    { id: row.keyID, revision: 4 },
+    true,
+    "synthetic-csrf",
+    expect.any(AbortSignal),
+  );
+  expect(
+    screen.queryByRole("img", { name: "已请求 Fast" }),
+  ).not.toBeInTheDocument();
 });
 
 it("renders only skeletons in KPI cards before the daily response", async () => {

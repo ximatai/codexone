@@ -19,6 +19,8 @@ import {
 } from "@mantine/core";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
+import { IconBolt } from "@tabler/icons-react";
+import { isFastTier } from "../../shared/service-tier";
 import { ErrorState } from "../../shared/ui/States";
 import styles from "./overview.module.css";
 import { OverviewStats, OutputRateTrend } from "./OverviewStats";
@@ -30,6 +32,9 @@ import { KeyUsageShare } from "../../shared/ui/KeyUsageShare";
 import { businessDate } from "../../shared/business-day";
 import { fetchDaily, fetchInFlight, fetchKeySummary } from "./round2-api";
 import { useOverviewRefresh } from "./useOverviewRefresh";
+import { queryKeys } from "../../shared/query-keys";
+import { useManagedMutation } from "../../shared/useManagedMutation";
+import { setFastMode } from "../key-management/api";
 import { useOverviewMotion } from "../../shared/ui/ContinuousValue";
 const animateRequestCard: AutoAnimationPlugin = (element, action) => {
   if (action === "add") {
@@ -178,6 +183,16 @@ export function ActivityOverview({
     }),
     live?.sources.keys,
   );
+  const refreshKeys = async () => {
+    const result = await keySummary.refetch();
+    return result.isSuccess;
+  };
+  const fastMode = useManagedMutation({
+    scope: "keys",
+    invalidate: [queryKeys.keys.all, [...queryKeys.overview.all, "keys"]],
+    refresh: refreshKeys,
+  });
+  const keysLocked = owner.locked("keys");
   const queries = [daily, flight, keySummary];
   const allQueries = [
     ...queries.map((query, index) => ({
@@ -418,6 +433,19 @@ export function ActivityOverview({
                         <Text size="xs" truncate title={row.model ?? undefined}>
                           {row.model ?? "模型未知"}
                         </Text>
+                        {isFastTier(row.serviceTier) && (
+                          <Text
+                            component="span"
+                            c="yellow.8"
+                            title="已请求 Fast"
+                          >
+                            <IconBolt
+                              size={14}
+                              role="img"
+                              aria-label="已请求 Fast"
+                            />
+                          </Text>
+                        )}
                         {row.reasoningEffort && (
                           <Badge
                             size="xs"
@@ -477,7 +505,33 @@ export function ActivityOverview({
                 })}
             </div>
           </Paper>
-          <KeyResults query={keySummary} oldWindow={oldWindow} />
+          <KeyResults
+            query={keySummary}
+            oldWindow={oldWindow}
+            fastMode={{
+              disabled:
+                keysLocked || fastMode.busy || keySummary.isError || oldWindow,
+              reconcile:
+                keysLocked && !fastMode.busy
+                  ? async () => {
+                      if (await refreshKeys()) owner.lock("keys", false);
+                    }
+                  : undefined,
+              change: (keyID, revision, enabled) => {
+                void fastMode.run(
+                  async (csrf, signal) => {
+                    await setFastMode(
+                      { id: keyID, revision },
+                      enabled,
+                      csrf,
+                      signal,
+                    );
+                  },
+                  enabled ? "Fast 已开启。" : "Fast 已关闭。",
+                );
+              },
+            }}
+          />
         </Stack>
         {sidebar && (
           <aside className={styles.sidebar} aria-label="订阅额度与系统状态">

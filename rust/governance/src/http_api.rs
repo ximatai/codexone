@@ -506,6 +506,7 @@ enum Endpoint<'a> {
 
 enum KeyCommand {
     Policy,
+    FastMode,
     DisplayName,
     Expiration,
     Archive(bool),
@@ -556,6 +557,9 @@ impl<'a> Endpoint<'a> {
             ("keys", None, None, &M::POST) => Self::Issue,
             ("keys", Some(id), Some("rotate"), &M::POST) => Self::Rotate(id),
             ("keys", Some(id), None, &M::PUT) => Self::ChangeKey(id, KeyCommand::Policy),
+            ("keys", Some(id), Some("fast-mode"), &M::PUT) => {
+                Self::ChangeKey(id, KeyCommand::FastMode)
+            }
             ("keys", Some(id), Some("display-name"), &M::PUT) => {
                 Self::ChangeKey(id, KeyCommand::DisplayName)
             }
@@ -617,7 +621,7 @@ fn key_metadata(key: &Key) -> Value {
     let policy = &key.policy;
     json!({
         "id": key.id, "principal": key.principal, "enabled": key.enabled,
-        "revision": key.revision, "createdAtUnixSeconds": key.created_at_unix_seconds,
+        "revision": key.revision, "fastMode": key.fast_mode, "createdAtUnixSeconds": key.created_at_unix_seconds,
         "expiresAtUnixSeconds": key.expires_at_unix_seconds, "archivedAtUnixSeconds": key.archived_at_unix_seconds,
         "displayName": key.display_name, "models": policy.models, "visionInput": policy.vision_input,
         "imageGeneration": policy.image_generation, "imageModels": policy.image_models, "limits": policy.limits,
@@ -643,6 +647,7 @@ fn key_change(request: &Request<Bytes>, command: KeyCommand) -> Result<(i64, Key
     }
     no_query(request)?;
     let optional = match command {
+        KeyCommand::FastMode => &["revision", "fastMode"][..],
         KeyCommand::DisplayName => &["revision", "displayName"][..],
         KeyCommand::Expiration => &["revision", "expiresAtUnixSeconds"][..],
         _ => &["revision"][..],
@@ -650,6 +655,12 @@ fn key_change(request: &Request<Bytes>, command: KeyCommand) -> Result<(i64, Key
     let fields = body(request, optional, &[], true)?;
     let revision = number(&fields, "revision")?;
     let change = match command {
+        KeyCommand::FastMode => KeyChange::FastMode(
+            fields
+                .get("fastMode")
+                .and_then(JsonValue::as_bool)
+                .ok_or(Error::InvalidCommand)?,
+        ),
         KeyCommand::DisplayName => KeyChange::DisplayName(nullable_string(&fields, "displayName")?),
         KeyCommand::Expiration => KeyChange::Expiration(match fields.get("expiresAtUnixSeconds") {
             Some(JsonValue::Null) => None,
