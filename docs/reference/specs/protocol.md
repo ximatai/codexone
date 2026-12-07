@@ -216,7 +216,9 @@ Responses HTTP、compact、Images、控制接口和上游 WS 握手共用客户�
 
 普通连接限制 `dataConnections` 默认128、允许8—1024；总接受容量为该值加固定16条控制余量。普通连接达到上限后保持既有容量拒绝：WS 握手明确返回 HTTP 503 `capacity_exceeded` envelope 后关闭，不等待握手超时；控制舱壁仍能返回429。显式 Key 活动限制、每账号 16 并发、握手期限及共享正文预算共同生效；全局记账参考值不阻断。HTTP 与 WS 上游建连期限共用 `upstreamConnectTimeoutSeconds`（默认 10 秒），HTTP 仅发送前的连接建立可在原请求总期限内退避重试；请求发送后不重放、不换账号。HTTP 保持 HTTP/1、`maximumUsesPerConnection = 1`，避免陈旧连接的发送后失败。单身份和账号池原生 WS 首个有效 create 均先持久准入，再建立上游；握手拒绝能由该执行 owner 最终化。
 
-请求 reasoning.effort/service_tier 的只读账本观察及终态实际档位见 U10 补充；该观察不增加协议值白名单、不拒绝或改写提供者参数，原有 null 省略规则不变。
+请求推理强度和服务档位的账本观察见 [U10](usage.md#u10订阅额度观测与按-key-统计)。服务档位沿用客户端透传和原有 null 省略规则。开启 [Key 的 Fast 设置](control-plane.md#按-key-请求-fast) 后，普通 Responses 生成的上游请求使用 `service_tier=priority`，覆盖客户端字段。HTTP/SSE、HTTP→WS 桥接和原生 WS 使用相同规则。静态身份、预热、压缩（含流式压缩）和图片生成沿用各自原有行为。
+
+原生 WS 每轮读取当前认证的 Key 修订。网关用同一修订生成有序载荷并完成准入，WebSocket 大小检查以改写并编码后的载荷为准。修订在准备与准入之间变化时，现有准入校验拒绝该轮，载荷不会发送。已准入请求保留当时的请求档位。
 
 ## 协议扩展的解释边界
 

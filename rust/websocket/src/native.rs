@@ -307,6 +307,14 @@ struct Command {
     lane: String,
 }
 
+struct Preparation<A: NativeApplication> {
+    lane: String,
+    request_id: String,
+    deadline: Instant,
+    lease: Box<dyn IngressLease>,
+    result: Result<PreparedCreate<A::Input>, ProtocolError>,
+}
+
 struct Admission<A: NativeApplication> {
     lane: String,
     request_id: String,
@@ -329,6 +337,7 @@ struct Session<A: NativeApplication> {
     replacing_refused_socket: bool,
     reader: SharedReader<A>,
     attempts: HashMap<String, (String, OwnedAttempt<A>)>,
+    preparations: FuturesUnordered<BoxFuture<'static, Preparation<A>>>,
     admissions: FuturesUnordered<BoxFuture<'static, Admission<A>>>,
     admitting_lanes: HashSet<String>,
     uploads: Uploads,
@@ -364,6 +373,7 @@ pub async fn serve_native<A: NativeApplication>(
         replacing_refused_socket: false,
         reader: Arc::new(Mutex::new(ReaderState::new())),
         attempts: HashMap::new(),
+        preparations: FuturesUnordered::new(),
         admissions: FuturesUnordered::new(),
         admitting_lanes: HashSet::new(),
         uploads: FuturesUnordered::new(),
@@ -406,7 +416,7 @@ impl<A: NativeApplication> Session<A> {
             {
                 return NativeEnd::Downstream(end);
             }
-            let result = match self.schedule().await {
+            let result = match self.schedule() {
                 Ok(()) => self.step(cancellation).await,
                 Err(end) => Err(end),
             };
@@ -427,6 +437,9 @@ impl<A: NativeApplication> Session<A> {
     async fn step(&mut self, cancellation: &CancellationToken) -> Result<(), NativeEnd> {
         let next_timer = self.next_timer();
         let downstream_write_failed = self.downstream.write_failed();
+        let downstream_read_closed = self.downstream.read_closed();
+        // The first preparation determines whether errors still end the connection.
+        let preparing_first = self.preparing_first();
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(NativeEnd::Cancelled),
@@ -450,12 +463,16 @@ impl<A: NativeApplication> Session<A> {
                     Err(end) => Err(NativeEnd::Upstream(end)),
                 }
             }
-            packet = self.downstream.recv(), if self.disconnected.is_none() && self.blocked.is_none() => {
+            _ = downstream_read_closed.cancelled(), if preparing_first =>
+                Err(NativeEnd::Downstream(SocketEnd::Eof)),
+            packet = self.downstream.recv(), if !preparing_first && self.disconnected.is_none() && self.blocked.is_none() => {
                 match packet {
                     Ok(packet) => self.client_message(packet).await,
                     Err(end) => Err(NativeEnd::Downstream(end)),
                 }
             }
+            Some(preparation) = self.preparations.next(), if !self.preparations.is_empty() =>
+                self.prepared(preparation).await,
             Some(admission) = self.admissions.next(), if !self.admissions.is_empty() =>
                 self.admitted(admission, cancellation).await,
         }
@@ -532,7 +549,7 @@ impl<A: NativeApplication> Session<A> {
         })
     }
 
-    async fn schedule(&mut self) -> Result<(), NativeEnd> {
+    fn schedule(&mut self) -> Result<(), NativeEnd> {
         if self.disconnected.is_some()
             || self.downstream.read_closed().is_cancelled()
             || self.downstream.write_failed().is_cancelled()
@@ -552,69 +569,37 @@ impl<A: NativeApplication> Session<A> {
             }
             let Command { lane, packet } = self.queue.remove(index).expect("queued command");
             let request_id = request_id();
-            let prepared = async {
-                let document = decode_client_message(packet.event.text.as_bytes())?;
-                let continuation = document
-                    .get("previous_response_id")
-                    .is_some_and(|id| *id != JsonValue::Null);
-                if self.replacing_refused_socket && continuation {
-                    return Err(ProtocolError::new(409, "upstream_state_lost"));
-                }
-                let prepared = self.app.prepare(&request_id, &lane, document).await?;
-                if prepared.frame.len() > WS_ROUTING_BYTES {
-                    Err(TOO_LARGE)
-                } else {
-                    Ok(prepared)
-                }
-            }
-            .await;
-            let prepared = match prepared {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    self.send_error(
-                        error,
-                        None,
-                        &request_id,
-                        if self.received_first { &lane } else { "" },
-                    )
-                    .await?;
-                    if !self.received_first {
-                        return Err(NativeEnd::Protocol(error));
-                    }
-                    continue;
-                }
-            };
-            self.received_first = true;
-            let lease = packet.event.lease;
             let app = self.app.clone();
-            let identity = self.fixed_identity.clone();
+            let replacing_refused_socket = self.replacing_refused_socket;
+            // Preparation and admission share one deadline and one active-lane slot.
             let deadline = self.life.min(Instant::now() + self.options.budget.total);
             self.admitting_lanes.insert(lane.clone());
-            self.admissions.push(
+            self.preparations.push(
                 async move {
-                    // Carry the shared lease into the execution owner, without retaining client bytes.
-                    let result =
-                        timeout_at(deadline, app.admit(prepared.admission, identity, deadline))
-                            .await
-                            .unwrap_or(Err(DEADLINE))
-                            .map(|admitted| {
-                                (
-                                    OwnedAttempt {
-                                        app,
-                                        attempt: Some(Arc::new(admitted.attempt)),
-                                        reader: None,
-                                        _lease: lease,
-                                        cancelled: false,
-                                    },
-                                    admitted.identity,
-                                )
-                            });
-                    Admission {
+                    let result = timeout_at(deadline, async {
+                        let document = decode_client_message(packet.event.text.as_bytes())?;
+                        let continuation = document
+                            .get("previous_response_id")
+                            .is_some_and(|id| *id != JsonValue::Null);
+                        if replacing_refused_socket && continuation {
+                            return Err(ProtocolError::new(409, "upstream_state_lost"));
+                        }
+                        let prepared = app.prepare(&request_id, &lane, document).await?;
+                        if prepared.frame.len() > WS_ROUTING_BYTES {
+                            return Err(TOO_LARGE);
+                        }
+                        if Instant::now() >= deadline {
+                            return Err(DEADLINE);
+                        }
+                        Ok(prepared)
+                    })
+                    .await
+                    .unwrap_or(Err(DEADLINE));
+                    Preparation {
                         lane,
                         request_id,
                         deadline,
-                        frame: prepared.frame,
-                        warmup: prepared.warmup,
+                        lease: packet.event.lease,
                         result,
                     }
                 }
@@ -631,6 +616,68 @@ impl<A: NativeApplication> Session<A> {
                 self.blocked = Some((blocked, deadline));
             }
         }
+        Ok(())
+    }
+
+    async fn prepared(&mut self, preparation: Preparation<A>) -> Result<(), NativeEnd> {
+        let Preparation {
+            lane,
+            request_id,
+            deadline,
+            lease,
+            result,
+        } = preparation;
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.admitting_lanes.remove(&lane);
+                self.send_error(
+                    error,
+                    None,
+                    &request_id,
+                    if self.received_first { &lane } else { "" },
+                )
+                .await?;
+                if !self.received_first {
+                    return Err(NativeEnd::Protocol(error));
+                }
+                self.update_idle();
+                return Ok(());
+            }
+        };
+        self.received_first = true;
+        let app = self.app.clone();
+        let identity = self.fixed_identity.clone();
+        self.admissions.push(
+            async move {
+                // Carry the shared lease into the execution owner, without retaining client bytes.
+                let result =
+                    timeout_at(deadline, app.admit(prepared.admission, identity, deadline))
+                        .await
+                        .unwrap_or(Err(DEADLINE))
+                        .map(|admitted| {
+                            (
+                                OwnedAttempt {
+                                    app,
+                                    attempt: Some(Arc::new(admitted.attempt)),
+                                    reader: None,
+                                    _lease: lease,
+                                    cancelled: false,
+                                },
+                                admitted.identity,
+                            )
+                        });
+                Admission {
+                    lane,
+                    request_id,
+                    deadline,
+                    frame: prepared.frame,
+                    warmup: prepared.warmup,
+                    result,
+                }
+            }
+            .boxed(),
+        );
         Ok(())
     }
 
@@ -825,6 +872,7 @@ impl<A: NativeApplication> Session<A> {
         let request_id = self.attempts[&lane].0.clone();
         self.queue.clear();
         self.blocked = None;
+        self.preparations.clear();
         self.admissions.clear();
         self.admitting_lanes.clear();
         self.uploads.clear();
@@ -1083,6 +1131,7 @@ impl<A: NativeApplication> Session<A> {
             self.disconnected = Some((end, Instant::now() + DISCONNECT_DRAIN));
             self.queue.clear();
             self.blocked = None;
+            self.preparations.clear();
             self.admissions.clear();
             self.admitting_lanes.clear();
             self.downstream.stop().await;
@@ -1150,7 +1199,7 @@ impl<A: NativeApplication> Session<A> {
         if let Some((_, stop)) = &self.blocked {
             deadline = deadline.min(*stop);
         }
-        if !self.received_first || self.is_empty() {
+        if (!self.received_first && !self.preparing_first()) || self.is_empty() {
             deadline = deadline.min(self.idle);
         }
         deadline
@@ -1169,7 +1218,9 @@ impl<A: NativeApplication> Session<A> {
         if self.blocked.as_ref().is_some_and(|(_, stop)| *stop <= now) {
             return Some(NativeEnd::Downstream(SocketEnd::Congested));
         }
-        if (!self.received_first || self.is_empty()) && self.idle <= now {
+        if ((!self.received_first && !self.preparing_first()) || self.is_empty())
+            && self.idle <= now
+        {
             return Some(NativeEnd::Idle);
         }
         let expired: Vec<_> = self
@@ -1203,8 +1254,13 @@ impl<A: NativeApplication> Session<A> {
         None
     }
 
+    fn preparing_first(&self) -> bool {
+        !self.received_first && !self.preparations.is_empty()
+    }
+
     fn is_empty(&self) -> bool {
         self.attempts.is_empty()
+            && self.preparations.is_empty()
             && self.admissions.is_empty()
             && self.queue.is_empty()
             && self.blocked.is_none()
@@ -1227,6 +1283,7 @@ impl<A: NativeApplication> Session<A> {
     async fn shutdown(&mut self, end: &NativeEnd) {
         self.queue.clear();
         self.blocked = None;
+        self.preparations.clear();
         self.admissions.clear();
         self.uploads.clear();
         if self.disconnected.is_none()

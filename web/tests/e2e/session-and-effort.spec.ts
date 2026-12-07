@@ -113,9 +113,13 @@ test("browser login form and request effort evidence", async ({ page }) => {
   const drawer = page.getByRole("dialog", { name: "请求详情" });
   await expect(drawer).toHaveCSS("color-scheme", "dark");
   await expect(drawer).toContainText("请求服务档位");
-  await expect(drawer).toContainText("priority");
+  await expect(drawer).toContainText("Fast");
   await expect(drawer).toContainText("实际服务档位");
   await expect(drawer).toContainText("default");
+  await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+  await rows.nth(1).click();
+  await expect(drawer).toContainText("未确认");
+  await expect(drawer).not.toContainText("Fast");
   await drawer.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByLabel("推理强度", { exact: true }).fill("xhigh");
   await page.getByRole("button", { name: "查询用量", exact: true }).click();

@@ -244,6 +244,7 @@ async fn existing_swift_key_shape_preserves_unrestricted_and_empty_fields() {
         '{"id":"synthetic-key","principal":"synthetic-principal","revision":1,"enabled":true,
           "createdAtUnixSeconds":1700000000,"policy":{"models":null,"limits":{"active":2,"requests":12}}}')"#);
     let keys = fixture.governance.list_keys(None, false).await.unwrap();
+    assert!(!keys[0].fast_mode);
     assert_eq!(keys[0].policy.models, None);
     assert_eq!(keys[0].policy.image_models, Some(vec![]));
     assert_eq!(
@@ -591,7 +592,7 @@ async fn key_http_contract_matches_swift_metadata_and_errors() {
     let id = issued["key"]["id"].as_str().unwrap();
     let key_uri = format!("/api/keys/{id}");
     let expected = json!({
-        "id": id, "principal": "synthetic-principal", "revision": 1, "enabled": true,
+        "id": id, "principal": "synthetic-principal", "revision": 1, "enabled": true, "fastMode": false,
         "models": ["synthetic-text"], "limits": {"active": null, "tokens": 30},
         "visionInput": false, "imageGeneration": false, "imageModels": [], "reasoningEfforts": {},
         "displayName": null, "archivedAtUnixSeconds": null, "expiresAtUnixSeconds": null,
@@ -612,26 +613,66 @@ async fn key_http_contract_matches_swift_metadata_and_errors() {
     )
     .await;
     error(&duplicate_query, 400, "invalid_command");
+    let fast = format!("{key_uri}/fast-mode");
+    for invalid in [
+        json!({"revision":1}),
+        json!({"revision":1,"fastMode":"true"}),
+        json!({"revision":1,"fastMode":true,"enabled":false}),
+    ] {
+        let response = headless(&api, &admin, "PUT", &fast, Some(invalid)).await;
+        error(&response, 400, "invalid_command");
+    }
+    let enable = json!({"revision":1,"fastMode":true});
+    let updated = headless(&api, &admin, "PUT", &fast, Some(enable.clone())).await;
+    let updated = document(&updated, 200);
+    assert_eq!(updated["key"]["fastMode"], true);
+    assert_eq!(updated["key"]["revision"], 2);
+    assert_eq!(updated["key"]["limits"], expected["limits"]);
+    let stale = headless(&api, &admin, "PUT", &fast, Some(enable)).await;
+    error(&stale, 409, "revision_conflict");
+    assert_eq!(
+        fixture.field::<String>("SELECT action FROM key_events WHERE revision=2"),
+        "fast_mode",
+    );
+    let updated = headless(
+        &api,
+        &admin,
+        "PUT",
+        &fast,
+        Some(json!({"revision":2,"fastMode":false})),
+    )
+    .await;
+    assert_eq!(document(&updated, 200)["key"]["fastMode"], false);
+
     let archive = format!("{key_uri}/archive");
-    let enabled = headless(&api, &admin, "PUT", &archive, Some(json!({"revision":1}))).await;
+    let enabled = headless(&api, &admin, "PUT", &archive, Some(json!({"revision":3}))).await;
     error(&enabled, 409, "key_enabled");
     let disabled = headless(&api, &admin, "PUT", &key_uri, Some(json!({
-        "revision": 1, "enabled": false, "models": ["synthetic-text"], "limits": {"active":null,"tokens":30}
+        "revision": 3, "enabled": false, "models": ["synthetic-text"], "limits": {"active":null,"tokens":30}
     }))).await;
     assert_eq!(document(&disabled, 200)["key"]["enabled"], false);
-    let archived = headless(&api, &admin, "PUT", &archive, Some(json!({"revision":2}))).await;
+    let archived = headless(&api, &admin, "PUT", &archive, Some(json!({"revision":4}))).await;
     assert_eq!(
         document(&archived, 200)["key"]["archivedAtUnixSeconds"],
         NOW
     );
     let list = headless(&api, &admin, "GET", "/api/keys?archived=true", None).await;
     assert_eq!(document(&list, 200)["keys"][0]["id"], id);
+    let archived = headless(
+        &api,
+        &admin,
+        "PUT",
+        &fast,
+        Some(json!({"revision":5,"fastMode":true})),
+    )
+    .await;
+    error(&archived, 409, "key_archived");
     let rotated = headless(
         &api,
         &admin,
         "POST",
         &format!("{key_uri}/rotate"),
-        Some(json!({"revision":3})),
+        Some(json!({"revision":5})),
     )
     .await;
     error(&rotated, 409, "key_archived");

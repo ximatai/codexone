@@ -277,6 +277,18 @@ async fn summaries_include_rollups_and_publish_live_sections_with_freshness() {
     assert_eq!(keys["keys"].as_array().unwrap().len(), 1);
     let key = &keys["keys"][0];
     assert_eq!(key["tokens"], "73");
+    assert_eq!(key["fastMode"], false);
+    fixture.db.connection().execute(
+        "UPDATE managed_keys SET metadata_json=json_set(metadata_json,'$.revision',2,'$.fastMode',json('true')) WHERE id='key'", [],
+    ).unwrap();
+    fixture.db.connection().execute(
+        "UPDATE attempts SET admission_json=json_set(admission_json,'$.serviceTier','priority') WHERE id='inflight'", [],
+    ).unwrap();
+    let updated_keys = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    assert_eq!(updated_keys["keys"][0]["revision"], 2);
+    assert_eq!(updated_keys["keys"][0]["fastMode"], true);
+    let current = get(&usage, "/api/usage/in-flight").await;
+    assert_eq!(current["rows"][0]["serviceTier"], "priority");
     assert_eq!(key["tokenBreakdown"], json!({"input":"52","output":"21"}));
     assert_eq!(key["firstUsedTodayAtUnixSeconds"], START);
     assert_eq!(key["lastUsedTodayAtUnixSeconds"], START + 10);
@@ -320,6 +332,11 @@ async fn summaries_include_rollups_and_publish_live_sections_with_freshness() {
     revisions.changed().await.unwrap();
     assert!(clients.snapshot().is_empty());
     assert_eq!(flight["rows"][0]["hasFirstEvent"], false);
+    assert_eq!(flight["rows"][0]["serviceTier"], "priority");
+    assert_eq!(
+        updates[&OverviewSource::Keys]["data"]["keys"][0]["fastMode"],
+        true
+    );
     assert_eq!(flight["recentRequestOutputRateMedian"], 24.0);
     let mut shared_second = (*context).clone();
     shared_second.live_output_after = Some(NOW - 2);

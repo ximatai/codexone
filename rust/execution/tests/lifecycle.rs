@@ -440,10 +440,11 @@ async fn durable_admission_binding_and_rotation_gates() {
     drop(admitted);
 
     let mut stale = initial.clone();
+    assert!(!stale.key.fast_mode());
     stale.attempt = "stale-key".into();
     stale.request_id = None;
     db.execute(
-        "UPDATE managed_keys SET metadata_json=json_set(metadata_json,'$.revision',2) WHERE id=?1",
+        "UPDATE managed_keys SET metadata_json=json_set(metadata_json,'$.revision',2,'$.fastMode',json('true')) WHERE id=?1",
         [stale.key.id()],
     )
     .unwrap();
@@ -451,6 +452,16 @@ async fn durable_admission_binding_and_rotation_gates() {
         service.admit(stale.clone()).await.err(),
         Some(ExecutionError::Unauthorized)
     );
+    assert_eq!(
+        service.snapshot("stale-key").await.err(),
+        Some(ExecutionError::UnknownAttempt)
+    );
+    let current = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    assert!(current.fast_mode());
+    assert_eq!(current.revision(), 2);
     db.execute("UPDATE accounts SET mode='disabled' WHERE id=?1", [ACCOUNT])
         .unwrap();
     assert_eq!(

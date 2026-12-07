@@ -50,6 +50,7 @@ pub struct AuthenticatedKey {
     pub(crate) id: String,
     pub(crate) principal: String,
     pub(crate) revision: i64,
+    pub(crate) fast_mode: bool,
     pub(crate) scope: KeyScope,
 }
 
@@ -71,6 +72,10 @@ impl AuthenticatedKey {
     }
     pub fn revision(&self) -> i64 {
         self.revision
+    }
+
+    pub fn fast_mode(&self) -> bool {
+        self.fast_mode
     }
 
     pub fn allows_model(&self, model: &str) -> bool {

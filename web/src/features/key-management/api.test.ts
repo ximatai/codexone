@@ -7,6 +7,7 @@ import {
   parseKey,
   updateKey,
   setExpiration,
+  setFastMode,
   setDisplayName,
 } from "./api";
 const csrf = "ac1_" + "a".repeat(43);
@@ -194,6 +195,21 @@ it("sets and clears expiration with a revision and never retries conflicts", asy
     status: 409,
   });
   expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("sets only Fast using revision and CSRF", async () => {
+  expect(parseKey(key).fastMode).toBe(false);
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(reply({ key: { ...key, revision: 8, fastMode: true } }));
+  vi.stubGlobal("fetch", fetch);
+  expect((await setFastMode(key, true, csrf)).fastMode).toBe(true);
+  expect(fetch.mock.calls[0][0]).toBe("/api/keys/key-1/fast-mode");
+  expect(fetch.mock.calls[0][1]).toMatchObject({
+    method: "PUT",
+    body: JSON.stringify({ revision: 7, fastMode: true }),
+    headers: { "X-CodexOne-CSRF": csrf },
+  });
 });
 
 it("sets and clears display names using CAS without retrying conflicts", async () => {

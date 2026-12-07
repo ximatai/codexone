@@ -165,6 +165,7 @@ pub struct TurnAttempt {
 pub struct Input {
     request: TurnRequest,
     protocol_request: protocol::Request,
+    key: Option<execution::AuthenticatedKey>,
     request_id: String,
     turn_state: Option<String>,
     began: Instant,
@@ -183,7 +184,9 @@ impl NativeApplication for Session {
         document: JsonValue,
     ) -> Result<PreparedCreate<Input>, ProtocolError> {
         let mut rejection = diagnostics::Rejection::default();
-        let result = self.prepare_turn(request_id, lane, document, &mut rejection);
+        let result = self
+            .prepare_turn(request_id, lane, document, &mut rejection)
+            .await;
         if let Err(error) = result {
             self.rejected(request_id, &rejection, error).await;
         }
@@ -471,7 +474,7 @@ impl Session {
         );
     }
 
-    fn prepare_turn(
+    async fn prepare_turn(
         &self,
         request_id: &str,
         lane: &str,
@@ -494,7 +497,7 @@ impl Session {
         });
         let config = self.images.configuration();
         let ids = data::image_ids(config);
-        let request =
+        let mut request =
             websocket::parse_create(document, data::image_models(config, &ids), previous)?;
         let snapshot = match &self.authorization {
             Authorization::Managed(route, _) => route.snapshot(),
@@ -504,6 +507,23 @@ impl Session {
             .as_ref()
             .map_or(config.models.as_slice(), |directory| &directory.active);
         rejection.inspect(&request, models);
+        // Keep the authentication snapshot used for encoding until transactional admission.
+        // A changed revision then rejects the turn before these bytes can be sent.
+        let key = match &self.authorization {
+            Authorization::Static(_) => None,
+            Authorization::Managed(_, bearer) => Some(
+                self.execution
+                    .authenticate(&[bearer.to_str().unwrap_or_default()])
+                    .await
+                    .map_err(|error| ResponseError::from(error).protocol)?,
+            ),
+        };
+        if key
+            .as_ref()
+            .is_some_and(execution::AuthenticatedKey::fast_mode)
+        {
+            request.apply_fast_mode();
+        }
         let turn = TurnRequest {
             lane: lane.to_owned(),
             model: request.model.clone(),
@@ -526,6 +546,7 @@ impl Session {
             admission: Input {
                 request: turn,
                 protocol_request: request,
+                key,
                 request_id: request_id.to_owned(),
                 turn_state,
                 began,
@@ -545,21 +566,11 @@ impl Session {
     ) -> Result<Admitted<TurnAttempt, Identity>, ResponseError> {
         let config = self.images.configuration();
         let ids = data::image_ids(config);
-        let key = match &self.authorization {
-            Authorization::Static(_) => None,
-            Authorization::Managed(_, bearer) => {
-                let key = self
-                    .execution
-                    .authenticate(&[bearer.to_str().unwrap_or_default()])
-                    .await?;
-                if let Some(fixed) = &identity
-                    && (fixed.owner.key != key.id() || fixed.owner.principal != key.principal())
-                {
-                    return Err(execution::ExecutionError::Unauthorized.into());
-                }
-                Some(key)
-            }
-        };
+        if let (Some(fixed), Some(key)) = (&identity, &input.key)
+            && (fixed.owner.key != key.id() || fixed.owner.principal != key.principal())
+        {
+            return Err(execution::ExecutionError::Unauthorized.into());
+        }
         let snapshot = match &self.authorization {
             Authorization::Managed(route, _) => route.snapshot(),
             Authorization::Static(_) => None,
@@ -585,11 +596,11 @@ impl Session {
             &ids,
             &input.protocol_request,
             &input.request_id,
-            key.as_ref(),
+            input.key.as_ref(),
             previous_reasoning,
         )?;
         let admission_mode = input.protocol_request.mode;
-        let (lease, provider) = match (&self.authorization, key) {
+        let (lease, provider) = match (&self.authorization, input.key) {
             (Authorization::Static(auth), _) => (
                 self.execution.admit_static(auth, admission).await?,
                 Provider::default(),

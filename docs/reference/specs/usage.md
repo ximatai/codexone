@@ -87,6 +87,8 @@
 
 Rust 网关按 [P16](protocol.md#p16受控模型目录) 授权时使用经校验的有序档位事实。有效授权值只用于准入，`admission.reasoningEffort` 继续记录顶层请求值。上游实际推理档位须有独立可信证据，目前无账本字段。现有诊断、历史记录与 schema 延续既有格式。
 
+`admission.serviceTier` 记录准入时的请求档位，包含 [按 Key 请求 Fast](control-plane.md#按-key-请求-fast) 时写入的 `priority`。首页进行中投影使用该值，当它为 `fast` 或 `priority` 时显示闪电并提示“已请求 Fast”。历史明细根据可信终态保存的 `outcome.actualServiceTier` 显示上游实际档位。该值为 `fast` 或 `priority` 时显示实际 Fast，缺失时显示“未确认”。费率、Token 计量和额度沿用原有规则。
+
 可信上游终态提供 service_tier 时，按相同规则记录 outcome JSON 的 actualServiceTier；缺失为 null，与请求值独立，不从请求推导。查询字段/筛选与界面默认说明见 A13 补充。记录中不包含正文或任意参数对象。
 
 ## U15：保留、汇总与参考阈值

@@ -48,6 +48,30 @@ it.each(["partial", null] as const)(
     expect(screen.queryByText("≥ 不可用")).toBeNull();
   },
 );
+it.each([
+  ["default", "default"],
+  [null, "未确认"],
+  ["fast", "Fast"],
+  ["priority", "Fast"],
+])(
+  "uses only the reported actual tier (%s) to label actual Fast",
+  (actualServiceTier, expected) => {
+    const detail = {
+      ...parseUsage(reportFixture()).rows[0],
+      serviceTier: "priority",
+      requestMetadataRecorded: true,
+      actualServiceTier,
+    };
+    render(<UsageDetail detail={detail} onClose={() => {}} />);
+    expect(screen.getByText("请求服务档位").parentElement).toHaveTextContent(
+      "请求服务档位Fast",
+    );
+    expect(screen.getByText("实际服务档位").parentElement).toHaveTextContent(
+      `实际服务档位${expected}`,
+    );
+  },
+);
+
 it("keeps complete evidence exact", async () => {
   const detail = {
     ...reportFixture().rows[0],

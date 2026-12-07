@@ -16,6 +16,8 @@ struct Key {
     principal: String,
     revision: i64,
     enabled: bool,
+    #[serde(default)]
+    fast_mode: bool,
     expires_at_unix_seconds: Option<i64>,
     archived_at_unix_seconds: Option<i64>,
     policy: KeyPolicy,
@@ -90,6 +92,7 @@ pub(crate) fn authenticate(db: &Connection, digest: &str, now: i64) -> Result<Au
         id,
         principal: key.principal,
         revision: key.revision,
+        fast_mode: key.fast_mode,
         scope: KeyScope {
             models: key.policy.models.0,
             vision_input: key.policy.vision_input,

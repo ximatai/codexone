@@ -100,6 +100,8 @@ pub struct Key {
     pub principal: String,
     pub revision: i64,
     pub enabled: bool,
+    #[serde(default)]
+    pub fast_mode: bool,
     pub policy: KeyPolicy,
     pub created_at_unix_seconds: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +142,7 @@ pub enum KeyChange {
         policy: KeyPolicy,
         catalog_revision: Option<i64>,
     },
+    FastMode(bool),
     DisplayName(Option<String>),
     Expiration(Option<i64>),
     Archive(bool),
@@ -195,6 +198,7 @@ impl<W: Writer> Governance<W> {
                     principal,
                     revision: 1,
                     enabled: true,
+                    fast_mode: false,
                     policy,
                     created_at_unix_seconds: now,
                     expires_at_unix_seconds: None,
@@ -265,6 +269,10 @@ impl<W: Writer> Governance<W> {
                         }
                         key.policy = policy;
                         if revoking { "disable" } else { "update" }
+                    }
+                    KeyChange::FastMode(enabled) => {
+                        key.fast_mode = enabled;
+                        "fast_mode"
                     }
                     KeyChange::DisplayName(name) => {
                         key.display_name = name;

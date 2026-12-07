@@ -1,3 +1,4 @@
+import { serviceTierLabel } from "../../shared/service-tier";
 import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
 import { KeyName } from "../../shared/KeyName";
 import {
@@ -138,10 +139,15 @@ export function UsageDetail({
                 [
                   "请求服务档位",
                   detail.requestMetadataRecorded
-                    ? (detail.serviceTier ?? "默认")
+                    ? serviceTierLabel(detail.serviceTier ?? "默认")
                     : "—",
                 ],
-                ["实际服务档位", detail.actualServiceTier ?? "—"],
+                [
+                  "实际服务档位",
+                  detail.actualServiceTier == null
+                    ? "未确认"
+                    : serviceTierLabel(detail.actualServiceTier),
+                ],
                 ["结果", detail.outcome ? outcomes[detail.outcome] : "未记录"],
                 [
                   "用量状态",

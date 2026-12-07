@@ -161,7 +161,7 @@ export function useKeys(
       signal: AbortSignal,
     ) => Promise<ManagedKey | KeyCreated>,
     success: string,
-    expires?: number | null,
+    options: { expires?: number | null; keepDetails?: boolean } = {},
   ): Promise<boolean> {
     if (loading) return false;
     return mutation.run(async (csrf, signal) => {
@@ -175,9 +175,9 @@ export function useKeys(
         setCreated(result);
         setCopyState("");
         setCreating(false);
-        if (expires != null) {
+        if (options.expires != null) {
           try {
-            key = await api.setExpiration(key, expires, csrf, signal);
+            key = await api.setExpiration(key, options.expires, csrf, signal);
           } catch (error) {
             if (!signal.aborted) {
               partialCreation.current = true;
@@ -198,7 +198,7 @@ export function useKeys(
         );
       });
       setEditing(null);
-      closeDetails?.();
+      if (!options.keepDetails) closeDetails?.();
       setRotating(null);
       setCreating(false);
     }, success);

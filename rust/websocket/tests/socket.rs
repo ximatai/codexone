@@ -158,6 +158,34 @@ fn routing_uses_inclusive_encoded_limit_and_protects_continuations() {
     );
 }
 
+#[test]
+fn fast_mode_is_counted_in_the_final_websocket_routing_size() {
+    let mut document = json(CREATE);
+    let request = parse_create(document.clone(), None, None).unwrap();
+    let frame = native_frame(request, Contract::CodexSubscription, "", None).unwrap();
+    document.as_object_mut().unwrap().insert(
+        "input",
+        JsonValue::String("x".repeat("check".len() + WS_ROUTING_BYTES - frame.len())),
+    );
+    let request = parse_create(document, None, None).unwrap();
+    assert_eq!(
+        native_frame(request.clone(), Contract::CodexSubscription, "", None)
+            .unwrap()
+            .len(),
+        WS_ROUTING_BYTES
+    );
+    let mut request = request;
+    request.apply_fast_mode();
+    assert_eq!(
+        native_frame(request.clone(), Contract::CodexSubscription, "", None)
+            .unwrap_err()
+            .code,
+        "conversation_too_large"
+    );
+    let fast = create_frame(request, Contract::CodexSubscription, "", None).unwrap();
+    assert!(matches!(bridge_route(fast, false), Ok(BridgeRoute::Http)));
+}
+
 #[tokio::test]
 async fn upstream_handshake_injects_credentials_and_never_follows_redirects() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -681,7 +709,7 @@ async fn until(mut condition: impl FnMut() -> bool) {
 }
 
 #[derive(Default)]
-struct BindingHold {
+struct Hold {
     entered: Notify,
     release: Notify,
 }
@@ -693,7 +721,8 @@ struct TestApp {
     connects: AtomicUsize,
     observations: Mutex<Vec<(usize, String)>>,
     terminal_usage: Mutex<Vec<(usize, i64)>>,
-    binding: Mutex<Option<Arc<BindingHold>>>,
+    binding: Mutex<Option<Arc<Hold>>>,
+    preparation: Mutex<Option<Arc<Hold>>>,
     finished: Mutex<Vec<(usize, NativeFinish)>>,
     fail_first_upstream_write: bool,
     downstream_fault: Arc<WriteFault>,
@@ -710,6 +739,13 @@ impl NativeApplication for TestApp {
         lane: &str,
         document: JsonValue,
     ) -> Result<PreparedCreate<()>, ProtocolError> {
+        if lane == "beta" {
+            let preparation = self.preparation.lock().unwrap().clone();
+            if let Some(preparation) = preparation {
+                preparation.entered.notify_one();
+                preparation.release.notified().await;
+            }
+        }
         let request = parse_create(document, None, None)?;
         let warmup = request.mode == Mode::Warmup;
         Ok(PreparedCreate {
@@ -1055,6 +1091,86 @@ async fn native_warmup_and_overlapping_lanes_preserve_fifo_and_late_controls() {
                 "response.interrupt.accepted" | "responsesapi.websocket_timing"
             ))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_preparation_wait_keeps_other_lanes_responsive_and_has_a_deadline() {
+    let preparation = Arc::new(Hold::default());
+    let app = Arc::new(TestApp {
+        preparation: Mutex::new(Some(preparation.clone())),
+        ..TestApp::default()
+    });
+    let (mut client, mut receiver, task) = native_client(app.clone()).await;
+    client
+        .send(text(
+            r#"{"type":"response.create","model":"example","stream_id":"alpha","input":"first"}"#,
+        ))
+        .await
+        .unwrap();
+    let mut provider = provider_ready(&mut receiver).await;
+    assert_eq!(
+        member(&read_json(&mut provider).await, "stream_id"),
+        "alpha"
+    );
+
+    client
+        .send(text(
+            r#"{"type":"response.create","model":"example","stream_id":"beta","input":"waiting"}"#,
+        ))
+        .await
+        .unwrap();
+    timeout(TEST_TIMEOUT, preparation.entered.notified())
+        .await
+        .unwrap();
+    provider
+        .send(text(
+            r#"{"type":"response.created","stream_id":"alpha","response":{"id":"resp_alpha"}}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        member(&read_json(&mut client).await, "type"),
+        "response.created"
+    );
+
+    let interrupt = r#"{"type":"response.interrupt","response_id":"resp_alpha"}"#;
+    client.send(text(interrupt)).await.unwrap();
+    assert_eq!(read(&mut provider).await, text(interrupt));
+    provider
+        .send(text(
+            r#"{"type":"response.completed","response":{"id":"resp_alpha","status":"completed"}}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        member(&read_json(&mut client).await, "type"),
+        "response.completed"
+    );
+
+    tokio::time::advance(ExecutionBudget::default().total).await;
+    let rejected = read_json(&mut client).await;
+    assert_eq!(member(&rejected, "stream_id"), "beta");
+    assert_eq!(
+        member(rejected.get("error").unwrap(), "code"),
+        "execution_deadline_exceeded"
+    );
+    assert_eq!(app.admissions.load(Ordering::Relaxed), 1);
+
+    *app.preparation.lock().unwrap() = None;
+    client
+        .send(text(
+            r#"{"type":"response.create","model":"example","stream_id":"beta","input":"retry"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(member(&read_json(&mut provider).await, "input"), "retry");
+    provider.send(text(r#"{"type":"response.completed","stream_id":"beta","response":{"id":"resp_beta","status":"completed"}}"#)).await.unwrap();
+    assert_eq!(member(&read_json(&mut client).await, "stream_id"), "beta");
+    client.close(None).await.unwrap();
+    assert!(matches!(
+        timeout(TEST_TIMEOUT, task).await.unwrap().unwrap(),
+        NativeEnd::Downstream(_)
+    ));
 }
 
 #[tokio::test]
@@ -1794,7 +1910,7 @@ async fn start_two_lanes(
 #[tokio::test]
 async fn slow_binding_does_not_delay_other_lane_terminal_evidence_or_disconnect_drain() {
     let app = Arc::new(TestApp::default());
-    let binding = Arc::new(BindingHold::default());
+    let binding = Arc::new(Hold::default());
     *app.binding.lock().unwrap() = Some(binding.clone());
     let budget = SharedBudget::new(4096);
     let (mut client, mut rx, task) =

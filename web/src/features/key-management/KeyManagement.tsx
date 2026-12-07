@@ -10,6 +10,7 @@ import {
   Progress,
   Select,
   Stack,
+  Switch,
   Text,
   TextInput,
 } from "@mantine/core";
@@ -466,6 +467,24 @@ export function KeyManagement() {
                     );
                   })()}
               </Stack>
+              <Switch
+                label="Fast"
+                aria-label="Fast"
+                description="为后续 Responses 生成请求优先档位，实际档位由上游报告。"
+                checked={detail.fastMode ?? false}
+                disabled={
+                  state.disabled || detail.archivedAtUnixSeconds != null
+                }
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  void state.mutate(
+                    (csrf, signal) =>
+                      api.setFastMode(detail, enabled, csrf, signal),
+                    enabled ? "Fast 已开启。" : "Fast 已关闭。",
+                    { keepDetails: true },
+                  );
+                }}
+              />
               <section aria-label="权限与限制">
                 {detail.archivedAtUnixSeconds != null ? (
                   <Stack>
@@ -492,7 +511,16 @@ export function KeyManagement() {
                   </Stack>
                 ) : (
                   <KeyEditor
-                    key={`${detail.id}-${detail.revision}`}
+                    key={JSON.stringify([
+                      detail.id,
+                      detail.displayName,
+                      detail.models,
+                      detail.reasoningEfforts,
+                      detail.visionInput,
+                      detail.imageGeneration,
+                      detail.imageModels,
+                      detail.limits,
+                    ])}
                     entry={detail}
                     hideCancel
                     hideSubmit
@@ -724,7 +752,7 @@ export function KeyManagement() {
                         signal,
                       ),
                     "密钥已创建，请保存一次性凭证。",
-                    expires,
+                    { expires },
                   )
             }
           />
