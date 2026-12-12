@@ -6,7 +6,7 @@ for (const width of [1440, 390]) {
     const fixture = await reviewFixture(page);
     const state = {
       revision: 1,
-      settings: { enabled: false, model: "synthetic-cheap", message: "hello" },
+      settings: { enabled: false, model: null, message: "hello" },
       models: ["synthetic-cheap", "synthetic-other"],
       defaultModel: "synthetic-cheap",
       lastAttemptAt: 1_800_000_000,
@@ -45,8 +45,10 @@ for (const width of [1440, 390]) {
     await expect(
       section.getByLabel("自动预热空闲窗口", { exact: true }),
     ).not.toBeChecked();
+    const model = section.getByRole("combobox", { name: "预热模型" });
+    await expect(model).toHaveValue(state.defaultModel);
     await section.getByLabel("自动预热空闲窗口", { exact: true }).check();
-    await section.getByRole("combobox", { name: "预热模型" }).click();
+    await model.click();
     await page
       .getByRole("option", { name: "synthetic-other", exact: true })
       .click();
