@@ -240,6 +240,7 @@ def hold_http_reservation(stack, port, size):
     sock.sendall((f'POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n'
                   f'Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n'
                   f'Content-Length: {size}\r\n\r\n').encode() + b'{')
+    return sock
 
 
 def held_body_budgets(port, server, contract):
@@ -267,13 +268,20 @@ def held_body_budgets(port, server, contract):
         refused(20 * ONE_MIB)
         assert len(server.calls) == before
     with ExitStack() as holders, dial(port, headers=HEADERS, timeout=30) as peer:
-        for _ in range(2):
-            hold_http_reservation(holders, port, 32 * ONE_MIB)
+        pending = [hold_http_reservation(holders, port, 32 * ONE_MIB) for _ in range(2)]
         time.sleep(.15)
         peer.sendall(b'\x81\xff' + struct.pack('!Q', len(native_payload)) + b'\0' * 4)
         time.sleep(.2)
         assert len(server.calls) == before
-        holders.close()
+        # Local close can race the gateway releasing its leases. Wait for it to
+        # process both incomplete uploads before exceeding the 256 KiB WS staging limit.
+        for sock in pending:
+            sock.shutdown(socket.SHUT_WR)
+        for sock in pending:
+            with http.client.HTTPResponse(sock) as response:
+                response.begin()
+                assert response.status == 400, response.status
+                assert json.loads(response.read())['error']['code'] == 'invalid_json'
         peer.sendall(native_payload)
         opcode, body = receive(peer)
         assert opcode == 1 and json.loads(body)['type'] == 'response.completed'
