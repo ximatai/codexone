@@ -145,8 +145,12 @@ impl Predicate {
                 query.end,
             );
         }
+        // Both key IDs and their parameters are TEXT. SQLite's unary + keeps
+        // the comparison but rules out the key/window index, which would visit
+        // the key's entire history even for a single page of one hour. Let the
+        // planner choose between the time and active-state indexes instead.
         for (value, admitted, rejected) in [
-            (&query.key, "key_id=?", "key_id=?"),
+            (&query.key, "+key_id=?", "key_id=?"),
             (
                 &query.model,
                 "json_extract(admission_json,'$.model')=?",

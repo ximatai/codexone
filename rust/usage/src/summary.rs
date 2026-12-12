@@ -324,7 +324,7 @@ pub(crate) fn headroom(
             "peak24Hours": current.max(row.get(2)?), "limit": 16, "blocking": true}))
     })?, 64)?;
     let unknown: i64 = db.query_row(
-        "SELECT COUNT(*) FROM attempts WHERE state='unknown' AND created_at_epoch<?",
+        "SELECT COUNT(*) FROM attempts INDEXED BY attempts_unknown_since WHERE state='unknown' AND created_at_epoch<?",
         [now],
         |row| row.get(0),
     )?;

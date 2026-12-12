@@ -277,8 +277,11 @@ fn check_policy(
         return Err(Error::Unauthorized);
     }
     if let Some(cap) = policy.limits.active.0 {
+        // The key/window index includes the entire retained history. The v19
+        // partial index contains only outstanding intents across all keys.
         let active: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM attempts WHERE key_id=?1 AND state='intent'",
+            "SELECT COUNT(*) FROM attempts INDEXED BY attempts_in_flight
+             WHERE key_id=?1 AND state='intent'",
             [&key.id],
             |row| row.get(0),
         )?;
@@ -309,7 +312,8 @@ fn reached_token_cap(
                 CASE WHEN json_extract(usage_json,'$.nativeImages')=1
                       THEN json_extract(usage_json,'$.imageOutputTokens') ELSE json_extract(usage_json,'$.outputTokens') END,
                 json_extract(usage_json,'$.svgInputTokens'), json_extract(usage_json,'$.svgOutputTokens')
-           FROM attempts WHERE key_id=?1 AND created_at_epoch>=?2 AND created_at_epoch<?3 AND usage_json IS NOT NULL
+           FROM attempts INDEXED BY attempts_created
+          WHERE key_id=?1 AND created_at_epoch>=?2 AND created_at_epoch<?3 AND usage_json IS NOT NULL
          UNION ALL
          SELECT COALESCE(input_tokens,image_input_tokens),COALESCE(output_tokens,image_output_tokens),
                 svg_input_tokens,svg_output_tokens
