@@ -366,6 +366,14 @@ enabled = false
             with sqlite3.connect(root/'state/core.sqlite') as db:
                 rows=db.execute('SELECT state,usage_json,admission_json FROM attempts ORDER BY rowid').fetchall()
             assert len(rows)==server.sequence and all(r[0]=='settled' for r in rows), 'Attempt accounting differs from actual upstream calls'
+            # Plain exec identifies itself. App Server clients can supply their own originator.
+            if scenario == 'text' and transport in ('http', 'bridge', 'native'):
+                version = args.expected_version
+                expected_client = dict(kind='exec', transport='websocket' if transport == 'native' else transport)
+                if len(version) <= 32 and re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', version):
+                    expected_client['version'] = version
+                assert all(json.loads(row[2]).get('client') == expected_client for row in rows), (
+                    'Client identity, version or ingress transport differs from the fixed exec client')
             usage = [(item['inputTokens'], item['outputTokens']) for item in (json.loads(row[1]) for row in rows)]
             expected = ([fallback_usage(i) for i in range(3)] if wire is not None else
                         [(0, 0) if item['warmup'] else (1, 1) for item in observed])

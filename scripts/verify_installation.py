@@ -336,6 +336,19 @@ def verify_runtime(image, browser=False, previous_image=None, incompatible_image
             assert run(['docker', 'exec', name, 'id', '-u']).stdout.strip() == str(uid).encode()
             manifest = json.loads(run(['docker', 'exec', name, 'cat', '/opt/release.json']).stdout)
             assert manifest['revision'] == identifier['Config']['Labels']['org.opencontainers.image.revision']
+            if backend == 'rust':
+                status, body = request('/api/runtime/maintenance', token=admin)
+                runtime = json.loads(body)
+                assert status == 200 and runtime['version'] == manifest['version']
+                assert runtime['revision'] == manifest['revision'] and runtime['schemaVersion'] == manifest['schemaVersion']
+                assert runtime['drain'] == dict(adminPaused=False, hostPaused=False, pending=0)
+                if re.fullmatch(r'[01]\.\d{2}\.[1-9]\d*(?:-rc\.[1-9]\d*)?', manifest['version']):
+                    # This installation has no credentials. The real launcher must get as far as
+                    # the readiness check, then refuse to touch a live, unready installation.
+                    check = run(['python3', str(root / 'codexone-ctl.py'), 'check'], ok=False, timeout=60)
+                    assert check.returncode == 1 and '当前网关未就绪' in check.stderr.decode()
+                    assert all(value.encode() not in check.stdout + check.stderr for value in secrets)
+                    assert inspect()['Id'] == running['Id'] and request('/health/live')[0] == 200
             database = '/var/lib/codexone/core.sqlite'
             current_schema = int(run(['docker', 'exec', name, 'sqlite3', '-readonly',
                 database, 'PRAGMA user_version;']).stdout)
