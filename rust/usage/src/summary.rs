@@ -131,6 +131,8 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
     Ok(json!({
         "businessDay": day.document(), "timezone": day.timezone(),
         "days": (query.end - query.start) / DAY, "buckets": buckets,
+        "lastDayFirstToken":crate::performance::latest_tokens(db,query,now)?,
+
     }))
 }
 

@@ -668,8 +668,111 @@ async fn performance_bounds_latest_attempts_before_ranking_groups() {
     assert_eq!(report["overall"]["requests"], 10000);
     assert_eq!(report["overall"]["succeeded"], 10000);
     assert!(report["overall"]["tokenP95"].is_null());
+    let daily = get(
+        &usage,
+        &format!("/api/usage/daily?days=1&end={}", START + DAY),
+    )
+    .await;
+    assert_eq!(daily["lastDayFirstToken"]["truncated"], true);
+    assert_eq!(daily["lastDayFirstToken"]["samples"], 0);
+    assert!(daily["lastDayFirstToken"]["p95Milliseconds"].is_null());
     assert_eq!(report["accounts"]["count"], 65);
     assert_eq!(report["accounts"]["rows"].as_array().unwrap().len(), 64);
     assert_eq!(report["accounts"]["rows"][0]["requests"], 154);
     assert_eq!(report["models"]["rows"][0]["requests"], 10000);
+    let all = get(
+        &usage,
+        &format!("{}&by=account", path.replace("performance", "breakdown")),
+    )
+    .await;
+    let rows = all["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 51);
+    assert_eq!(rows[50]["other"], true);
+    assert_eq!(rows[50]["groups"], 15);
+    assert_eq!(
+        rows.iter()
+            .map(|g| g["requests"].as_u64().unwrap())
+            .sum::<u64>(),
+        10001
+    );
+    assert_eq!(
+        rows.iter()
+            .map(|g| g["failed"].as_u64().unwrap())
+            .sum::<u64>(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn client_and_fault_dimensions_follow_history_filters_without_imputing_old_records() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    db.execute("UPDATE attempts SET admission_json=json_set(admission_json,'$.client',json_object('kind','desktop','version','1.2.3','transport','bridge')),
+        outcome_json=json_set(outcome_json,'$.metrics',json_object('queueMilliseconds',0,'connectionReused',0,'dispatchStarted',1)) WHERE id='complete'",[]).unwrap();
+    db.execute("UPDATE attempts SET outcome_json=json_set(outcome_json,'$.fault','quota_exhausted','$.failure','rate_limited') WHERE id='closed'",[]).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let span = format!("start={START}&end={}", START + DAY);
+    let groups = get(&usage, &format!("/api/usage/breakdown?{span}&by=client")).await;
+    let rows = groups["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0]["name"].is_null());
+    assert_eq!(rows[0]["requests"], 5);
+    assert_eq!(rows[1]["name"], "desktop");
+    assert_eq!(
+        rows.iter()
+            .map(|g| g["metrics"]["inputTokens"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap())
+            .sum::<u64>(),
+        32
+    );
+    let filtered = get(
+        &usage,
+        &format!(
+            "/api/usage?{span}&client=desktop&transport=bridge&clientVersion=1.2.3&account=account"
+        ),
+    )
+    .await;
+    let detail = get(
+        &usage,
+        &format!("/api/usage?{span}&client=desktop&pageOnly=true"),
+    )
+    .await;
+    assert_eq!(detail["rows"], filtered["rows"]);
+    assert!(detail.get("totals").is_none());
+    assert_eq!(filtered["totals"]["admitted"], 1);
+    assert_eq!(filtered["totals"]["recordedRejections"], 0);
+    let row = &filtered["rows"][0];
+    assert_eq!(row["clientVersion"], "1.2.3");
+    assert_eq!(row["queueMilliseconds"], 0);
+    assert_eq!(row["connectionReused"], false);
+    let faults = get(
+        &usage,
+        &format!("/api/usage/breakdown?{span}&by=fault&fault=quota_exhausted"),
+    )
+    .await;
+    assert_eq!(faults["rows"][0]["name"], "quota_exhausted");
+    assert_eq!(faults["rows"][0]["requests"], 1);
+    for tail in [
+        "&by=unknown",
+        "&by=model&rejectedOnly=true",
+        "&by=key&clientVersion=x",
+        "&by=key&transport=bad",
+        "&by=key&client=bad",
+        "",
+    ] {
+        assert_eq!(
+            fetch(
+                &usage,
+                &format!("/api/usage/breakdown?{span}{tail}"),
+                Arc::new(Context::default())
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }

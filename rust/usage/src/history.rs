@@ -5,8 +5,14 @@ use serde_json::{Value, json};
 
 use crate::{
     BusinessDay, Result,
-    query::{Cursor, FAILURES, INCOMPLETE, MODES, OUTCOMES, Query, STATES, rejection_stage},
-    sql::{Predicate, TEXT_INPUT, TEXT_OUTPUT, metric, metric_columns, metrics, rows, scalar},
+    query::{
+        CLIENTS, Cursor, FAILURES, FAULTS, INCOMPLETE, MODES, OUTCOMES, Query, STATES, TRANSPORTS,
+        rejection_stage, valid_version,
+    },
+    sql::{
+        PRICE, PRICE_INCOMPLETE, Predicate, TEXT_INPUT, TEXT_OUTPUT, metric, metric_columns,
+        metrics, rows, scalar,
+    },
 };
 
 type Counts = BTreeMap<String, i64>;
@@ -14,6 +20,10 @@ type Counts = BTreeMap<String, i64>;
 pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64) -> Result<Value> {
     let admitted = Predicate::usage(query, false, true, now);
     let rejected = Predicate::usage(query, true, true, now);
+    if query.page_only {
+        let (records, next_cursor) = page(db, query, &admitted, &rejected)?;
+        return Ok(json!({"rows":records,"nextCursor":next_cursor}));
+    }
     let historical = Predicate::usage(query, false, false, now);
     let a = admitted.sql();
     let r = rejected.sql();
@@ -92,9 +102,14 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
         )?)
     };
     totals["p95FirstEventMilliseconds"] = json!(p95);
-    let activity: BTreeMap<i64, (i64, i64)> = rows(db, &format!(
-        "SELECT created_at_epoch/3600*3600,COUNT(*),SUM(state!='settled') FROM attempts WHERE {a} GROUP BY 1"
-    ), &admitted.values, |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?.into_iter().collect();
+    let mut activity: BTreeMap<i64, Value> = rows(db, &format!(
+        "SELECT created_at_epoch/3600*3600,COUNT(*),SUM(state!='settled'),SUM({TEXT_INPUT}),SUM({TEXT_OUTPUT}),
+            SUM({PRICE}),SUM({PRICE_INCOMPLETE}) FROM attempts WHERE {a} GROUP BY 1"
+    ), &admitted.values, |row| Ok((row.get(0)?, json!({
+        "admitted":row.get::<_,i64>(1)?, "unresolved":row.get::<_,i64>(2)?,
+        "inputTokens":metric(row,3)?, "outputTokens":metric(row,4)?,
+        "estimatedMicros":metric(row,5)?, "priceIncomplete":row.get::<_,i64>(6)?>0
+    }))))?.into_iter().collect();
     let refusals: BTreeMap<i64, i64> = rows(
         db,
         &format!(
@@ -108,9 +123,12 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     let buckets: Vec<_> = (query.start..query.end)
         .step_by(3600)
         .map(|at| {
-            let (admitted, unresolved) = activity.get(&at).copied().unwrap_or_default();
-            json!({"atUnixSeconds": at, "admitted": admitted, "unresolved": unresolved,
-               "recordedRejections": refusals.get(&at).copied().unwrap_or_default()})
+            let mut item = activity
+                .remove(&at)
+                .unwrap_or_else(|| json!({"admitted":0,"unresolved":0}));
+            item["atUnixSeconds"] = json!(at);
+            item["recordedRejections"] = json!(refusals.get(&at).copied().unwrap_or_default());
+            item
         })
         .collect();
 
@@ -170,6 +188,17 @@ fn page(
     admitted: &Predicate,
     rejected: &Predicate,
 ) -> Result<(Vec<Value>, Option<String>)> {
+    // Bound both sources before extracting dozens of JSON fields or joining Key labels.
+    // The prefixed cursor preserves deterministic ordering across sources sharing a second.
+    let count = query.limit + 1;
+    let (older_admissions, older_rejections) = if query.cursor.is_some() {
+        (
+            "AND (created_at_epoch,'a:'||id)<(?,?)",
+            "AND (at_epoch,'r:'||request_id)<(?,?)",
+        )
+    } else {
+        ("", "")
+    };
     let mut sql = format!(
         "SELECT h.*,COALESCE(json_extract(k.metadata_json,'$.principal'),CASE WHEN h.mode='priming' THEN 'internal:quota-priming' END),
           json_extract(k.metadata_json,'$.displayName') FROM (
@@ -184,25 +213,31 @@ fn page(
           json_extract(outcome_json,'$.actualServiceTier'),COALESCE(json_extract(admission_json,'$.requestMetadataRecorded'),0),
           json_extract(usage_json,'$.svgAuthorModel'),json_extract(usage_json,'$.usageMissingReasons'),
           json_extract(outcome_json,'$.upstreamIncompleteReason'),NULL,json_extract(admission_json,'$.routingReason'),
-          json_extract(outcome_json,'$.firstTokenMilliseconds'),json_extract(outcome_json,'$.firstTextMilliseconds')
-         FROM attempts WHERE {}
+          json_extract(outcome_json,'$.firstTokenMilliseconds'),json_extract(outcome_json,'$.firstTextMilliseconds'),
+          json_extract(admission_json,'$.client.kind'),json_extract(admission_json,'$.client.version'),
+          json_extract(admission_json,'$.client.transport'),json_extract(outcome_json,'$.fault'),
+          json_extract(outcome_json,'$.metrics.queueMilliseconds'),json_extract(outcome_json,'$.metrics.preparationMilliseconds'),
+          json_extract(outcome_json,'$.metrics.connectMilliseconds'),json_extract(outcome_json,'$.metrics.connectionReused'),
+          json_extract(outcome_json,'$.metrics.dispatchStarted'),json_extract(outcome_json,'$.metrics.httpFallback'),
+          json_extract(outcome_json,'$.cooldownSeconds')
+         FROM (SELECT * FROM attempts WHERE {} {older_admissions}
+               ORDER BY created_at_epoch DESC,id DESC LIMIT {count})
         UNION ALL
         SELECT 'rejected','r:'||request_id,request_id,at_epoch,key_id,model,mode,NULL,request_id,NULL,'failed',failure,NULL,
           NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
-          reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL
-         FROM request_diagnostics WHERE {}) h
+          reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL,
+          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+         FROM (SELECT * FROM request_diagnostics WHERE {} {older_rejections}
+               ORDER BY at_epoch DESC,request_id DESC LIMIT {count})) h
         LEFT JOIN managed_keys k ON k.id=h.key_id",
         metric_columns(false), admitted.sql(), rejected.sql(),
     );
-    let mut values: Vec<SqlValue> = admitted
-        .values
-        .iter()
-        .chain(&rejected.values)
-        .cloned()
-        .collect();
-    if let Some(cursor) = &query.cursor {
-        sql.push_str(" WHERE (at_epoch,cursor_id)<(?,?)");
-        values.extend([cursor.at.into(), cursor.id.clone().into()]);
+    let mut values: Vec<SqlValue> = Vec::new();
+    for predicate in [admitted, rejected] {
+        values.extend_from_slice(&predicate.values);
+        if let Some(cursor) = &query.cursor {
+            values.extend([cursor.at.into(), cursor.id.clone().into()]);
+        }
     }
     sql.push_str(" ORDER BY at_epoch DESC,cursor_id DESC LIMIT ?");
     values.push((query.limit as i64 + 1).into());
@@ -257,10 +292,18 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         "svgAuthorModel": text(32)?, "usageMissingReasons": missing,
         "upstreamIncompleteReason": text(34)?.filter(|value| INCOMPLETE.contains(&value.as_str())),
         "rejectionStage": reason.as_deref().and_then(rejection_stage), "rejectionReason": reason,
-        "principal": text(39)?, "displayName": text(40)?,
+        "principal": text(50)?, "displayName": text(51)?,
+        "clientKind": optional_enum(row,39,CLIENTS)?,
+        "clientVersion": text(40)?.filter(|s|valid_version(s)),
+        "transport": optional_enum(row,41,TRANSPORTS)?,
+        "fault": optional_enum(row,42,FAULTS)?,
+        "queueMilliseconds": count(43)?, "preparationMilliseconds": count(44)?,
+        "connectMilliseconds": count(45)?, "connectionReused": row.get::<_,Option<bool>>(46)?,
+        "dispatchStarted": row.get::<_,Option<bool>>(47)?, "httpFallback": row.get::<_,Option<bool>>(48)?,
+        "cooldownSeconds": count(49)?,
         "firstTokenMilliseconds": count(37)?, "firstTextMilliseconds": count(38)?,
         "routingReason": text(36)?.filter(|reason| matches!(reason.as_str(),
-            "bound" | "affinity" | "only_ready" | "least_active" | "balanced" |
+            "bound" | "affinity" | "only_ready" | "priority" | "least_active" | "balanced" |
             "quota_fallback" | "available_quota" | "soonest_reset")),
     });
     Ok((value, cursor))
