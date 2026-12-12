@@ -66,6 +66,9 @@ export default defineConfig({
       },
     },
   },
+  // A late request can outlive the browser fixture's route interception.
+  // The real gateway tests use their own origin, never the development proxy.
+  preview: process.env.CODEXONE_WEB_TEST_PORT ? { proxy: {} } : undefined,
   test: {
     environment: "jsdom",
     setupFiles: ["./tests/setup.ts"],
