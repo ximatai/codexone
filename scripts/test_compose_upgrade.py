@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real, offline Compose switch on two locally available v19 images."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
 import os
@@ -77,7 +78,7 @@ def control(root, *args, refused=None):
     for file in ('admin', 'master'):
         assert (root / 'secrets' / file).read_bytes() not in result.stdout + result.stderr
     if refused:
-        assert result.returncode == 1 and refused.encode() in result.stderr, 'Unexpected preflight refusal'
+        assert result.returncode == 1 and refused.encode() in result.stderr, 'Unexpected maintenance result'
     else:
         assert result.returncode == 0, 'Unexpected failure during ' + args[0]
     assert not (root / '.codexone-pending.json').exists()
@@ -93,6 +94,40 @@ def api(root, cid, path, data=None):
     result = run(['docker', 'exec', '-i', cid, 'curl', '--silent', '--fail', '--max-time', '5',
                   '--noproxy', '*', '--config', '-'], data=('\n'.join(settings) + '\n').encode())
     return json.loads(result.stdout)
+
+
+def fail_readiness(root, image):
+    """Start the candidate on another loopback port, leaving its drain socket usable."""
+    template = root / 'compose.yaml'
+    text = template.read_text()
+    project = dict(line.split('=', 1) for line in (root / '.env').read_text().splitlines())['COMPOSE_PROJECT_NAME']
+    assert re.fullmatch('codexone-[0-9a-f]{24}', project)
+    # The Compose expansion selects only this image. Preserve CLI arguments for
+    # configuration checks and backups, and let the old gateway listen normally.
+    script = ('if [ "${CODEXONE_IMAGE}" = "$$0" ]; then export CODEXONE_DATA_PORT=18082; fi; '
+              'exec /usr/local/bin/codexone "$$@"')
+    entry = json.dumps(['/bin/sh', '-ec', script, image])
+    assert text.count('  gateway:\n') == 1
+    template.write_text(text.replace('  gateway:\n', '  gateway:\n    entrypoint: ' + entry + '\n'))
+    try:
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            switch = worker.submit(control, root, 'upgrade', '--image', image, '--traffic-stopped',
+                                   '--timeout', '15', refused='已切回原镜像并确认就绪')
+            observed = False
+            while not switch.done():
+                cid = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=gateway',
+                             '--filter', 'label=com.docker.compose.oneoff=False')
+                if cid and run(['docker', 'exec', cid, 'curl', '-fsS', '--noproxy', '*', '--max-time', '2',
+                                'http://127.0.0.1:18082/health/ready'], ok=False).returncode == 0:
+                    assert docker('inspect', '--format', '{{.Config.Image}}', cid) == image
+                    observed = True
+                    break
+                time.sleep(.5)
+            switch.result()
+            assert observed, 'Did not observe the candidate running before recovery'
+    finally:
+        template.write_text(text)
 
 
 def verify(previous, image):
@@ -144,8 +179,13 @@ def verify(previous, image):
             control(root, 'backup')
             assert check(image) == record
             control(root, 'rollback')
-            assert check(previous)['backup'] != record['backup']
+            restored = check(previous)
+            assert restored['backup'] != record['backup']
             print('PASS host drain, standalone backup and same-volume rollback', flush=True)
+            fail_readiness(root, image)
+            control(root, 'check')
+            assert check(previous) == restored
+            print('PASS failed candidate readiness recovered the old image, config, Key and rollback record', flush=True)
 
 
 def main():

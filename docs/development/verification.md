@@ -104,7 +104,7 @@ npm --prefix web run test:e2e -- admin-live-real --workers=1 --grep @visual
 python3 scripts/test_compose_upgrade.py --previous "$PREVIOUS" --image "$CANDIDATE_ID"
 ```
 
-演练要求本地 Unix socket Docker Engine 与 Compose。脚本为每个实例独立初始化安装目录，临时模板使用 `network_mode: none`，通过容器内回环访问健康和管理接口。先核对空池拒绝升级前检查，再用合成身份验证旧版停流确认、备份自检、切换、已有暂停保护、排空与同卷回退。检查原 Key 和清单，结束时只清理本次创建的 Compose 项目与核对过归属的卷。宿主网络、原生平台和真实订阅另行验证。
+演练要求本地 Unix socket Docker Engine 与 Compose。脚本为每个实例独立初始化安装目录，临时模板使用 `network_mode: none`，通过容器内回环访问健康和管理接口。先核对空池拒绝升级前检查，再用合成身份验证旧版停流确认、备份自检、切换、已有暂停保护、排空与同卷回退。随后只更改候选容器的内部数据端口，确认候选实例已经运行且预期端口的就绪检查失败。工具应排空该实例，切回原镜像，恢复原清单，保留 Key 和上一次成功切换记录，并以非零状态报告升级失败。演练结束时只清理本次创建的 Compose 项目与核对过归属的卷。宿主网络、原生平台和真实订阅另行验证。
 
 ## 独立镜像内存测量
 
