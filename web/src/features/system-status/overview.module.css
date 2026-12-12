@@ -166,6 +166,9 @@
   max-width: 100%;
 }
 .keyButton :global(.mantine-Button-label) {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
   text-align: left;
 }

@@ -6,6 +6,8 @@ import { expect, test } from "./fixtures";
 import { reviewFixture } from "./ui-review-fixture";
 import { reportFixture } from "../../src/features/usage/usage.test-data";
 
+test.use({ timezoneId: "UTC" });
+
 // Documentation assets contain only generated fixtures; no live API or login.
 test("render synthetic documentation screenshots", async ({ page }) => {
   const state = await reviewFixture(page);
@@ -14,7 +16,7 @@ test("render synthetic documentation screenshots", async ({ page }) => {
   state.alerts = 0;
   state.keys.splice(4);
   state.keys.forEach((key, i) => {
-    key.principal = ["workstation", "notebook", "codex-cli", "nightly-jobs"][i];
+    key.principal = ["desktop", "laptop", "codex-cli", "nightly-jobs"][i];
     key.expiresAtUnixSeconds = null;
     key.createdAtUnixSeconds = now - 86400;
     key.limits.tokens = 1000000;
@@ -90,16 +92,29 @@ test("render synthetic documentation screenshots", async ({ page }) => {
     route.fulfill({
       json: {
         timezone: "UTC",
+        lastDayFirstToken: {
+          samples: 21,
+          p95Milliseconds: 2400,
+          truncated: false,
+        },
         days: 7,
         buckets: Array.from({ length: 7 }, (_, i) => ({
           atUnixSeconds: Math.floor(now / 86400) * 86400 - (6 - i) * 86400,
-          requests: 12 + i * 2,
+          requests: [27, 31, 42, 29, 39, 26, 24][i],
           recordedRejections: 0,
-          succeeded: 12 + i * 2,
-          failed: 0,
+          succeeded: [27, 30, 42, 29, 38, 26, 21][i],
+          failed: [0, 1, 0, 0, 1, 0, 1][i],
           cancelled: 0,
-          failures: {},
-          metrics: report.totals.metrics,
+          failures: [1, 4, 6].includes(i) ? { rate_limited: 1 } : {},
+          metrics: {
+            ...report.totals.metrics,
+            inputTokens: String(
+              [7400, 9200, 9400, 6100, 11800, 8300, 12000][i],
+            ),
+            cachedTokens: String([3300, 4700, 4600, 3600, 7600, 5500, 8000][i]),
+            outputTokens: String([2100, 2500, 3700, 1800, 3100, 2700, 2400][i]),
+            images: String([0, 1, 0, 2, 1, 1, 0][i]),
+          },
         })),
       },
     }),
@@ -114,12 +129,16 @@ test("render synthetic documentation screenshots", async ({ page }) => {
           keyID: key.id,
           principal: key.principal,
           admitted: [8, 6, 6, 4][i],
-          succeeded: [8, 6, 6, 4][i],
+          succeeded: [7, 5, 5, 4][i],
           cancelled: 0,
-          inFlight: 0,
-          failed: 0,
+          inFlight: i < 2 ? 1 : 0,
+          failed: i === 2 ? 1 : 0,
           pending: 0,
           tokens: String([6400, 4000, 2800, 1200][i]),
+          tokenBreakdown: {
+            input: String([5400, 3400, 2200, 1000][i]),
+            output: String([1000, 600, 600, 200][i]),
+          },
           tokenUsageIncomplete: false,
           inputTokens: String([5400, 3400, 2200, 1000][i]),
           cachedTokens: String([3600, 2400, 1400, 600][i]),
@@ -160,7 +179,7 @@ test("render synthetic documentation screenshots", async ({ page }) => {
     socket = route;
   });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.setViewportSize({ width: 1440, height: 1200 });
+  await page.setViewportSize({ width: 1440, height: 1260 });
   await mkdir("../docs/assets", { recursive: true });
   await page.goto("/");
   await expect(page.getByText("合成订阅账号", { exact: true })).toBeVisible();
@@ -171,13 +190,24 @@ test("render synthetic documentation screenshots", async ({ page }) => {
   await expect(
     page
       .getByRole("region", { name: "今日 Key 请求汇总" })
-      .getByText("workstation", { exact: true }),
+      .getByText("desktop", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("region", { name: "协议观测" })).toBeVisible();
   await expect.poll(() => Boolean(socket)).toBe(true);
   const sections = await initialSections(page, now);
   sections.inFlight.data = {
-    rows: [],
+    rows: state.keys.slice(0, 2).map((key, i) => ({
+      id: "synthetic-flight-" + i,
+      startedAtUnixSeconds: now - (i ? 4 : 12),
+      keyID: key.id,
+      principal: key.principal,
+      model: "synthetic-text",
+      mode: "generation",
+      accountID: state.accounts[0].id,
+      accountDisplayName: state.accounts[0].displayName,
+      elapsedSeconds: i ? 4 : 12,
+      hasFirstEvent: true,
+    })),
     clients: [],
     recentlyFinished: [],
     overflow: 0,
@@ -186,9 +216,20 @@ test("render synthetic documentation screenshots", async ({ page }) => {
       endUnixSeconds: now,
       offsetMinutes: 0,
       points: Object.fromEntries(
-        Array.from({ length: 26 }, (_, i) => [
-          now - (25 - i) * 3600,
-          { median: 35 + Math.round(7 * Math.cos(i / 4)), count: 1 + (i % 3) },
+        Array.from({ length: 168 }, (_, i) => [
+          now - (167 - i) * 3600,
+          {
+            median:
+              i === 167
+                ? 42
+                : 36 +
+                  Math.round(
+                    6 * Math.cos(i / 5) +
+                      3 * Math.sin(i / 2) +
+                      2 * Math.sin(2 * i),
+                  ),
+            count: 1,
+          },
         ]),
       ),
     },
@@ -210,7 +251,12 @@ test("render synthetic documentation screenshots", async ({ page }) => {
       .getByRole("group", { name: "CPU 使用率" })
       .getByText("0.47", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "今日网关概况" }),
+  ).toContainText("2.4 s");
+  await expectNoHorizontalOverflow(page);
   await page.screenshot({
+    fullPage: true,
     path: "../docs/assets/overview.png",
     animations: "disabled",
   });
@@ -220,7 +266,7 @@ test("render synthetic documentation screenshots", async ({ page }) => {
     page.getByRole("heading", { name: "访问密钥", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText("workstation", { exact: true }).first(),
+    page.getByText("desktop", { exact: true }).first(),
   ).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expectNoHorizontalOverflow(page);
