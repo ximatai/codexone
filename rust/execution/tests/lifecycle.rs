@@ -1792,6 +1792,110 @@ async fn forecast_and_dispatch_share_priority_without_overriding_affinity_or_cap
 }
 
 #[tokio::test]
+async fn concurrent_preparation_rechecks_load_and_respects_cooldown_and_drain() {
+    let fixture = Fixture::new(Some(2), None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    service
+        .configure_health_models(vec![MODEL.into()])
+        .await
+        .unwrap();
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+
+    // Both preparations see the idle pool. The writer must include the first
+    // intent's load when choosing the owner for the second.
+    let barrier = tokio::sync::Barrier::new(2);
+    let submit = async |id: &str| {
+        let request = operation(id, key.clone());
+        service
+            .admit_pool(request.clone(), || async {
+                let prepared =
+                    prepare_pool(&service, &request, &cipher, PoolRouting::default()).await;
+                barrier.wait().await;
+                prepared
+            })
+            .await
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(submit("a"), submit("b"))
+    })
+    .await
+    .unwrap();
+    let (mut first, _) = first.unwrap();
+    let (mut second, _) = second.unwrap();
+    let primary = first.admission().owner.identity.clone();
+    let other = second.admission().owner.identity.clone();
+    assert_ne!(primary, other);
+    let policy = PoolRouting {
+        priority: vec![primary.clone(), other.clone()],
+        ..Default::default()
+    };
+    let preview = || {
+        service.route_preview(RoutePreview {
+            key_id: key.id().into(),
+            model: MODEL.into(),
+            effort: Some("high".into()),
+            routing: policy.clone(),
+            requirements: Requirements::default(),
+        })
+    };
+    assert_eq!(preview().await.unwrap_err(), ExecutionError::KeyLimit);
+    first.begin_dispatch().unwrap();
+    second.begin_dispatch().unwrap();
+    let mut limited = Outcome::new(Some(Failure::RateLimited), NOW);
+    limited.cooldown_seconds = Some(30);
+    first.finish(Some(limited)).unwrap();
+    service.snapshot("a").await.unwrap();
+    assert_eq!(preview().await.unwrap().selected.as_ref(), Some(&other));
+    let (mut next, _) = admit_pool(
+        &service,
+        &operation("c", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next.admission().owner.identity, other);
+    next.begin_dispatch().unwrap();
+    let paused = service.set_drain(DrainOwner::Host, true).await.unwrap();
+    assert_eq!(paused.pending, 2);
+    assert_eq!(
+        preview().await.unwrap_err(),
+        ExecutionError::MaintenanceRequired
+    );
+    for lease in [second, next] {
+        lease.finish(Some(Outcome::new(None, NOW))).unwrap();
+    }
+    service.snapshot("c").await.unwrap();
+    assert_eq!(service.drain_status().pending, 0);
+    fixture.clock.store(NOW + 30, Ordering::SeqCst);
+    service.set_drain(DrainOwner::Host, false).await.unwrap();
+    assert_eq!(preview().await.unwrap().selected.as_ref(), Some(&primary));
+    let (restored, _) = admit_pool(
+        &service,
+        &operation("d", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored.admission().owner.identity, primary);
+    drop(restored);
+    service.shutdown().await.unwrap();
+    assert_eq!(
+        fixture
+            .raw()
+            .query_row("SELECT count(*) FROM attempts", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+}
+
+#[tokio::test]
 async fn only_confirmed_exhaustion_refines_an_unhinted_cooldown() {
     for (fault, explicit, expected) in [
         (None, None, 30),
