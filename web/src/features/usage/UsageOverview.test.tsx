@@ -17,6 +17,7 @@ vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
   fetchUsage: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchBreakdown: vi.fn().mockResolvedValue([]),
   fetchUsageOptions: vi.fn(),
 }));
 afterEach(() => {
@@ -717,9 +718,13 @@ it("loads comparisons on demand for the report window and masks account names", 
     totalMedian: null,
     rateSamples: 0,
     rateMedian: null,
+    generationSamples: 0,
+    generationMedian: null,
   };
   vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
     truncated: false,
+    intervalSeconds: 3600,
+    trend: [],
     overall: group,
     models: { count: 1, rows: [{ ...group, name: "comparison-model" }] },
     accounts: { count: 1, rows: [{ ...group, name: "accttest" }] },
@@ -729,7 +734,7 @@ it("loads comparisons on demand for the report window and masks account names", 
       <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />
     </PrivacyMask.Provider>,
   );
-  const control = await screen.findByText("模型与账号性能对比");
+  const control = await screen.findByText("性能分析");
   expect(api.fetchPerformance).not.toHaveBeenCalled();
   fireEvent.click(control);
   await screen.findByText("comparison-model");
@@ -755,6 +760,8 @@ it("explains an empty performance selection", async () => {
   const empty = { count: 0, rows: [] };
   vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
     truncated: false,
+    intervalSeconds: 3600,
+    trend: [],
     overall: {
       name: null,
       requests: 0,
@@ -768,6 +775,8 @@ it("explains an empty performance selection", async () => {
       totalMedian: null,
       rateSamples: 0,
       rateMedian: null,
+      generationSamples: 0,
+      generationMedian: null,
     },
     models: empty,
     accounts: empty,
@@ -775,6 +784,6 @@ it("explains an empty performance selection", async () => {
   render(
     <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,
   );
-  fireEvent.click(await screen.findByText("模型与账号性能对比"));
+  fireEvent.click(await screen.findByText("性能分析"));
   expect(await screen.findByText(/没有已结束的对话生成请求/)).toBeVisible();
 });

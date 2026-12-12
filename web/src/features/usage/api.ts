@@ -17,6 +17,11 @@ export interface UsageFilters {
   end: string;
   key: string;
   model: string;
+  client?: string;
+  clientVersion?: string;
+  transport?: string;
+  fault?: string;
+  account?: string;
   reasoningEffort?: string;
   outcome?: string;
   mode: string;
@@ -82,12 +87,27 @@ export interface UsageReport {
   buckets: {
     atUnixSeconds: number;
     admitted: number;
+    inputTokens?: string | null;
+    outputTokens?: string | null;
+    estimatedMicros?: string | null;
+    priceIncomplete?: boolean;
     recordedRejections: number;
     unresolved: number;
   }[];
   rejectionCounts?: { failure: string; reason: string | null; count: number }[];
   keyTokens?: UsageKeyTokens[];
   rows: {
+    clientKind?: string | null;
+    clientVersion?: string | null;
+    transport?: string | null;
+    fault?: string | null;
+    queueMilliseconds?: number | null;
+    preparationMilliseconds?: number | null;
+    connectMilliseconds?: number | null;
+    cooldownSeconds?: number | null;
+    connectionReused?: boolean | null;
+    dispatchStarted?: boolean | null;
+    httpFallback?: boolean | null;
     reasoningEffort?: string | null;
     serviceTier?: string | null;
     actualServiceTier?: string | null;
@@ -206,6 +226,119 @@ function oneOf(value: unknown, values: string[]): string {
 function optionalEnum(value: unknown, values: string[]): string | null {
   return value === null ? null : oneOf(value, values);
 }
+export type UsageRow = UsageReport["rows"][number];
+function nullableBoolean(raw: unknown): boolean | null {
+  if (raw == null) return null;
+  if (typeof raw !== "boolean") throw invalid();
+  return raw;
+}
+function elapsed(value: unknown) {
+  return value == null ? null : integer(value);
+}
+function parseRows(list: unknown[], start: number, end: number): UsageRow[] {
+  return list.map((raw) => {
+    const item = object(raw);
+    const kind = oneOf(item.kind, ["admitted", "rejected"]) as
+      "admitted" | "rejected";
+    const at = integer(item.atUnixSeconds, 1_000_000_000_000);
+    if (at < start || at >= end || (kind === "rejected" && item.state !== null))
+      throw invalid();
+    return {
+      reasoningEffort: metadataValue(item.reasoningEffort),
+      serviceTier: metadataValue(item.serviceTier),
+      actualServiceTier: metadataValue(item.actualServiceTier),
+      upstreamIncompleteReason:
+        incompleteReasons.find(
+          (reason) => reason === item.upstreamIncompleteReason,
+        ) ?? null,
+      requestMetadataRecorded: (() => {
+        if (item.requestMetadataRecorded === undefined) return false;
+        if (typeof item.requestMetadataRecorded !== "boolean") throw invalid();
+        return item.requestMetadataRecorded;
+      })(),
+      kind,
+      id: text(item.id),
+      atUnixSeconds: at,
+      displayName: nullableText(item.displayName ?? null, 256),
+      principal: nullableText(item.principal ?? null, 64),
+      firstEventMilliseconds:
+        item.firstEventMilliseconds == null
+          ? null
+          : integer(item.firstEventMilliseconds),
+      firstTokenMilliseconds:
+        item.firstTokenMilliseconds == null
+          ? null
+          : integer(item.firstTokenMilliseconds),
+      firstTextMilliseconds:
+        item.firstTextMilliseconds == null
+          ? null
+          : integer(item.firstTextMilliseconds),
+      totalMilliseconds:
+        item.totalMilliseconds == null ? null : integer(item.totalMilliseconds),
+      keyID: text(item.keyID),
+      model: nullableText(item.model, 128),
+      mode: oneOf(item.mode, ["generation", "warmup", "compact", "priming"]),
+      accountID: nullableText(item.accountID),
+      clientKind: optionalEnum(item.clientKind ?? null, [
+        "cli",
+        "exec",
+        "desktop",
+        "vscode",
+        "sdk",
+        "other_codex",
+        "non_codex",
+      ]),
+      clientVersion: (() => {
+        const version = nullableText(item.clientVersion ?? null, 32);
+        if (version && !/^\d+(?:\.\d+)+$/.test(version)) throw invalid();
+        return version;
+      })(),
+      transport: optionalEnum(item.transport ?? null, [
+        "http",
+        "websocket",
+        "bridge",
+        "images",
+      ]),
+      fault: optionalEnum(item.fault ?? null, [
+        "quota_exhausted",
+        "overloaded",
+        "model_unavailable",
+        "connection_failed",
+      ]),
+      queueMilliseconds: elapsed(item.queueMilliseconds),
+      preparationMilliseconds: elapsed(item.preparationMilliseconds),
+      connectMilliseconds: elapsed(item.connectMilliseconds),
+      cooldownSeconds: elapsed(item.cooldownSeconds),
+      dispatchStarted: nullableBoolean(item.dispatchStarted),
+      connectionReused: nullableBoolean(item.connectionReused),
+      httpFallback: nullableBoolean(item.httpFallback),
+      routingReason: nullableText(item.routingReason ?? null, 32),
+      requestID: nullableText(item.requestID),
+      state: optionalEnum(item.state, [
+        "intent",
+        "unknown",
+        "settled",
+        "closed_unknown",
+      ]),
+      outcome: optionalEnum(item.outcome, ["succeeded", "failed", "cancelled"]),
+      failure: nullableText(item.failure, 64),
+      rejectionReason: nullableText(item.rejectionReason ?? null, 64),
+      rejectionStage: optionalEnum(item.rejectionStage ?? null, [
+        "validation",
+        "routing",
+      ]),
+      svgAuthorModel: nullableText(item.svgAuthorModel ?? null, 128),
+      usageMissingReasons: (() => {
+        const reasons = item.usageMissingReasons ?? [];
+        if (!Array.isArray(reasons) || reasons.length > 8) throw invalid();
+        return reasons.map((reason) => text(reason, 64));
+      })(),
+      completeness: optionalEnum(item.completeness, ["complete", "partial"]),
+      metrics: metrics(item.metrics),
+    };
+  });
+}
+
 export function parseUsage(raw: unknown): UsageReport {
   const value = object(raw),
     totals = object(value.totals),
@@ -284,6 +417,10 @@ export function parseUsage(raw: unknown): UsageReport {
     if (at !== start + index * 3600) throw invalid();
     return {
       atUnixSeconds: at,
+      inputTokens: metric(item.inputTokens ?? null),
+      outputTokens: metric(item.outputTokens ?? null),
+      estimatedMicros: metric(item.estimatedMicros ?? null),
+      priceIncomplete: nullableBoolean(item.priceIncomplete) ?? false,
       admitted: integer(item.admitted),
       recordedRejections: integer(item.recordedRejections),
       unresolved: integer(item.unresolved),
@@ -298,74 +435,7 @@ export function parseUsage(raw: unknown): UsageReport {
       resultTotals.inFlight + resultTotals.unknown
   )
     throw invalid();
-  const rows = value.rows.map((raw) => {
-    const item = object(raw);
-    const kind = oneOf(item.kind, ["admitted", "rejected"]) as
-      "admitted" | "rejected";
-    const at = integer(item.atUnixSeconds, 1_000_000_000_000);
-    if (at < start || at >= end || (kind === "rejected" && item.state !== null))
-      throw invalid();
-    return {
-      reasoningEffort: metadataValue(item.reasoningEffort),
-      serviceTier: metadataValue(item.serviceTier),
-      actualServiceTier: metadataValue(item.actualServiceTier),
-      upstreamIncompleteReason:
-        incompleteReasons.find(
-          (reason) => reason === item.upstreamIncompleteReason,
-        ) ?? null,
-      requestMetadataRecorded: (() => {
-        if (item.requestMetadataRecorded === undefined) return false;
-        if (typeof item.requestMetadataRecorded !== "boolean") throw invalid();
-        return item.requestMetadataRecorded;
-      })(),
-      kind,
-      id: text(item.id),
-      atUnixSeconds: at,
-      displayName: nullableText(item.displayName ?? null, 256),
-      principal: nullableText(item.principal ?? null, 64),
-      firstEventMilliseconds:
-        item.firstEventMilliseconds == null
-          ? null
-          : integer(item.firstEventMilliseconds),
-      firstTokenMilliseconds:
-        item.firstTokenMilliseconds == null
-          ? null
-          : integer(item.firstTokenMilliseconds),
-      firstTextMilliseconds:
-        item.firstTextMilliseconds == null
-          ? null
-          : integer(item.firstTextMilliseconds),
-      totalMilliseconds:
-        item.totalMilliseconds == null ? null : integer(item.totalMilliseconds),
-      keyID: text(item.keyID),
-      model: nullableText(item.model, 128),
-      mode: oneOf(item.mode, ["generation", "warmup", "compact", "priming"]),
-      accountID: nullableText(item.accountID),
-      routingReason: nullableText(item.routingReason ?? null, 32),
-      requestID: nullableText(item.requestID),
-      state: optionalEnum(item.state, [
-        "intent",
-        "unknown",
-        "settled",
-        "closed_unknown",
-      ]),
-      outcome: optionalEnum(item.outcome, ["succeeded", "failed", "cancelled"]),
-      failure: nullableText(item.failure, 64),
-      rejectionReason: nullableText(item.rejectionReason ?? null, 64),
-      rejectionStage: optionalEnum(item.rejectionStage ?? null, [
-        "validation",
-        "routing",
-      ]),
-      svgAuthorModel: nullableText(item.svgAuthorModel ?? null, 128),
-      usageMissingReasons: (() => {
-        const reasons = item.usageMissingReasons ?? [];
-        if (!Array.isArray(reasons) || reasons.length > 8) throw invalid();
-        return reasons.map((reason) => text(reason, 64));
-      })(),
-      completeness: optionalEnum(item.completeness, ["complete", "partial"]),
-      metrics: metrics(item.metrics),
-    };
-  });
+  const rows = parseRows(value.rows, start, end);
   const rawRejections = value.rejectionCounts ?? [];
   if (!Array.isArray(rawRejections) || rawRejections.length > 256)
     throw invalid();
@@ -464,6 +534,11 @@ export function usageParameters(
     "mode",
     "failure",
     "state",
+    "account",
+    "client",
+    "clientVersion",
+    "transport",
+    "fault",
     "reasoningEffort",
     "outcome",
   ] as const)
@@ -486,6 +561,79 @@ export async function fetchUsage(
     await request("/api/usage?" + usageParameters(filters, cursor), { signal }),
   );
 }
+export async function fetchExportPage(
+  filters: UsageFilters,
+  cursor: string | null,
+  signal: AbortSignal,
+) {
+  const params = usageParameters(filters, cursor);
+  params.set("pageOnly", "true");
+  params.set("limit", "100");
+  const value = object(await request("/api/usage?" + params, { signal }));
+  if (!Array.isArray(value.rows) || value.rows.length > 100) throw invalid();
+  const next = nullableText(value.nextCursor, 512);
+  if (next && (next === cursor || value.rows.length !== 100)) throw invalid();
+  return {
+    rows: parseRows(
+      value.rows,
+      Number(params.get("start")),
+      Number(params.get("end")),
+    ),
+    nextCursor: next,
+  };
+}
+
+export type Dimension =
+  | "model"
+  | "account"
+  | "key"
+  | "client"
+  | "clientVersion"
+  | "transport"
+  | "fault";
+export async function fetchBreakdown(
+  filters: UsageFilters,
+  by: Dimension,
+  signal?: AbortSignal,
+) {
+  const params = usageParameters(filters);
+  params.delete("limit");
+  params.set("by", by);
+  const value = object(
+    await request("/api/usage/breakdown?" + params, { signal }),
+  );
+  if (value.by !== by || !Array.isArray(value.rows) || value.rows.length > 52)
+    throw invalid();
+  return value.rows.map((raw) => {
+    const item = object(raw);
+    const requests = integer(item.requests),
+      succeeded = integer(item.succeeded, requests),
+      failed = integer(item.failed, requests),
+      cancelled = integer(item.cancelled, requests);
+    const name = nullableText(item.name);
+    if (
+      !requests ||
+      succeeded + failed + cancelled > requests ||
+      typeof item.other !== "boolean" ||
+      (item.other && name !== null)
+    )
+      throw invalid();
+    return {
+      name,
+      other: item.other,
+      groups: integer(item.groups, requests),
+      requests,
+      succeeded,
+      failed,
+      cancelled,
+      incomplete: integer(item.incomplete, requests),
+      lastUnixSeconds: integer(item.lastUnixSeconds),
+      metrics: metrics(item.metrics),
+    };
+  });
+}
+export type BreakdownRow = Awaited<ReturnType<typeof fetchBreakdown>>[number];
+
 export async function fetchUsageOptions(
   signal?: AbortSignal,
 ): Promise<UsageOptions> {
@@ -616,7 +764,8 @@ function performanceGroup(raw: unknown) {
   const tokenSamples = integer(row.tokenSamples, succeeded),
     textSamples = integer(row.textSamples, succeeded),
     totalSamples = integer(row.totalSamples, succeeded),
-    rateSamples = integer(row.rateSamples, succeeded);
+    rateSamples = integer(row.rateSamples, succeeded),
+    generationSamples = integer(row.generationSamples ?? 0, succeeded);
   return {
     name: nullableText(row.name),
     requests,
@@ -630,6 +779,11 @@ function performanceGroup(raw: unknown) {
     textMedian: metric("textMedian", textSamples),
     totalMedian: metric("totalMedian", totalSamples),
     rateMedian: metric("rateMedian", rateSamples),
+    generationSamples,
+    generationMedian:
+      row.generationMedian === undefined && generationSamples === 0
+        ? null
+        : metric("generationMedian", generationSamples),
   };
 }
 export type PerformanceGroup = ReturnType<typeof performanceGroup>;
@@ -651,9 +805,32 @@ export async function fetchPerformance(
     return { count, rows: value.rows.map(performanceGroup) };
   }
   if (typeof data.truncated !== "boolean") throw invalid();
+  const intervalSeconds = integer(data.intervalSeconds ?? 3600);
+  const points = data.trend ?? [];
+  if (
+    ![3600, 86400].includes(intervalSeconds) ||
+    !Array.isArray(points) ||
+    points.length > 48
+  )
+    throw invalid();
+  let previous = -1;
+  const trend = points.map((raw) => {
+    const entry = object(raw),
+      atUnixSeconds = integer(entry.atUnixSeconds);
+    if (
+      atUnixSeconds <= previous ||
+      atUnixSeconds < Number(params.get("start")) ||
+      atUnixSeconds >= Number(params.get("end"))
+    )
+      throw invalid();
+    previous = atUnixSeconds;
+    return { atUnixSeconds, values: performanceGroup(entry.values) };
+  });
   return {
     overall,
     truncated: data.truncated,
+    intervalSeconds,
+    trend,
     models: breakdown(data.models),
     accounts: breakdown(data.accounts),
   };

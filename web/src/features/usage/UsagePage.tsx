@@ -1,11 +1,16 @@
 import { Button } from "@mantine/core";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-react";
-import { useId, useState } from "react";
+import { useId, useState, useRef } from "react";
 import { EarlyCapacityRelease } from "./EarlyCapacityRelease";
 import { PageHeader } from "../../shared/ui/PageHeader";
 import { useNavigationType, useSearchParams } from "react-router";
 import { useManagementSession } from "../../shared/session";
-import { UsageOverview, usageNavigationKey } from "./UsageOverview";
+import {
+  UsageOverview,
+  usageNavigationKey,
+  views,
+  type UsageView,
+} from "./UsageOverview";
 import { defaults, type UsageFilters } from "./api";
 import type { UsageNavigation } from "./UsageOverview";
 import { readPage } from "../../shared/view-memory";
@@ -15,6 +20,16 @@ export function UsagePage() {
   const ReleaseChevron = releaseOpen ? IconChevronUp : IconChevronDown;
   const restoreView = useNavigationType() === "POP";
   const [params, setParams] = useSearchParams();
+  const requested = params.get("view") ?? "usage";
+  const view: UsageView = Object.hasOwn(views, requested)
+    ? (requested as UsageView)
+    : "usage";
+  const currentView = useRef(view);
+  currentView.current = view;
+  function applyView(next: URLSearchParams) {
+    if (currentView.current === "usage") next.delete("view");
+    else next.set("view", currentView.current);
+  }
   const owner = useManagementSession();
   const filters: UsageFilters = { ...defaults(), start: "", end: "" };
   for (const key of [
@@ -22,6 +37,11 @@ export function UsagePage() {
     "end",
     "key",
     "model",
+    "client",
+    "clientVersion",
+    "account",
+    "transport",
+    "fault",
     "reasoningEffort",
     "outcome",
     "mode",
@@ -48,6 +68,7 @@ export function UsagePage() {
       next.set("page", String(navigation.page + 1));
       owner.views.set(usageNavigationKey(value, navigation.page), navigation);
     }
+    applyView(next);
     if (next.toString() !== params.toString())
       setParams(next, { replace: true });
   }
@@ -71,6 +92,13 @@ export function UsagePage() {
       />
       <EarlyCapacityRelease open={releaseOpen} id={releasePanelID} />
       <UsageOverview
+        view={view}
+        onView={(v) => {
+          currentView.current = v;
+          const next = new URLSearchParams(params);
+          applyView(next);
+          setParams(next, { replace: true });
+        }}
         initialFilters={filters}
         requestedPage={readPage(params.get("page"), 2201) - 1}
         navigationStore={owner.views}

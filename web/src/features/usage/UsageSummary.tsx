@@ -5,6 +5,7 @@ import type { UsageReport, Metrics } from "./api";
 import { failures } from "../../shared/presentation";
 import { number, duration } from "./format";
 import styles from "./usage.module.css";
+import { cacheShare } from "./Breakdown";
 export function UsageSummary({ report }: { report: UsageReport }) {
   const { totals } = report;
   const incomplete = totals.partial + totals.unavailable > 0;
@@ -22,6 +23,13 @@ export function UsageSummary({ report }: { report: UsageReport }) {
       "失败 / 取消",
       `${totals.failed} / ${totals.cancelled}`,
       "结果与用量完整度独立",
+    ],
+    [
+      "缓存占比",
+      incomplete
+        ? "—"
+        : cacheShare(totals.metrics.inputTokens, totals.metrics.cachedTokens),
+      "缓存 Token 占输入 Token 的比例。缺少完整用量时不计算。",
     ],
     ["Token 合计", tokenTotal, "输入含缓存 + 输出；图片工具单列"],
     [

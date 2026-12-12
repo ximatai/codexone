@@ -59,6 +59,9 @@
   margin: 12px 0;
   overflow: hidden;
 }
+.summary {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
 .summary > div,
 .metrics > div {
   padding: 12px;
