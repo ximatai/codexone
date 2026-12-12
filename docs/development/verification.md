@@ -90,6 +90,12 @@ npm --prefix web run test:e2e -- admin-live-real --workers=1 --grep @visual
 
 `scripts/verify_tls_proxy.py` 使用临时 CA、独立 Nginx prefix/端口及合成管理身份，实际验证管理 WSS 快照、退出登录关闭、精确 Host/Origin/路径/认证和监听面隔离。它只在临时代理删除 live upgrade 路径来验证旧模板仍可提供 HTTPS 管理，再恢复配置；分别以 30/60 秒 read idle 维持同一条连接越过窗口，响应心跳并验证双向控制帧。期间有 freshness 消息，不能声称只靠 ping 保活。`--browser` 另运行 Chrome 直连 HTTPS 的登录、实时连接、Key 创建/禁用/刷新及退出；只允许该临时证书的 SPKI，不改系统信任或绕过 Host/Origin。全部为合成接口检查，不代表已部署代理或真实提供者验收。
 
+## 大窗口用量核对
+
+用优化构建执行 `python3 scripts/test_usage_window.py --binary "$BINARY" --rows 100000`。默认 20,000 条，可选 10,001 至 100,000 条。脚本启动回环管理面和合成上游，在独立临时 v19 账本中按真实请求结构生成测试数据，批量写入后执行检查点，避免把 WAL 压力当成慢查询。它核对区间全量、61 个客户端版本的分组与合并、筛选、最近 10,000 条性能样本的 P95，以及按导出上限读取的 100 页顺序。不会连接已有安装。
+
+单次输出包含 HTTP 状态与墙钟耗时。遇到 429 时先核对本机负载、存储压力和读取预算。对照优化结果时使用相同数据量与平台，不把本机数字当作线上容量承诺。
+
 ## 本机 Compose 升级演练
 
 `python3 scripts/verify_upgrade.py` 在合成 Docker 边界上检查失败处理。要实测 v1.26.64 到带排空接口的兼容版本，先在本机备好已核验的两个 Linux amd64 镜像。`PREVIOUS` 使用旧版的 GHCR 摘要引用或不可变本地镜像 ID，`CANDIDATE_ID` 使用带有效版本与提交元数据的本地镜像 ID。两个镜像都需要 schema v19。
