@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.63](https://github.com/ximatai/codexone/releases/tag/v1.26.63)**（2026-12-07），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.64](https://github.com/ximatai/codexone/releases/tag/v1.26.64)**（2026-12-12），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.64 对齐 Codex CLI 0.177.3 的模型发现和 Persistent 推理档位。订阅池可选按额度重置时间为负载相同的候选账号排序，默认关闭。用量页新增选路原因、首 Token 和首段正文耗时，并支持按模型或账号对比性能。见[发布说明](CHANGELOG.md)。
 
 v1.26.63 支持在管理台首页和 Key 详情按 Key 开启 Fast，默认关闭。请求历史区分请求档位与上游报告的档位。见[发布说明](CHANGELOG.md)。
 
