@@ -272,3 +272,76 @@ test("render synthetic documentation screenshots", async ({ page }) => {
   await expectNoHorizontalOverflow(page);
   await page.screenshot({ path: "../docs/assets/keys.png" });
 });
+
+test("document a new request while the primary account is cooling", async ({
+  page,
+}) => {
+  const state = await reviewFixture(page);
+  const now = Date.parse("2026-11-20T12:00:00Z") / 1000;
+  await page.clock.setFixedTime(new Date(now * 1000));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  state.keys.splice(1);
+  state.keys[0].principal = "codex-cli";
+  state.alerts = 0;
+  const accounts = [state.accounts[0], state.accounts[3], state.accounts[4]];
+  state.accounts.splice(0, state.accounts.length, ...accounts);
+  accounts.forEach((account, i) => {
+    account.displayName = ["主账号", "备用账号 A", "备用账号 B"][i];
+  });
+  const [primary, selected, standby] = accounts.map((a) => a.id);
+  await page.route("**/api/models", (route) =>
+    route.fulfill({
+      json: {
+        revision: 3,
+        active: [
+          {
+            id: "synthetic-text",
+            state: "enabled",
+            reasoningEfforts: ["high"],
+            defaultReasoningEffort: "high",
+          },
+        ],
+        imageModels: [],
+        retired: [],
+        candidates: [],
+        account: null,
+        fetchedAt: null,
+        routing: {
+          strategy: "priority",
+          effective: "priority",
+          inherited: "balanced",
+          priority: [primary, selected, standby],
+        },
+      },
+    }),
+  );
+  await page.route("**/api/models/preview", (route) =>
+    route.fulfill({
+      json: {
+        selected,
+        reason: "priority",
+        candidates: [
+          { id: primary, active: 0, reason: "rate_limited", until: now + 900 },
+          { id: selected, active: 1, reason: "selected", until: null },
+          { id: standby, active: 0, reason: "ready", until: null },
+        ],
+      },
+    }),
+  );
+  await page.goto("/#/accounts");
+  await page.getByRole("button", { name: "路由模拟" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("模拟 Key").click();
+  await page.getByRole("option", { name: "codex-cli" }).click();
+  await dialog.getByRole("button", { name: "开始模拟" }).click();
+  await expect(dialog.getByText(/命中主备顺序/)).toBeVisible();
+  await expect(dialog.getByText(/限流冷却中/)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await page.mouse.move(0, 0);
+  await mkdir("../docs/assets", { recursive: true });
+  await dialog.screenshot({
+    path: "../docs/assets/routing.png",
+    animations: "disabled",
+  });
+});
