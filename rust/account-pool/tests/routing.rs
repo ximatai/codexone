@@ -69,6 +69,7 @@ fn selection(candidates: &[Candidate]) -> Selection<'_> {
         connection: None,
         required: None,
         preferred: None,
+        reset_rank: None,
     }
 }
 
@@ -102,7 +103,7 @@ fn choose(
         micros,
         |_, _| Ok(()),
         |_, _| Ok(true),
-        |_, chosen, _| Ok(chosen.identity.clone()),
+        |_, chosen, _, _| Ok(chosen.identity.clone()),
     )
 }
 
@@ -183,7 +184,7 @@ fn resolves_intersection_again_in_writer_and_renews_only_selected_bindings() {
         NOW * MICROS,
         |_, _| Ok(()),
         |_, _| Ok(true),
-        |tx, selected, _| {
+        |tx, selected, _, _| {
             insert(tx, "continuing", &selected.identity, "intent");
             Ok::<_, Error>(selected.identity.clone())
         },
@@ -224,7 +225,7 @@ fn rechecks_candidate_changes_key_policy_and_live_capacity() {
             Err(Error::Closed)
         },
         |_, _| Ok(true),
-        |_, _, _| -> Result<()> { panic!("denied key reached ledger") },
+        |_, _, _, _| -> Result<()> { panic!("denied key reached ledger") },
     );
     assert_eq!(rejected, Err(Error::Closed));
     assert_eq!(key_checks.get(), 1);
@@ -411,7 +412,7 @@ fn paces_with_subsecond_deadlines_and_uses_durable_deadline_on_restart() {
         now + 5 * MICROS,
         |_, _| Err(Error::Closed),
         |_, _| Ok(true),
-        |_, _, _| -> Result<()> { panic!("wait reached ledger") },
+        |_, _, _, _| -> Result<()> { panic!("wait reached ledger") },
     );
     assert_eq!(rejected, Err(Error::Closed));
     tx.rollback().unwrap();

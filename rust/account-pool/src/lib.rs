@@ -6,7 +6,7 @@ mod session;
 mod waiters;
 
 pub use health::{Health, HealthObservation, HealthOutcome, HealthUpdate};
-pub use routing::{Candidate, Selection, admit, resolve_affinity, resolve_hint};
+pub use routing::{Candidate, ResetRank, Selection, admit, resolve_affinity, resolve_hint};
 pub use session::{SessionAffinity, SessionLabel, TurnStateOwners};
 pub use waiters::PacingWaiters;
 

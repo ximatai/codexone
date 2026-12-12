@@ -19,6 +19,10 @@ from verify_keys import ADMIN
 PRIVATE = 'synthetic-payload-must-not-enter-logs'
 
 
+KNOWN_HEADERS = ('x-codex-beta-features', 'x-codex-window-id', 'x-codex-parent-thread-id',
+                 'x-codex-exclude', 'x-codex-exclude-stream-fields')
+
+
 class GatewayLogs:
     """Drain the owned child pipe continuously; retain bounded synthetic logs for assertions."""
     def __init__(self, process):
@@ -64,7 +68,7 @@ class Provider(BaseHTTPRequestHandler):
         assert self.headers['x-codex-future-header'] == 'synthetic-value'
         assert self.headers.get('x-openai-actor-authorization') is None
         assert self.headers.get('chatgpt-account-id') is None
-        for name in ('x-codex-beta-features', 'x-codex-window-id', 'x-codex-parent-thread-id'):
+        for name in KNOWN_HEADERS:
             assert self.headers[name] == 'synthetic-known'
         key = self.headers['Sec-WebSocket-Key']
         self.send_response(101)
@@ -352,7 +356,7 @@ def verify_settlement(binary, provider, directory, configuration, headers, *, ex
             assert len(logs) > 8192, 'Exercise log draining beyond a small Linux pipe capacity'
         assert all(secret.encode() not in logs for secret in
             (PRIVATE, TOKEN, ADMIN, 'synthetic-value', 'synthetic-gate', 'synthetic-known'))
-        for name in ('x-codex-beta-features', 'x-codex-window-id', 'x-codex-parent-thread-id'):
+        for name in KNOWN_HEADERS:
             assert ('protocol_name=' + name).encode() not in logs
         print('PASS: gateway interrupt settles cancelled usage; exactly one targeted control; connection capacity retained; EOF/error/10s timeout/unknown preserve unknown without replay; sibling lanes and resources release; shutdown cancels drain; known headers forward without warnings')
         print('RESOURCE connection_slot_reacquire_seconds=' + json.dumps(release_samples))
@@ -411,7 +415,7 @@ def main():
             db = root/'state/core.sqlite'
             try:
                 headers = {'x-codex-future-header': 'synthetic-value', 'x-openai-actor-authorization': 'synthetic-gate', 'chatgpt-account-id': 'synthetic-forged'}
-                headers.update({name: 'synthetic-known' for name in ('x-codex-beta-features', 'x-codex-window-id', 'x-codex-parent-thread-id')})
+                headers.update({name: 'synthetic-known' for name in KNOWN_HEADERS})
                 with dial(ports['data'], headers=headers) as sock:
                     send(sock, dict(type='synthetic.unbound', payload=PRIVATE), masked=True)
                     assert event(sock)['status'] == 400
@@ -536,7 +540,7 @@ def main():
                 process.terminate()
                 assert process.wait(10) == 0
                 logs = capture.read()
-                for name in ('x-codex-beta-features', 'x-codex-window-id', 'x-codex-parent-thread-id'):
+                for name in KNOWN_HEADERS:
                     assert ('protocol_name=' + name).encode() not in logs
                 for name in ('synthetic.unbound', 'synthetic.future', 'synthetic.generation', 'synthetic.burst', 'x-codex-future-header'):
                     assert ('protocol_name=' + name).encode() in logs

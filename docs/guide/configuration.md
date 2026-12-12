@@ -20,6 +20,12 @@
 
 订阅 HTTP 大请求默认启用 zstd：可信配置 `upstreamRequestCompression` 为 `zstd`（默认）或 `off`，`upstreamZstdMinimumBytes` 为非负整数（默认 8,388,608），最终编码严格大于该值才压缩。单身份和账号池均支持；WS、第三方合约、compact、Images 与辅助接口不压缩。关闭后重启恢复明文 Content-Length；旧程序回退前删除新增字段。压缩使用 chunked，与官方客户端整包 Content-Length 存在兼容差异，真实上游尚待验收；415 在事件前仅同账号明文重发一次，其余失败不自动重放。详见[协议](../reference/specs/protocol.md#p10重试超时与外部错误)。
 
+## 多账号额度分配
+
+在 `secrets/pool.json` 顶层加入 `"preferSoonestReset": true`，检查配置后重启生效。默认关闭。仅当多个账号都健康、没有可沿用的会话账号且在途请求同为最少时，网关才比较文字额度。两个账号分别还有 20 分钟和 3 小时重置时，若各周期都有余量，优先使用 20 分钟后重置的账号。
+
+额度快照缺失、过期或最近读取失败时，网关沿用原有均衡规则。原生生图和声明生图工具的请求不使用文字额度排序。可在「用量与诊断」的请求详情查看选路原因。回退旧版本前删除此字段。
+
 ## 请求等待期限
 
 在 `secrets/pool.json` 或单身份配置的顶层，可设置 `requestBodyIdleTimeoutSeconds`（正文读取空闲，默认 20 秒）及 `requestBodyTotalTimeoutSeconds`（上传总期限，默认 120 秒）。升级后可显式设置 `"requestBodyIdleTimeoutSeconds": 10` 以沿用旧的空闲期限。正文超时会返回 `408 request_body_timeout`。使用项目的 Nginx 模板时，代理自身的正文空闲期限为 30 秒。

@@ -456,6 +456,28 @@ fn statusless_provider_errors_normalize_only_the_client_status() {
         (overload, r#","status":502"#, "", 502, false),
         (project, r#","type":"insufficient_quota""#, "", 429, true),
         ("api_key_spend_limit_exceeded", "", "", 429, false),
+        (
+            "subscription_sharing_usage_limit_exceeded",
+            "",
+            "",
+            429,
+            false,
+        ),
+        (
+            "subscription_sharing_usage_limit_exceeded",
+            "",
+            r#","status":400"#,
+            400,
+            true,
+        ),
+        (
+            "spend_limit_reached",
+            r#","type":"usage_limit_reached""#,
+            "",
+            429,
+            true,
+        ),
+        ("spend_limit_reached", "", "", 502, false),
         ("organization_spend_limit_exceeded", "", "", 429, false),
         (project, "", r#","status":400"#, 400, true),
         (project, "", r#","status":429"#, 429, true),
@@ -692,4 +714,34 @@ fn retry_advice_checks_imf_fixdate_case_weekday_and_hop_by_hop() {
     let failure = http_provider_failure(429, None, &["40"], &["close, retry-after"], false);
     assert_eq!(failure.client_retry_after, None);
     assert_eq!(failure.cooldown_seconds, Some(40));
+}
+
+#[test]
+fn nonempty_generated_deltas_survive_stream_aggregation_as_timing_facts_only() {
+    let mut stream = ResponseStream::new(false, TEXT);
+    for (kind, delta, expected) in [
+        ("response.metadata", "x", None),
+        ("response.output_text.delta", "", None),
+        ("response.unknown.delta", "x", None),
+        (
+            "response.reasoning_summary_text.delta",
+            "x",
+            Some(OutputDelta::Other),
+        ),
+        (
+            "response.function_call_arguments.delta",
+            "{",
+            Some(OutputDelta::Other),
+        ),
+        (
+            "response.output_text.delta",
+            "text",
+            Some(OutputDelta::Text),
+        ),
+    ] {
+        let wire = format!(r#"{{"type":"{kind}","delta":"{delta}"}}"#);
+        let delivery = event(&mut stream, &wire).result.unwrap();
+        assert_eq!(delivery.output_delta, expected);
+        assert!(delivery.document.is_none());
+    }
 }

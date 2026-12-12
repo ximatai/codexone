@@ -31,6 +31,7 @@ import {
 } from "../../shared/presentation";
 import {
   rejectedReasoningEffort,
+  requestEffortLabel,
   rejectionReason,
   duration,
   number,
@@ -44,6 +45,17 @@ const incompleteReasons = {
   steered: "上游按引导指令结束当前响应",
   unspecified: "原因未说明",
 };
+const routingReasons: Readonly<Record<string, string>> = {
+  bound: "延续已绑定的账号",
+  affinity: "优先沿用会话账号",
+  only_ready: "仅此账号可用",
+  least_active: "在途请求最少",
+  balanced: "同等条件下均衡分配",
+  quota_fallback: "额度信息不足，按负载均衡分配",
+  available_quota: "优先选择仍有额度的账号",
+  soonest_reset: "负载相同，优先选择额度最早重置的账号",
+};
+
 const routingEvidence: Readonly<Record<string, string>> = {
   account_cooldown: "当时选路受冷却限制。该记录没有保存每个候选账号的状态。",
   account_dispatch_unavailable:
@@ -126,6 +138,11 @@ export function UsageDetail({
                     "未派发"
                   ),
                 ],
+                ...(detail.kind === "admitted" &&
+                detail.routingReason &&
+                Object.hasOwn(routingReasons, detail.routingReason)
+                  ? [["选路原因", routingReasons[detail.routingReason]]]
+                  : []),
                 ["模型", detail.model ?? "未记录"],
                 ["模式", modes[detail.mode]],
                 [
@@ -133,7 +150,7 @@ export function UsageDetail({
                   detail.kind === "rejected"
                     ? rejectedReasoningEffort(detail.reasoningEffort)
                     : detail.requestMetadataRecorded
-                      ? (detail.reasoningEffort ?? "默认")
+                      ? requestEffortLabel(detail.reasoningEffort ?? "默认")
                       : "—",
                 ],
                 [
@@ -207,11 +224,16 @@ export function UsageDetail({
             <dl className={styles.detailGrid}>
               <dt>首事件耗时</dt>
               <dd>{duration(detail.firstEventMilliseconds)}</dd>
+              <dt>首 Token 耗时</dt>
+              <dd>{duration(detail.firstTokenMilliseconds)}</dd>
+              <dt>首段正文耗时</dt>
+              <dd>{duration(detail.firstTextMilliseconds)}</dd>
               <dt>总耗时</dt>
               <dd>{duration(detail.totalMilliseconds)}</dd>
             </dl>
             <Text size="xs" c="dimmed">
-              耗时从准入后开始观测；历史记录或无首事件时不可用。
+              从准入后开始计时。首 Token
+              计入推理、工具参数等非空增量，首段正文只计输出文字。未观察到的时间显示为不可用。
             </Text>
           </Paper>
           <Paper withBorder p="md">

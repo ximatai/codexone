@@ -183,12 +183,13 @@ fn page(
           json_extract(admission_json,'$.reasoningEffort'),json_extract(admission_json,'$.serviceTier'),
           json_extract(outcome_json,'$.actualServiceTier'),COALESCE(json_extract(admission_json,'$.requestMetadataRecorded'),0),
           json_extract(usage_json,'$.svgAuthorModel'),json_extract(usage_json,'$.usageMissingReasons'),
-          json_extract(outcome_json,'$.upstreamIncompleteReason'),NULL
+          json_extract(outcome_json,'$.upstreamIncompleteReason'),NULL,json_extract(admission_json,'$.routingReason'),
+          json_extract(outcome_json,'$.firstTokenMilliseconds'),json_extract(outcome_json,'$.firstTextMilliseconds')
          FROM attempts WHERE {}
         UNION ALL
         SELECT 'rejected','r:'||request_id,request_id,at_epoch,key_id,model,mode,NULL,request_id,NULL,'failed',failure,NULL,
           NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
-          reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason
+          reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL
          FROM request_diagnostics WHERE {}) h
         LEFT JOIN managed_keys k ON k.id=h.key_id",
         metric_columns(false), admitted.sql(), rejected.sql(),
@@ -256,7 +257,11 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         "svgAuthorModel": text(32)?, "usageMissingReasons": missing,
         "upstreamIncompleteReason": text(34)?.filter(|value| INCOMPLETE.contains(&value.as_str())),
         "rejectionStage": reason.as_deref().and_then(rejection_stage), "rejectionReason": reason,
-        "principal": text(36)?, "displayName": text(37)?,
+        "principal": text(39)?, "displayName": text(40)?,
+        "firstTokenMilliseconds": count(37)?, "firstTextMilliseconds": count(38)?,
+        "routingReason": text(36)?.filter(|reason| matches!(reason.as_str(),
+            "bound" | "affinity" | "only_ready" | "least_active" | "balanced" |
+            "quota_fallback" | "available_quota" | "soonest_reset")),
     });
     Ok((value, cursor))
 }

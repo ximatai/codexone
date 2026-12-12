@@ -293,7 +293,7 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
     let db = fixture.raw();
     db.execute(
         "UPDATE managed_keys SET metadata_json=json_set(metadata_json,?1,json(?2)) WHERE id='synthetic-key'",
-        [format!("$.policy.reasoningEfforts.{MODEL}"), r#"["medium","high"]"#.into()],
+        [format!("$.policy.reasoningEfforts.{MODEL}"), r#"["medium","high","persistent"]"#.into()],
     ).unwrap();
     let service = fixture.open(4, 0).await;
     let mut turn = request(&service, "effort-catalog", SECRET).await;
@@ -310,13 +310,23 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
     );
     db.execute(
         "UPDATE model_directory_routes SET reasoning_efforts=?1 WHERE model=?2",
-        params![r#"["medium","high"]"#, MODEL],
+        params![r#"["medium","high","persistent"]"#, MODEL],
     )
     .unwrap();
     let accepted = service.admit(turn.clone()).await.unwrap();
     assert_eq!(
         accepted.admission().reasoning_effort.as_deref(),
         Some("high")
+    );
+    drop(accepted);
+
+    let mut persistent = request(&service, "effort-persistent", SECRET).await;
+    persistent.reasoning_effort = Some("disabled".into());
+    persistent.reasoning_context = Some(vec!["persistent"]);
+    let accepted = service.admit(persistent).await.unwrap();
+    assert_eq!(
+        accepted.admission().reasoning_effort.as_deref(),
+        Some("disabled")
     );
     drop(accepted);
 
@@ -1609,5 +1619,150 @@ async fn directory_update_between_preparation_and_admission_does_not_create_inte
         Err(ExecutionError::UnknownAttempt)
     ));
     assert_eq!(service.outstanding(), 0);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() {
+    let fixture = Fixture::new(None, None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    let db = fixture.raw();
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    let routing = PoolRouting {
+        prefer_soonest_reset: true,
+        ..Default::default()
+    };
+    let observe = |id: &str, age: i64, reset: i64, used: i64| {
+        let value = json!({
+            "attemptedAtUnixSeconds": NOW-age, "observedAtUnixSeconds": NOW-age,
+            "quota":{"limits":[{"id":"codex",
+               "primary":{"durationSeconds":18000,"usedPercent":40,"resetsAtUnixSeconds":NOW+reset},
+               "secondary":{"durationSeconds":604800,"usedPercent":used,"resetsAtUnixSeconds":NOW+86400}
+            }]}
+        });
+        db.execute(
+            "INSERT OR REPLACE INTO account_quota VALUES(?1,?2)",
+            params![id, value.to_string()],
+        )
+        .unwrap();
+    };
+    observe(ACCOUNT, 0, 60, 100);
+    observe(OTHER_ACCOUNT, 0, 500, 15);
+    let select = async |id: &str, route: PoolRouting, image: bool| {
+        let mut request = operation(id, key.clone());
+        if image {
+            request.model = IMAGE_MODEL.into();
+            request.requirements.route = Route::Images;
+            request.requirements.image_model = Some(IMAGE_MODEL.into());
+        }
+        let (lease, _) = admit_pool(&service, &request, &cipher, route)
+            .await
+            .unwrap();
+        let chosen = lease.admission().owner.identity.clone();
+        drop(lease);
+        let saved = service.snapshot(id).await.unwrap();
+        (chosen, saved.admission.routing_reason.unwrap())
+    };
+    assert_eq!(
+        select("default", PoolRouting::default(), false).await.1,
+        "balanced"
+    );
+    assert_eq!(
+        select("exhausted", routing.clone(), false).await,
+        (OTHER_ACCOUNT.into(), "available_quota".into())
+    );
+    observe(ACCOUNT, 0, 60, 10);
+    assert_eq!(
+        select("recovered", routing.clone(), false).await,
+        (ACCOUNT.into(), "soonest_reset".into())
+    );
+    assert_eq!(select("image", routing.clone(), true).await.1, "balanced");
+    let other = AccountIdentity {
+        id: OTHER_ACCOUNT.into(),
+        namespace: OTHER_NAMESPACE.into(),
+    };
+    assert_eq!(
+        select(
+            "preferred",
+            PoolRouting {
+                preferred: Some(other.clone()),
+                ..routing.clone()
+            },
+            false
+        )
+        .await,
+        (OTHER_ACCOUNT.into(), "affinity".into())
+    );
+    assert_eq!(
+        select(
+            "required",
+            PoolRouting {
+                required: Some(other),
+                ..routing.clone()
+            },
+            false
+        )
+        .await,
+        (OTHER_ACCOUNT.into(), "bound".into())
+    );
+    let (busy, _) = admit_pool(
+        &service,
+        &operation("busy", key.clone()),
+        &cipher,
+        routing.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        select("next", routing.clone(), false).await,
+        (OTHER_ACCOUNT.into(), "least_active".into())
+    );
+    drop(busy);
+    service.snapshot("busy").await.unwrap();
+    service
+        .configure_health_models(vec![MODEL.into()])
+        .await
+        .unwrap();
+    db.execute(
+        "INSERT INTO account_model_health VALUES(?1,?2,?3,'rate_limited')",
+        params![ACCOUNT, MODEL, NOW + 30],
+    )
+    .unwrap();
+    observe(ACCOUNT, 0, 60, 10);
+    assert_eq!(
+        select("cooling", routing.clone(), false).await,
+        (OTHER_ACCOUNT.into(), "only_ready".into())
+    );
+    fixture.clock.store(NOW + 30, Ordering::SeqCst);
+    assert_eq!(
+        select("cooled", routing.clone(), false).await,
+        (ACCOUNT.into(), "soonest_reset".into())
+    );
+    db.execute("UPDATE account_quota SET record_json=json_set(record_json,'$.failure','unavailable') WHERE account_id=?",[OTHER_ACCOUNT]).unwrap();
+    assert_eq!(
+        select("failed", routing.clone(), false).await.1,
+        "quota_fallback"
+    );
+    observe(OTHER_ACCOUNT, 300, 500, 15);
+    assert_eq!(
+        select("stale", routing.clone(), false).await.1,
+        "quota_fallback"
+    );
+    observe(OTHER_ACCOUNT, 0, 0, 15);
+    assert_eq!(
+        select("expired", routing.clone(), false).await.1,
+        "quota_fallback"
+    );
+    db.execute(
+        "DELETE FROM account_quota WHERE account_id=?",
+        [OTHER_ACCOUNT],
+    )
+    .unwrap();
+    assert_eq!(select("missing", routing, false).await.1, "quota_fallback");
     service.shutdown().await.unwrap();
 }

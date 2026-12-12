@@ -51,6 +51,8 @@ def main():
             assert not (root / 'state').exists()
             for private in (str(root).encode(), admin.read_bytes(), master.read_bytes(), b'Synthetic approved guidance.'):
                 assert private not in result.stdout + result.stderr
+        for value in (True, False, 'true', 1, None):
+            check_config({**document, 'preferSoonestReset': value}, isinstance(value, bool))
         for seconds, succeeds in ((0, False), (1, True), (20, True), (120, True), (121, False), (1.5, False)):
             check_config({**document, 'requestBodyIdleTimeoutSeconds': seconds}, succeeds)
         for field, maximum in (('requestBodyTotalTimeoutSeconds', 600), ('upstreamConnectTimeoutSeconds', 60)):

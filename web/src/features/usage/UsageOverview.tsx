@@ -2,6 +2,7 @@ import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
 import { businessDate, timezone } from "../../shared/business-day";
 import { isUTCDateInput } from "../../shared/date-input";
 import { DateInput } from "@mantine/dates";
+import { PerformanceComparison } from "./PerformanceComparison";
 import { UsageDisclosure } from "./UsageDisclosure";
 import { fetchAccounts } from "../account-management/api";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -935,6 +936,29 @@ export function UsageOverview({
                   />
                 )}
               </div>
+              {applied && (
+                <UsageDisclosure
+                  lazy
+                  key={policyRead}
+                  className={styles.moreFilters}
+                  title="模型与账号性能对比"
+                >
+                  {!paused && !busy && !stale && (
+                    <PerformanceComparison
+                      filters={{
+                        ...applied,
+                        window: {
+                          start: report.startUnixSeconds,
+                          end: report.endUnixSeconds,
+                        },
+                      }}
+                      accounts={accounts.data}
+                      onUnauthorized={onUnauthorized}
+                    />
+                  )}
+                  {stale && "请重新查询用量后查看性能对比。"}
+                </UsageDisclosure>
+              )}
             </>
           )}
           <UsageDisclosure

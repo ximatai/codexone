@@ -110,7 +110,15 @@ fn valid_efforts(efforts: &[String]) -> bool {
         && efforts.iter().all(|effort| {
             matches!(
                 effort.as_str(),
-                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+                "none"
+                    | "minimal"
+                    | "low"
+                    | "medium"
+                    | "high"
+                    | "xhigh"
+                    | "max"
+                    | "ultra"
+                    | "persistent"
             )
         })
 }

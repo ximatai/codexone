@@ -148,7 +148,7 @@ fn durable_pool_and_governance() {
             "models": (["synth-text", "synth-other"].map(|id| json!({
                 "id": id, "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1,
             }))),
-            "reservedMicros": 10, "upstreamTransport": "http",
+            "reservedMicros": 10, "upstreamTransport": "http", "preferSoonestReset": true,
             "imageGeneration": {"defaultModel":"synth-image", "models":[
                 {"id":"synth-image", "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1}
             ]}
@@ -440,6 +440,22 @@ fn durable_pool_and_governance() {
         db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
         19
+    );
+    let reasons: Vec<String> = db.prepare("SELECT json_extract(admission_json,'$.routingReason') FROM attempts ORDER BY rowid LIMIT 2").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(reasons, ["only_ready", "bound"]);
+    let first: String = db
+        .query_row(
+            "SELECT outcome_json FROM attempts ORDER BY rowid LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let first: Value = serde_json::from_str(&first).unwrap();
+    assert!(first["firstTokenMilliseconds"].is_number());
+    assert_eq!(
+        first["firstTokenMilliseconds"],
+        first["firstTextMilliseconds"]
     );
     let mut query = db
         .prepare(
@@ -846,7 +862,10 @@ fn serve(mut socket: TcpStream, capture: &Mutex<Vec<String>>) {
     } else {
         (String::new(), String::new())
     };
-    let sse = format!("{before_created}data: {created}\n\n{after_created}data: {event}\n\n");
+    let delta = json!({"type":"response.output_text.delta","response_id":response["id"],"delta":"synthetic"});
+    let sse = format!(
+        "{before_created}data: {created}\n\n{after_created}data: {delta}\n\ndata: {event}\n\n"
+    );
     write_response(&mut socket, "200 OK", "text/event-stream", &sse);
 }
 
@@ -1334,6 +1353,18 @@ fn serve_ws(
         });
         if prompt == "hold-rate" {
             reply["response"]["service_tier"] = json!("default");
+        }
+        if prompt == "new-rate-native" || prompt == "new-rate-bridge" {
+            let created = json!({"type":"response.created","response":{"id":reply["response"]["id"],"status":"in_progress","output":[]}});
+            socket.send(Message::text(created.to_string())).unwrap();
+            for kind in [
+                "response.reasoning_text.delta",
+                "response.output_text.delta",
+            ] {
+                let delta =
+                    json!({"type":kind,"delta":"synthetic","response_id":reply["response"]["id"]});
+                socket.send(Message::text(delta.to_string())).unwrap();
+            }
         }
         if prompt == "new-rate-native" {
             reply["response"]["service_tier"] = json!("fast");
@@ -1963,16 +1994,42 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         Some(json!({
             "revision": 0, "model": "synth-next", "enabled": true, "candidateRevision": found["candidateRevision"],
             "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1,
-            "allowedReasoningEfforts": ["high"], "defaultReasoningEffort": "high",
+            "allowedReasoningEfforts": ["persistent"], "defaultReasoningEffort": "persistent",
         })),
     );
     assert_eq!(status, 200, "{enabled}");
-    assert_eq!(enabled["active"][1]["reasoningEfforts"], json!(["high"]));
+    assert_eq!(
+        enabled["active"][1]["reasoningEfforts"],
+        json!(["persistent"])
+    );
     let (status, enabled_usage) = manage("GET", "/api/usage/options", None);
     assert_eq!(status, 200);
     assert_eq!(
         enabled_usage["defaultReasoningEfforts"]["synth-next"],
-        "high"
+        "persistent"
+    );
+
+    let (status, listed) = request(
+        data,
+        "GET",
+        "/backend-api/codex/models?client_version=0.177.3",
+        Some(key),
+        None,
+    );
+    assert_eq!(status, 200);
+    let entry = &listed["models"][1];
+    assert_eq!(
+        entry["supported_reasoning_levels"],
+        json!([{"effort":"persistent"}])
+    );
+    assert_eq!(entry["default_reasoning_level"], "persistent");
+    assert_eq!(
+        entry["model_messages"]["persistent_turn_budget"]["budget_seconds"],
+        900
+    );
+    assert_eq!(
+        entry["model_messages"]["persistent_instructions"],
+        "Synthetic guidance"
     );
 
     let (status, revised) = manage(
@@ -2018,7 +2075,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let (status, catalog) = request(
         data,
         "GET",
-        "/backend-api/codex/models?client_version=0.169.1",
+        "/backend-api/codex/models?client_version=0.177.3",
         Some(key),
         None,
     );
@@ -2201,8 +2258,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.169.1 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.169.1"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.3 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.3"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(
@@ -2214,13 +2271,15 @@ fn serve_directory(
             return;
         }
         let levels = if index == 0 {
-            json!([{"effort": "low"}, {"effort": "high"}])
+            json!([{"effort": "low"}, {"effort": "high"}, {"effort":"persistent"}])
         } else {
             json!([{"effort": "low"}])
         };
         let body = json!({"models":[
             {"slug":"synth-next","base_instructions":"Synthetic provider guidance",
               "context_window": if index == 0 { 32_768 } else { 65_536 },
+              "model_messages": {"persistent_instructions":"Synthetic guidance",
+                "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900}},
               "supported_reasoning_levels": levels, "default_reasoning_level": "low"},
             {"slug":"synth-incomplete"}, {"slug":"synth-hidden","visibility":"hide"}
         ]});
@@ -2393,6 +2452,12 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
         "previous_response_id": first["response"]["id"], "service_tier":"flex",
     });
     native.send(Message::text(turn.to_string())).unwrap();
+    assert_eq!(ws_event(&mut native)["type"], "response.created");
+    assert_eq!(
+        ws_event(&mut native)["type"],
+        "response.reasoning_text.delta"
+    );
+    assert_eq!(ws_event(&mut native)["type"], "response.output_text.delta");
     let second = ws_event(&mut native);
     assert_eq!(second["type"], "response.completed");
     assert_eq!(
@@ -2479,6 +2544,10 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     );
     assert_ne!(rows[0].2, rows[1].2);
     assert_eq!(rows[1].2, rows[2].2);
+    let measured: i64 = database.query_row("SELECT COUNT(*) FROM attempts WHERE
+        json_extract(outcome_json,'$.firstTokenMilliseconds') <= json_extract(outcome_json,'$.firstTextMilliseconds')",
+        [],|r| r.get(0)).unwrap();
+    assert_eq!(measured, 2);
     let tiers: Vec<(i64, String, Option<String>)> = database
         .prepare(
             "SELECT json_extract(admission_json,'$.keyRevision'),

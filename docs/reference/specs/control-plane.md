@@ -93,12 +93,15 @@ CAS/结果不明后锁定变更，成功重新读取才解锁；读取仍失败�
 |---|---|---|
 | GET /api/usage/daily | days=1..31（缺省7）、可选key/model | businessDay={offsetMinutes}、timezone、days、buckets（按日升序）：atUnixSeconds、requests、succeeded、failed、cancelled、failures（类别→次数）、metrics |
 | GET /api/usage/in-flight | limit=1..200（缺省200） | rows：id、keyID、principal、displayName、model、mode、accountID、accountDisplayName、startedAtUnixSeconds、elapsedSeconds、hasFirstEvent；按开始时间/id倒序 |
+| GET /api/usage/performance | 同用量时间和筛选，不支持 after 或 rejectedOnly=true，忽略分页大小 | truncated、overall、models 与 accounts，见[用量规范](usage.md) |
 | GET /api/usage | 原有start/end与筛选、limit=1..100、after | totals新增averageFirstEventMilliseconds、p95FirstEventMilliseconds、averageTotalMilliseconds；现有admitted/failed/cancelled/metrics即筛选合计 |
 | PUT /api/accounts/:id/display-name | JSON revision、displayName（字符串或null） | account（含displayName与新revision）；账号列表/其他变更返回同字段 |
 | PUT /api/keys/:id/display-name | JSON revision、displayName（字符串或null） | key（含可空displayName与新revision）；Key列表/创建/其他变更返回同字段 |
 | PUT /api/keys/:id/expiration | JSON revision、expiresAtUnixSeconds（正UTC秒或null） | key（含expiresAtUnixSeconds与新revision）；Key列表/创建/其他变更返回同字段 |
 
 日序列按准入账本计数，不包含可丢弃拒绝诊断；成功/失败/取消/尚无终态分别理解，失败类别包括取消。metrics沿用现有可空十进制字符串（token、图片计数、微美元），不把缺失值记零。首事件耗时不是下游首token；平均/P95按非空样本，P95 nearest-rank。合计不随分页改变。管理界面请求明细每页查询10条，沿用游标翻页。 自定义日期无效时阻止读取并展示日期错误；收起后点击查询须重新展开错误。进行中运行时未知的hasFirstEvent可缺省/为空，历史开始时间缺失同理；前端按未知展示，不推断false。编辑子路径不接受query参数。
+
+用量明细增加可空毫秒数 `firstTokenMilliseconds` 和 `firstTextMilliseconds`。管理台按需读取性能对比，沿用账号遮罩。`truncated` 表示匹配记录超过采样上限。models 和 accounts 分别返回分组总数 count 和 rows。overall 与各行含 name（总体或未知为 null）、requests、succeeded、tokenSamples、tokenMedian、tokenP95、textSamples、textMedian、totalSamples、totalMedian、rateSamples、rateMedian。耗时单位为毫秒，速率单位为 Token/s，分位数和中位数可空。
 
 管理接口 `GET /api/usage` 在「全部 Key」的用量查询返回 `keyTokens`，基于同一只读快照和已应用条件、按匹配的准入记录分组，独立于明细游标。每项含 `keyID`、可空十进制字符串 `inputTokens` 与 `outputTokens` 和布尔 `incomplete`。输入含缓存，图片专用与 SVG 作者量保持单列，和 Token 合计一致。单 Key、仅准入前拒绝或匹配 Key 超过 256 时返回 null。界面用已记录 Token 的占比绘制饼图，列出匹配的 Key，包括归档主体。已知零值和缺失值分别显示，部分用量标为下界。Key 名称遵从管理台隐私模式。
 
@@ -138,7 +141,7 @@ CAS/结果不明后锁定变更，成功重新读取才解锁；读取仍失败�
 
 账号读取 accessExpiresAtUnixSeconds 为应用层解密后提取的真实 Unix 秒；未知/取值失败为 null，不传出凭证明文、不改 schema。账号页及首页额度卡显示相对到期时间。15 分钟提前刷新沿用既有授权/额度失败提醒；临近到期本身不冒充刷新失败，无法确定是否刷新时不造失败证据。
 
-账号详情将当前派发状态（账号模式、授权和已知执行健康）与额度观测分开显示。历史请求详情只解释记录中的选路拒绝，缺少候选证据时不以当前账号状态推断当时的排除原因。
+账号详情将当前派发状态（账号模式、授权和已知执行健康）与额度观测分开显示。请求详情展示准入时记录的选路原因或已记录的拒绝证据。历史缺失时不以当前账号状态推断当时的选择。
 
 全站账号名优先 displayName；未命名统一“未命名账号 · <ID 前 8 位>”。活动、用量与提醒只有 accountID 时使用账号列表映射，找不到也用相同回退；账号页提示可设置名称。
 
@@ -196,7 +199,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 管理目录的 `active` 项返回 `inputMicrosPerMillion` 和 `outputMicrosPerMillion`。管理员可通过 `PUT /api/models/rates` 提交 `model`、`revision` 和这两项费率。两项均为 0 到 500,000,000 的整数微美元／百万 Token。界面以美元／百万 Token 展示和编辑，最多六位小数。提交复用目录 revision 和事务内的并发检查，冲突返回 409，管理员重新核对后可提交。写入即时生效，模型保持启用，路由、权限、推理设置及模型资料保留。目录随核心库持久化，无 schema 变更。
 
-账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.169.1，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
+账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.177.3，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
 
 刷新候选后，已启用模型如有完整且不同的上游 profile，管理 DTO 的 active 项附可选 profileUpdate 预览。仅原发现账号可更新已绑定来源的模型；配置模型可由管理员选定的有效账号提供资料，更新沿用原有路由归属。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整、来源不匹配或失效的资料不能提交。沿用目录持久化和备份，无 schema 变更。
 

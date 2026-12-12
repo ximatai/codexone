@@ -101,6 +101,7 @@ const reasoningLabels: Record<string, string> = {
   medium: "中",
   high: "高",
   xhigh: "极高",
+  disabled: "Persistent",
 };
 const outputRateFormat = new Intl.NumberFormat("zh-CN", {
   maximumFractionDigits: 0,

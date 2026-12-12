@@ -27,6 +27,7 @@ pub struct Attempt {
 pub(super) struct Evidence {
     processed: bool,
     first_event: Option<i64>,
+    timing: response::OutputTiming,
     first_event_observer: Option<FirstEventObserver>,
     usage: Vec<protocol::UsageEvidence>,
     terminal: Option<(Terminal, Option<String>)>,
@@ -233,7 +234,9 @@ impl Evidence {
         {
             self.error = Some(error);
         }
-        self.processed |= !protocol::EventSemantics::classify(event).connection_metadata;
+        let semantics = protocol::EventSemantics::classify(event);
+        self.timing.observe(semantics.output_delta, began);
+        self.processed |= !semantics.connection_metadata;
         if let Some(terminal) = protocol::event_terminal(event) {
             if terminal.0 == Terminal::Completed
                 && let Some(response) = event.get("response")
@@ -274,6 +277,7 @@ impl Evidence {
         let mut outcome = Outcome::new(failure, crate::unix_time());
         outcome.total_milliseconds = Some(response::milliseconds(began));
         outcome.first_event_milliseconds = self.first_event;
+        self.timing.record(&mut outcome);
         if let Some((terminal, tier)) = self.terminal {
             outcome.actual_service_tier = tier;
             if let Terminal::Incomplete(reason) = terminal

@@ -37,6 +37,8 @@ pub fn client(
         "thread-id",
         "x-codex-turn-metadata",
         "x-codex-beta-features",
+        "x-codex-exclude",
+        "x-codex-exclude-stream-fields",
         "x-codex-window-id",
         "x-codex-parent-thread-id",
         "x-codex-image-turn-id",

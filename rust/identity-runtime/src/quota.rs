@@ -216,6 +216,22 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// Passive scheduling hint only. Never initiate a refresh on the admission writer.
+    pub fn routing_limit(db: &rusqlite::Connection, account: &str, now: i64) -> Option<QuotaLimit> {
+        let snapshot = crate::store::load_quota(db, account).ok()?;
+        if snapshot.failure.is_some()
+            || !snapshot.is_fresh(now)
+            || snapshot.attempted_at_unix_seconds != snapshot.observed_at_unix_seconds
+        {
+            return None;
+        }
+        snapshot
+            .quota?
+            .limits
+            .into_iter()
+            .find(|limit| limit.id == "codex")
+    }
+
     pub fn is_fresh(&self, now: i64) -> bool {
         self.observed_at_unix_seconds.is_some_and(|at| {
             now.checked_sub(at)

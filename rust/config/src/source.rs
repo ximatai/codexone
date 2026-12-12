@@ -73,6 +73,7 @@ pub struct ResponsesConfiguration {
     pub image_generation: Option<ImageConfiguration>,
     pub client_fingerprint: ClientFingerprint,
     pub reserved_micros: i64,
+    pub prefer_soonest_reset: bool,
     pub data_connections: u16,
     pub request_body_idle_timeout_seconds: u64,
     pub request_body_total_timeout_seconds: u64,
@@ -152,6 +153,18 @@ pub struct ModelReasoningSettings {
     pub preferred: Option<String>,
 }
 
+pub const REASONING_EFFORTS: &[&str] = &[
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+
 impl ModelReasoningSettings {
     pub fn valid_for(&self, model: &Model) -> bool {
         let supported = model.supported_reasoning_efforts();
@@ -190,12 +203,7 @@ impl Model {
         let mut seen = std::collections::HashSet::new();
         supported
             .into_iter()
-            .filter(|effort| {
-                matches!(
-                    *effort,
-                    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-                ) && seen.insert(*effort)
-            })
+            .filter(|effort| REASONING_EFFORTS.contains(effort) && seen.insert(*effort))
             .collect()
     }
 
@@ -259,10 +267,6 @@ impl Catalog {
         let context = self.context_window.unwrap_or(32_768);
         let maximum = self.max_context_window.unwrap_or(context);
         let efforts = self.reasoning_efforts.as_deref().unwrap_or_default();
-        const EFFORTS: &[&str] = &[
-            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ];
-
         self.display_name
             .as_ref()
             .is_none_or(|value| (1..=128).contains(&value.len()))
@@ -276,11 +280,11 @@ impl Catalog {
                 .is_none_or(|value| !trim(value).is_empty() && value.len() <= 32_768)
             && (4096..=2_000_000).contains(&context)
             && (context..=2_000_000).contains(&maximum)
-            && efforts.len() <= 8
+            && efforts.len() <= REASONING_EFFORTS.len()
             && unique(efforts.iter().map(String::as_str))
             && efforts
                 .iter()
-                .all(|effort| EFFORTS.contains(&effort.as_str()))
+                .all(|effort| REASONING_EFFORTS.contains(&effort.as_str()))
             && self
                 .default_reasoning_effort
                 .as_ref()
@@ -365,6 +369,8 @@ impl ImageConfiguration {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SourceFields {
+    #[serde(default)]
+    prefer_soonest_reset: bool,
     client_fingerprint: Option<ClientFingerprint>,
     #[serde(default, deserialize_with = "integer::optional")]
     data_connections: Option<i64>,
@@ -450,6 +456,7 @@ impl SourceFields {
             image_generation: self.image_generation,
             client_fingerprint: self.client_fingerprint.unwrap_or_default(),
             reserved_micros: self.reserved_micros,
+            prefer_soonest_reset: self.prefer_soonest_reset,
             data_connections: self.data_connections.unwrap_or(128) as u16,
             request_body_idle_timeout_seconds: self
                 .request_body_idle_timeout_seconds
@@ -496,6 +503,9 @@ struct IdentityFields {
 pub(crate) fn load_identity(path: &Path, now: i64) -> Option<SingleIdentity> {
     let config = read_json(path, 65_536)?;
     reject_persisted_model_fields(&config)?;
+    if config.get("preferSoonestReset").is_some() {
+        return None;
+    }
     let raw: IdentityFields = serde_json::from_value(config).ok()?;
     let responses = raw.common.finish(now)?;
     if !named(&raw.namespace, 128) || !named(&raw.identity, 256) {

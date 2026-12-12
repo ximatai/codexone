@@ -187,6 +187,7 @@ impl StaticIdentity {
             references: Some(request.references),
             reasoning_effort: request.reasoning_effort.map(sanitize_metadata),
             service_tier: request.service_tier.map(sanitize_metadata),
+            routing_reason: None,
             request_metadata_recorded: Some(true),
         })
     }

@@ -5,6 +5,7 @@ mod clients;
 pub use clients::{DataClient, DataClients};
 mod history;
 mod overview;
+mod performance;
 mod query;
 mod reader;
 mod sql;
@@ -145,6 +146,7 @@ pub struct Usage {
 #[derive(Clone, Copy)]
 enum Endpoint {
     History,
+    Performance,
     Daily,
     InFlight,
     Options,
@@ -157,6 +159,7 @@ impl Endpoint {
     fn at(path: &str) -> Option<Self> {
         Some(match path.trim_end_matches('/') {
             "/api/usage" => Self::History,
+            "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
             "/api/usage/in-flight" => Self::InFlight,
             "/api/usage/options" => Self::Options,
@@ -214,6 +217,12 @@ impl Usage {
                 let query = Query::parse(raw)?;
                 self.reader
                     .read(move |db| history::report(db, &query, day, now))
+                    .await
+            }
+            Endpoint::Performance => {
+                let query = Query::parse(raw)?;
+                self.reader
+                    .read(move |db| performance::report(db, &query, now))
                     .await
             }
             Endpoint::Daily => {

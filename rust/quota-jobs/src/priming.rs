@@ -18,7 +18,15 @@ use tokio::sync::mpsc;
 use crate::{PrimingSettings, valid_id};
 
 const EFFORTS: &[&str] = &[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 
 /// Current configured conversation-model capabilities, supplied by the gateway catalog.
@@ -39,6 +47,13 @@ impl PrimingModel {
             .iter()
             .copied()
             .find(|effort| self.reasoning_efforts.iter().any(|e| e == effort))
+            .map(|effort| {
+                if effort == "persistent" {
+                    "disabled"
+                } else {
+                    effort
+                }
+            })
             .unwrap_or("low")
     }
 }
