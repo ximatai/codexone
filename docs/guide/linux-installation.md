@@ -11,11 +11,11 @@
 
 ## 获取镜像
 
-从 GHCR 拉取对应版本并解析本机不可变 ID。下例使用 Rust 正式版 v1.26.55，安装时请按发布说明选择目标版本。
+请使用同一正式版的源码包和镜像。网关服务不会自动拉取镜像。以下以 v1.26.66 为例，先从 GHCR 拉取镜像，再读取本机不可变 ID。
 
 ```sh
-docker pull ghcr.io/ximatai/codexone:1.26.55
-docker image inspect ghcr.io/ximatai/codexone:1.26.55 --format '{{.Id}}'
+docker pull ghcr.io/ximatai/codexone:1.26.66
+docker image inspect ghcr.io/ximatai/codexone:1.26.66 --format '{{.Id}}'
 ```
 
 下文初始化的 `--image` 必须使用实际输出的完整 `sha256:` ID 或受信 digest。该 ID 只在本机有意义：containerd 镜像存储下等于拉取的 registry digest，传统存储下等于镜像配置 digest（Release 的 `image-id.txt`）；跨机器核对以 registry digest 和来源证明为准。正式版镜像提供精确版本与 latest；预发布只提供精确版本，不更新 latest，也不提供年份浮动标签。

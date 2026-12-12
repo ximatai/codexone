@@ -14,7 +14,7 @@ CodexOne 是用 Rust 编写的个人自托管网关。把自己的 ChatGPT/Codex
 
 ## 管理界面
 
-以下截图来自开发分支，使用合成数据。首页汇总今天的成功率、首 Token P95 和设备用量，也能查看订阅额度何时重置。安装正式版时，请以该版本的[发布说明](CHANGELOG.md)为准。
+以下截图使用合成数据。首页汇总今天的成功率、首 Token P95 和设备用量，也能查看订阅额度何时重置。安装正式版时，请以该版本的[发布说明](CHANGELOG.md)为准。
 
 ![服务概览，展示各设备今日请求、用量占比与订阅额度](docs/assets/overview.png)
 
@@ -24,10 +24,10 @@ CodexOne 是用 Rust 编写的个人自托管网关。把自己的 ChatGPT/Codex
 
 ## 安装
 
-正式镜像面向 **Linux amd64**。服务器需要 Docker Engine、Compose v2、Python 3 和本地磁盘。使用发布页中同一版本的源码包和镜像，源码包提供安装脚本，无需编译 Rust。以下以正式版 v1.26.64 为例。
+正式镜像面向 **Linux amd64**。服务器需要 Docker Engine、Compose v2、Python 3 和本地磁盘。使用发布页中同一版本的源码包和镜像，源码包提供安装脚本，无需编译 Rust。以下以正式版 v1.26.66 为例。
 
 ```sh
-VERSION=1.26.64
+VERSION=1.26.66
 RELEASE="https://github.com/ximatai/codexone/releases/download/v$VERSION"
 curl -fLO "$RELEASE/codexone-$VERSION-source.tar.gz"
 curl -fLO "$RELEASE/SHA256SUMS"
@@ -75,7 +75,7 @@ python3 deploy/init-install.py ../codexone-private --image "$IMAGE_ID" --origin 
 3. 在安装器给出的管理地址用 `admin` 和 `secrets/admin` 中的秘密登录。添加并授权订阅账号，启用后在「访问密钥」页创建设备 Key。完整 Key 只显示一次。
 4. 在客户端将 Key 保存到 `CODEXONE_API_KEY`，按接入示例配置网关的数据地址和该 Key 可用的模型。新建会话发送一条消息，然后在管理台查看这枚 Key 的请求记录。[Codex CLI 与 Desktop 配置示例](docs/guide/client-setup.md)
 
-已有部署请先备份数据和主密钥，并保留旧镜像引用。[升级与回退](docs/guide/backup-upgrade.md) · [安装详解与源码构建](docs/guide/linux-installation.md) · [常见问题](docs/guide/faq.md)
+升级前请保留原镜像引用、配置和主密钥。从 v1.26.64 升级时，先停止新流量并等待在途请求完成。使用维护工具时，请一并更新工具和 Compose 文件。切换镜像前须创建并校验完整备份。[升级与回退](docs/guide/backup-upgrade.md) · [安装详解与源码构建](docs/guide/linux-installation.md) · [常见问题](docs/guide/faq.md)
 
 ## 使用范围
 

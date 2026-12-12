@@ -14,7 +14,7 @@ CodexOne is a personal, self-hosted gateway written in Rust. Connect your own Ch
 
 ## Admin console
 
-These screenshots show the development build with synthetic data. The overview includes today’s success rate, P95 time to first token, device activity, and quota resets. See the [release notes](CHANGELOG.md) for the features included in each published build.
+These screenshots use synthetic data. The overview includes today’s success rate, P95 time to first token, device activity, and quota resets. See the [release notes](CHANGELOG.md) for the features included in each published build.
 
 ![Overview showing requests and token usage by device, output rate, and subscription quota](docs/assets/overview.png)
 
@@ -24,10 +24,10 @@ On the Access Keys page, you can review permissions, rotate a key, or disable on
 
 ## Install
 
-The release image runs on **Linux amd64**. The server needs Docker Engine, Compose v2, Python 3, and local disk storage. Use the source archive and image from the same release. The archive contains the installer and the image contains the compiled gateway. The example below uses v1.26.64.
+The release image runs on **Linux amd64**. The server needs Docker Engine, Compose v2, Python 3, and local disk storage. Use the source archive and image from the same release. The archive contains the installer and the image contains the compiled gateway. The example below uses v1.26.66.
 
 ```sh
-VERSION=1.26.64
+VERSION=1.26.66
 RELEASE="https://github.com/ximatai/codexone/releases/download/v$VERSION"
 curl -fLO "$RELEASE/codexone-$VERSION-source.tar.gz"
 curl -fLO "$RELEASE/SHA256SUMS"
@@ -75,7 +75,7 @@ python3 deploy/init-install.py ../codexone-private --image "$IMAGE_ID" --origin 
 3. Open the admin address printed by the installer. Sign in as `admin` using the secret in `secrets/admin`. Add, authorize, and enable your subscription account. Open Access Keys (访问密钥) and create a device key. Save the full key when it appears, as it is shown only once.
 4. On the client, store the key in `CODEXONE_API_KEY`. Set the gateway’s **client** URL and a model allowed for this key in `~/.codex/config.toml` using the linked example. Start a new session, send a message, and look for the request under that key in the console. [Codex CLI and Desktop configuration](docs/guide/client-setup.md)
 
-Before upgrading an existing installation, back up the data and master key and keep the previous image reference. [Upgrade and rollback](docs/guide/backup-upgrade.md) · [Installation and source builds](docs/guide/linux-installation.md) · [FAQ](docs/guide/faq.md)
+Before upgrading, keep the previous image reference, configuration, and master key. If you run v1.26.64, stop new traffic and wait for in-flight requests to finish. Update the maintenance tool and Compose files together. Create and verify a full backup before switching images. [Upgrade and rollback](docs/guide/backup-upgrade.md) · [Installation and source builds](docs/guide/linux-installation.md) · [FAQ](docs/guide/faq.md)
 
 ## Scope
 
