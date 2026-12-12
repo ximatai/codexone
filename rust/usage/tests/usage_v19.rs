@@ -181,6 +181,9 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
     fixture.seed();
     let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
     let path = format!("/api/usage?start={START}&end={}&limit=5", START + DAY);
+    fixture.db.connection().execute(
+        "UPDATE attempts SET admission_json=json_set(admission_json,'$.routingReason','soonest_reset') WHERE id='closed'", [],
+    ).unwrap();
     let page = get(&usage, &path).await;
     assert_eq!(page["timezone"], "UTC+08:00");
     assert_eq!(page["totals"]["admitted"], 6);
@@ -215,6 +218,8 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
         .map(|row| row["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["closed", "cancel", "complete"]);
+    assert_eq!(page["rows"][3]["routingReason"], Value::Null);
+    assert_eq!(next["rows"][0]["routingReason"], "soonest_reset");
     assert_eq!(next["rows"][0]["state"], "closed_unknown");
     assert_eq!(next["rows"][0]["completeness"], Value::Null);
     assert_eq!(next["rows"][0]["metrics"]["inputTokens"], "12");
@@ -605,4 +610,66 @@ async fn attention_preserves_missing_and_independently_unavailable_sources() {
             .0,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn performance_uses_filtered_success_samples_without_imputing_missing_deltas() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    db.execute("UPDATE attempts SET outcome_json=json_set(outcome_json,
+        '$.firstEventMilliseconds',0,'$.firstTokenMilliseconds',0,'$.firstTextMilliseconds',350) WHERE id='complete'",[]).unwrap();
+    db.execute("UPDATE attempts SET identity='second',admission_json=json_set(admission_json,'$.model','other'),
+        outcome_json=json_set(outcome_json,'$.firstTokenMilliseconds',200) WHERE id='price-unavailable'",[]).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let path = format!("/api/usage/performance?start={START}&end={}", START + DAY);
+    let result = get(&usage, &path).await;
+    let total = &result["overall"];
+    assert_eq!(total["requests"], 4);
+    assert_eq!(total["succeeded"], 2);
+    assert_eq!(total["tokenMedian"], 100.0);
+    assert_eq!(total["tokenP95"], 200.0);
+    assert_eq!(total["textSamples"], 1);
+    assert_eq!(total["textMedian"], 350.0);
+    assert_eq!(total["rateMedian"], 20.0);
+    assert_eq!(result["accounts"]["count"], 2);
+    assert_eq!(result["models"]["count"], 2);
+    let filtered = get(&usage, &format!("{path}&model=other")).await;
+    assert_eq!(filtered["overall"]["requests"], 1);
+    assert!(filtered["overall"]["textMedian"].is_null());
+    assert_eq!(filtered["accounts"]["rows"][0]["name"], "second");
+    let page = get(&usage, &path.replace("/performance", "")).await;
+    let row = page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "complete")
+        .unwrap();
+    assert_eq!(row["firstTokenMilliseconds"], 0);
+    assert_eq!(row["firstTextMilliseconds"], 350);
+}
+
+#[tokio::test]
+async fn performance_bounds_latest_attempts_before_ranking_groups() {
+    let fixture = Fixture::new();
+    fixture.db.connection().execute(
+        "WITH RECURSIVE series(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM series WHERE i<10000)
+         INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,
+            reserved,state,admission_json,created_at_epoch,outcome_json,request_id)
+         SELECT 'sample-'||i,'synthetic','key','namespace','account-'||(i%65),'window','policy','pricing',
+            50,'settled',json_object('model','synthetic'),?1,
+            json_object('kind',CASE WHEN i=0 THEN 'failed' ELSE 'succeeded' END),'sample-'||i FROM series",
+        [START],
+    ).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let path = format!("/api/usage/performance?start={START}&end={}", START + DAY);
+    let report = get(&usage, &path).await;
+    assert_eq!(report["truncated"], true);
+    assert_eq!(report["overall"]["requests"], 10000);
+    assert_eq!(report["overall"]["succeeded"], 10000);
+    assert!(report["overall"]["tokenP95"].is_null());
+    assert_eq!(report["accounts"]["count"], 65);
+    assert_eq!(report["accounts"]["rows"].as_array().unwrap().len(), 64);
+    assert_eq!(report["accounts"]["rows"][0]["requests"], 154);
+    assert_eq!(report["models"]["rows"][0]["requests"], 10000);
 }

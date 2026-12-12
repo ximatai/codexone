@@ -65,7 +65,14 @@ impl Terminal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputDelta {
+    Text,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventSemantics {
+    pub output_delta: Option<OutputDelta>,
     pub known: bool,
     pub recognized_type: bool,
     pub lifecycle: bool,
@@ -152,7 +159,14 @@ impl EventSemantics {
             || delta
             || connection_metadata
             || event_type == "error";
+        let output_delta = (delta && text(event, "delta").is_some_and(|d| !d.is_empty()))
+            .then_some(if event_type == "response.output_text.delta" {
+                OutputDelta::Text
+            } else {
+                OutputDelta::Other
+            });
         Self {
+            output_delta,
             known,
             lifecycle,
             terminal,
@@ -169,11 +183,7 @@ impl EventSemantics {
                         | "response.interrupt.accepted"
                         | "response.interrupt.failed"
                 ),
-            progress: if terminal
-                || carries_item
-                || part
-                || (delta && text(event, "delta").is_some_and(|delta| !delta.is_empty()))
-            {
+            progress: if terminal || carries_item || part || output_delta.is_some() {
                 Progress::Activity
             } else if lifecycle {
                 Progress::Acknowledgement
@@ -198,6 +208,7 @@ impl From<ProtocolError> for EventFailure {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Delivery {
+    pub output_delta: Option<OutputDelta>,
     pub bindings: Vec<ObjectBinding>,
     pub progress: Progress,
     pub terminal: Option<Terminal>,
@@ -397,6 +408,7 @@ impl<'a> ResponseStream<'a> {
                 None
             };
             Ok(Delivery {
+                output_delta: semantics.output_delta,
                 bindings,
                 progress: semantics.progress,
                 terminal,
@@ -497,6 +509,7 @@ pub fn observe_json(body: &[u8], usage_config: UsageConfig<'_>, compact: bool) -
             sanitize_client_output(&mut document);
         }
         Ok(Delivery {
+            output_delta: None,
             bindings,
             progress: Progress::Activity,
             terminal,

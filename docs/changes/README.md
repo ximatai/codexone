@@ -6,6 +6,12 @@
 
 ## 活动提案
 
+- [首次输出延迟与性能对比](output-latency/proposal.md) · [任务](output-latency/tasks.md)
+
+- [额度重置选路](quota-routing/proposal.md) · [任务](quota-routing/tasks.md)
+
+- [CLI 0.177.3 兼容性](cli-177/proposal.md) · [任务](cli-177/tasks.md)
+
 - [按 Key 请求 Fast 服务档位](key-fast-mode/proposal.md) · [任务](key-fast-mode/tasks.md)
 
 - [首页输出速率时段](output-rate-range/proposal.md) · [任务](output-rate-range/tasks.md)

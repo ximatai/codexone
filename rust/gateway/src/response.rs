@@ -236,7 +236,34 @@ pub(crate) fn evidence(usage: protocol::UsageEvidence) -> execution::UsageEviden
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OutputTiming {
+    token: Option<i64>,
+    text: Option<i64>,
+}
+
+impl OutputTiming {
+    pub(crate) fn observe(&mut self, delta: Option<protocol::OutputDelta>, began: Instant) {
+        if let Some(kind) = delta
+            && self.text.is_none()
+            && (self.token.is_none() || kind == protocol::OutputDelta::Text)
+        {
+            let elapsed = milliseconds(began);
+            self.token.get_or_insert(elapsed);
+            if kind == protocol::OutputDelta::Text {
+                self.text = Some(elapsed);
+            }
+        }
+    }
+
+    pub(crate) fn record(&self, outcome: &mut execution::Outcome) {
+        outcome.first_token_milliseconds = self.token;
+        outcome.first_text_milliseconds = self.text;
+    }
+}
+
 struct Attempt {
+    timing: OutputTiming,
     lease: Option<execution::Execution>,
     began: Instant,
     first_event_ms: Option<i64>,
@@ -288,6 +315,7 @@ impl Attempt {
             protocol::EventFailure::Protocol(error) => ResponseError::from(error),
             protocol::EventFailure::Provider(error) => ResponseError::from(error),
         })?;
+        self.timing.observe(delivery.output_delta, self.began);
         if !delivery.bindings.is_empty() {
             self.lease()
                 .bind(&bindings(std::mem::take(&mut delivery.bindings)))
@@ -301,6 +329,7 @@ impl Attempt {
         let mut outcome = execution::Outcome::new(failure, unix_time());
         outcome.total_milliseconds = Some(milliseconds(self.began));
         outcome.first_event_milliseconds = self.first_event_ms;
+        self.timing.record(&mut outcome);
         outcome
     }
 
@@ -395,6 +424,7 @@ pub async fn forward(
         lease: Some(lease),
         began: transfer.began,
         first_event_ms: None,
+        timing: OutputTiming::default(),
     };
     let mut response_headers = HeaderMap::new();
     let result = async {

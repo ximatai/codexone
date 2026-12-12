@@ -2,16 +2,19 @@ import { Accordion } from "@mantine/core";
 import type { ReactNode } from "react";
 
 export function UsageDisclosure({
+  lazy = false,
   title,
   children,
   className,
 }: {
+  lazy?: boolean;
   title: string;
   children: ReactNode;
   className?: string;
 }) {
   return (
     <Accordion
+      keepMounted={lazy ? false : undefined}
       variant="default"
       className={className}
       styles={{

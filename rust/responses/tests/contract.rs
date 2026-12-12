@@ -715,3 +715,33 @@ fn retry_advice_checks_imf_fixdate_case_weekday_and_hop_by_hop() {
     assert_eq!(failure.client_retry_after, None);
     assert_eq!(failure.cooldown_seconds, Some(40));
 }
+
+#[test]
+fn nonempty_generated_deltas_survive_stream_aggregation_as_timing_facts_only() {
+    let mut stream = ResponseStream::new(false, TEXT);
+    for (kind, delta, expected) in [
+        ("response.metadata", "x", None),
+        ("response.output_text.delta", "", None),
+        ("response.unknown.delta", "x", None),
+        (
+            "response.reasoning_summary_text.delta",
+            "x",
+            Some(OutputDelta::Other),
+        ),
+        (
+            "response.function_call_arguments.delta",
+            "{",
+            Some(OutputDelta::Other),
+        ),
+        (
+            "response.output_text.delta",
+            "text",
+            Some(OutputDelta::Text),
+        ),
+    ] {
+        let wire = format!(r#"{{"type":"{kind}","delta":"{delta}"}}"#);
+        let delivery = event(&mut stream, &wire).result.unwrap();
+        assert_eq!(delivery.output_delta, expected);
+        assert!(delivery.document.is_none());
+    }
+}

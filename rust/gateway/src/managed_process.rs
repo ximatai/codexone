@@ -441,6 +441,22 @@ fn durable_pool_and_governance() {
             .unwrap(),
         19
     );
+    let reasons: Vec<String> = db.prepare("SELECT json_extract(admission_json,'$.routingReason') FROM attempts ORDER BY rowid LIMIT 2").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(reasons, ["only_ready", "bound"]);
+    let first: String = db
+        .query_row(
+            "SELECT outcome_json FROM attempts ORDER BY rowid LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let first: Value = serde_json::from_str(&first).unwrap();
+    assert!(first["firstTokenMilliseconds"].is_number());
+    assert_eq!(
+        first["firstTokenMilliseconds"],
+        first["firstTextMilliseconds"]
+    );
     let mut query = db
         .prepare(
             "SELECT identity,key_id,state,usage_json,outcome_json FROM attempts ORDER BY rowid",
@@ -846,7 +862,10 @@ fn serve(mut socket: TcpStream, capture: &Mutex<Vec<String>>) {
     } else {
         (String::new(), String::new())
     };
-    let sse = format!("{before_created}data: {created}\n\n{after_created}data: {event}\n\n");
+    let delta = json!({"type":"response.output_text.delta","response_id":response["id"],"delta":"synthetic"});
+    let sse = format!(
+        "{before_created}data: {created}\n\n{after_created}data: {delta}\n\ndata: {event}\n\n"
+    );
     write_response(&mut socket, "200 OK", "text/event-stream", &sse);
 }
 
@@ -1334,6 +1353,18 @@ fn serve_ws(
         });
         if prompt == "hold-rate" {
             reply["response"]["service_tier"] = json!("default");
+        }
+        if prompt == "new-rate-native" || prompt == "new-rate-bridge" {
+            let created = json!({"type":"response.created","response":{"id":reply["response"]["id"],"status":"in_progress","output":[]}});
+            socket.send(Message::text(created.to_string())).unwrap();
+            for kind in [
+                "response.reasoning_text.delta",
+                "response.output_text.delta",
+            ] {
+                let delta =
+                    json!({"type":kind,"delta":"synthetic","response_id":reply["response"]["id"]});
+                socket.send(Message::text(delta.to_string())).unwrap();
+            }
         }
         if prompt == "new-rate-native" {
             reply["response"]["service_tier"] = json!("fast");
@@ -2421,6 +2452,12 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
         "previous_response_id": first["response"]["id"], "service_tier":"flex",
     });
     native.send(Message::text(turn.to_string())).unwrap();
+    assert_eq!(ws_event(&mut native)["type"], "response.created");
+    assert_eq!(
+        ws_event(&mut native)["type"],
+        "response.reasoning_text.delta"
+    );
+    assert_eq!(ws_event(&mut native)["type"], "response.output_text.delta");
     let second = ws_event(&mut native);
     assert_eq!(second["type"], "response.completed");
     assert_eq!(
@@ -2507,6 +2544,10 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     );
     assert_ne!(rows[0].2, rows[1].2);
     assert_eq!(rows[1].2, rows[2].2);
+    let measured: i64 = database.query_row("SELECT COUNT(*) FROM attempts WHERE
+        json_extract(outcome_json,'$.firstTokenMilliseconds') <= json_extract(outcome_json,'$.firstTextMilliseconds')",
+        [],|r| r.get(0)).unwrap();
+    assert_eq!(measured, 2);
     let tiers: Vec<(i64, String, Option<String>)> = database
         .prepare(
             "SELECT json_extract(admission_json,'$.keyRevision'),

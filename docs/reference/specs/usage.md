@@ -58,6 +58,10 @@
 
 管理产品化只增加观测：`GET /api/usage/keys` 返回当前托管 Key（最多256，包含 enabled 启用状态）；可选 includeArchived 默认 true，首页传 false 时在 SQL 分组和容量限制前过滤归档记录；密钥管理保持默认以保留归档摘要。返回项包含 业务日当日左闭右开窗口准入数、succeeded/failed/cancelled 终态数、unknown/在途待核对数、已观测估算费用及全时间最近准入时间。缺失费用/时间为 null；取消单独保留在用量报告，不计入 failed。摘要与 options/明细共用有界只读 reader、单在途及扫描/取消预算。轮换不清零。
 
+明细的 `firstTokenMilliseconds` 和 `firstTextMilliseconds` 与首事件共用准入后的单调时钟。首 Token 指网关观察到的首个已知非空字符串增量，包含输出文字、推理文字与摘要、函数参数、自定义工具输入、拒答和代码解释器代码。首段正文仅取 `response.output_text.delta`。HTTP 聚合 SSE、原生 WS 和桥接沿用相同口径。只在 outcome JSON 保存可选毫秒值，不保存内容。未观测到增量时返回 null，不从终态或历史推算。
+
+性能对比沿用用量筛选和查询预算，在独立只读快照中按准入时间降序、同秒按 rowid 降序取最近 10,000 条有终态的 generation 记录，排除独立图片请求及记录了生图的请求。成功率分母包括失败和取消。各耗时和已有输出速率分别只取成功记录中的有效样本，保留零毫秒。空集为 null，偶数中位数取中间两项均值，P95 取升序第 ⌈0.95 × 样本数⌉ 项。模型和账号独立分组，各取请求数前 64 组，总体包含全部入样记录。
+
 用量 options 保留 `keys` ID 数组，新增 `keyOptions: [{id, principal}]`；明细新增可空 `principal`，按当前托管 Key 元数据连接，删除或未知 Key 为 null；priming 返回固定内部 principal。新增可空 `firstEventMilliseconds`、`totalMilliseconds`：从准入后执行上下文开始，以单调时钟观测首个上游事件及执行退出；无首事件为 null。仅新执行在既有 outcome JSON 存储，历史缺失为 null，不改 schema、不参与用量证据比较、计费或治理。首事件指解析出的流事件/WS消息，非流式指收到完整响应；不是下游首 token 时间。
 
 ## U13：输出前明确拒绝的零用量证据

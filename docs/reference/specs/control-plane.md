@@ -93,12 +93,15 @@ CAS/结果不明后锁定变更，成功重新读取才解锁；读取仍失败�
 |---|---|---|
 | GET /api/usage/daily | days=1..31（缺省7）、可选key/model | businessDay={offsetMinutes}、timezone、days、buckets（按日升序）：atUnixSeconds、requests、succeeded、failed、cancelled、failures（类别→次数）、metrics |
 | GET /api/usage/in-flight | limit=1..200（缺省200） | rows：id、keyID、principal、displayName、model、mode、accountID、accountDisplayName、startedAtUnixSeconds、elapsedSeconds、hasFirstEvent；按开始时间/id倒序 |
+| GET /api/usage/performance | 同用量时间和筛选，不支持 after 或 rejectedOnly=true，忽略分页大小 | truncated、overall、models 与 accounts，见[用量规范](usage.md) |
 | GET /api/usage | 原有start/end与筛选、limit=1..100、after | totals新增averageFirstEventMilliseconds、p95FirstEventMilliseconds、averageTotalMilliseconds；现有admitted/failed/cancelled/metrics即筛选合计 |
 | PUT /api/accounts/:id/display-name | JSON revision、displayName（字符串或null） | account（含displayName与新revision）；账号列表/其他变更返回同字段 |
 | PUT /api/keys/:id/display-name | JSON revision、displayName（字符串或null） | key（含可空displayName与新revision）；Key列表/创建/其他变更返回同字段 |
 | PUT /api/keys/:id/expiration | JSON revision、expiresAtUnixSeconds（正UTC秒或null） | key（含expiresAtUnixSeconds与新revision）；Key列表/创建/其他变更返回同字段 |
 
 日序列按准入账本计数，不包含可丢弃拒绝诊断；成功/失败/取消/尚无终态分别理解，失败类别包括取消。metrics沿用现有可空十进制字符串（token、图片计数、微美元），不把缺失值记零。首事件耗时不是下游首token；平均/P95按非空样本，P95 nearest-rank。合计不随分页改变。管理界面请求明细每页查询10条，沿用游标翻页。 自定义日期无效时阻止读取并展示日期错误；收起后点击查询须重新展开错误。进行中运行时未知的hasFirstEvent可缺省/为空，历史开始时间缺失同理；前端按未知展示，不推断false。编辑子路径不接受query参数。
+
+用量明细增加可空毫秒数 `firstTokenMilliseconds` 和 `firstTextMilliseconds`。管理台按需读取性能对比，沿用账号遮罩。`truncated` 表示匹配记录超过采样上限。models 和 accounts 分别返回分组总数 count 和 rows。overall 与各行含 name（总体或未知为 null）、requests、succeeded、tokenSamples、tokenMedian、tokenP95、textSamples、textMedian、totalSamples、totalMedian、rateSamples、rateMedian。耗时单位为毫秒，速率单位为 Token/s，分位数和中位数可空。
 
 管理接口 `GET /api/usage` 在「全部 Key」的用量查询返回 `keyTokens`，基于同一只读快照和已应用条件、按匹配的准入记录分组，独立于明细游标。每项含 `keyID`、可空十进制字符串 `inputTokens` 与 `outputTokens` 和布尔 `incomplete`。输入含缓存，图片专用与 SVG 作者量保持单列，和 Token 合计一致。单 Key、仅准入前拒绝或匹配 Key 超过 256 时返回 null。界面用已记录 Token 的占比绘制饼图，列出匹配的 Key，包括归档主体。已知零值和缺失值分别显示，部分用量标为下界。Key 名称遵从管理台隐私模式。
 

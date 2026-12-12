@@ -101,11 +101,14 @@ export interface UsageReport {
     displayName?: string | null;
     principal?: string | null;
     firstEventMilliseconds?: number | null;
+    firstTokenMilliseconds?: number | null;
+    firstTextMilliseconds?: number | null;
     totalMilliseconds?: number | null;
     keyID: string;
     model: string | null;
     mode: string;
     accountID: string | null;
+    routingReason?: string | null;
     requestID: string | null;
     state: string | null;
     outcome: string | null;
@@ -324,12 +327,21 @@ export function parseUsage(raw: unknown): UsageReport {
         item.firstEventMilliseconds == null
           ? null
           : integer(item.firstEventMilliseconds),
+      firstTokenMilliseconds:
+        item.firstTokenMilliseconds == null
+          ? null
+          : integer(item.firstTokenMilliseconds),
+      firstTextMilliseconds:
+        item.firstTextMilliseconds == null
+          ? null
+          : integer(item.firstTextMilliseconds),
       totalMilliseconds:
         item.totalMilliseconds == null ? null : integer(item.totalMilliseconds),
       keyID: text(item.keyID),
       model: nullableText(item.model, 128),
       mode: oneOf(item.mode, ["generation", "warmup", "compact", "priming"]),
       accountID: nullableText(item.accountID),
+      routingReason: nullableText(item.routingReason ?? null, 32),
       requestID: nullableText(item.requestID),
       state: optionalEnum(item.state, [
         "intent",
@@ -583,4 +595,66 @@ function metadataValue(raw: unknown): string | null {
   if (typeof raw !== "string" || !/^[a-z0-9_-]{1,32}$/.test(raw))
     throw invalid();
   return raw;
+}
+
+function performanceGroup(raw: unknown) {
+  const row = object(raw);
+  const requests = integer(row.requests, 10_000),
+    succeeded = integer(row.succeeded, requests);
+  const metric = (key: string, count: number) => {
+    const value = row[key];
+    if (count === 0 && value === null) return null;
+    if (
+      !count ||
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value < 0
+    )
+      throw invalid();
+    return value;
+  };
+  const tokenSamples = integer(row.tokenSamples, succeeded),
+    textSamples = integer(row.textSamples, succeeded),
+    totalSamples = integer(row.totalSamples, succeeded),
+    rateSamples = integer(row.rateSamples, succeeded);
+  return {
+    name: nullableText(row.name),
+    requests,
+    succeeded,
+    tokenSamples,
+    textSamples,
+    totalSamples,
+    rateSamples,
+    tokenMedian: metric("tokenMedian", tokenSamples),
+    tokenP95: metric("tokenP95", tokenSamples),
+    textMedian: metric("textMedian", textSamples),
+    totalMedian: metric("totalMedian", totalSamples),
+    rateMedian: metric("rateMedian", rateSamples),
+  };
+}
+export type PerformanceGroup = ReturnType<typeof performanceGroup>;
+export async function fetchPerformance(
+  filters: UsageFilters,
+  signal?: AbortSignal,
+) {
+  const params = usageParameters(filters);
+  params.delete("limit");
+  const data = object(
+    await request("/api/usage/performance?" + params, { signal }),
+  );
+  const overall = performanceGroup(data.overall);
+  function breakdown(raw: unknown) {
+    const value = object(raw),
+      count = integer(value.count, overall.requests);
+    if (!Array.isArray(value.rows) || value.rows.length !== Math.min(64, count))
+      throw invalid();
+    return { count, rows: value.rows.map(performanceGroup) };
+  }
+  if (typeof data.truncated !== "boolean") throw invalid();
+  return {
+    overall,
+    truncated: data.truncated,
+    models: breakdown(data.models),
+    accounts: breakdown(data.accounts),
+  };
 }

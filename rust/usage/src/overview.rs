@@ -328,7 +328,7 @@ fn samples(
         .collect())
 }
 
-fn median(rates: &mut [f64]) -> Option<f64> {
+pub(crate) fn median(rates: &mut [f64]) -> Option<f64> {
     if rates.is_empty() {
         return None;
     }

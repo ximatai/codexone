@@ -678,6 +678,10 @@ pub struct Outcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_event_milliseconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token_milliseconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_text_milliseconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total_milliseconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_service_tier: Option<String>,
@@ -698,6 +702,8 @@ impl Outcome {
             failure,
             at_unix_seconds,
             first_event_milliseconds: None,
+            first_token_milliseconds: None,
+            first_text_milliseconds: None,
             total_milliseconds: None,
             actual_service_tier: None,
             cooldown_seconds: None,
@@ -709,6 +715,16 @@ impl Outcome {
         check_time(self.at_unix_seconds)?;
         if self.kind != Self::new(self.failure, self.at_unix_seconds).kind
             || self.first_event_milliseconds.is_some_and(|value| value < 0)
+            || self.first_token_milliseconds.is_some_and(|token| {
+                self.first_event_milliseconds
+                    .is_none_or(|event| token < event)
+                    || self.total_milliseconds.is_some_and(|total| token > total)
+            })
+            || self.first_text_milliseconds.is_some_and(|text| {
+                self.first_token_milliseconds
+                    .is_none_or(|token| text < token)
+                    || self.total_milliseconds.is_some_and(|total| text > total)
+            })
             || self.total_milliseconds.is_some_and(|value| value < 0)
             || self
                 .actual_service_tier

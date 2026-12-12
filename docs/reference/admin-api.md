@@ -16,6 +16,7 @@
 | `/api/accounts/:id/quota-priming` | [空闲窗口预热设置、模型验证与最近结果](specs/control-plane.md#a19账号空闲窗口预热设置) |
 | `/api/accounts/:id/reset-credits`、`/state`、`/consume`、`/settings` | [实时卡片、持久幂等消费与自动到期设置](specs/control-plane.md#a18账号重置卡) |
 | `/api/usage`、`/api/usage/keys`、`/api/usage/daily`、`/api/usage/in-flight` | [查询、按 Key 统计、日趋势与进行中](specs/usage.md) |
+| `/api/usage/performance` | [模型与账号性能对比](specs/usage.md) |
 | `/api/usage/headroom`、`/api/runtime/storage` | [治理余量与存储水位](../operations/storage-pressure.md) |
 | `/api/attention` | [待处理提醒](specs/control-plane.md) |
 | `/api/system` | 系统就绪检查 |

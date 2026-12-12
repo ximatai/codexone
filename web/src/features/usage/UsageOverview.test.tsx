@@ -1,3 +1,4 @@
+import { PrivacyMask } from "../../shared/privacy-mask";
 import { render } from "../../../tests/render";
 import {
   act,
@@ -15,6 +16,7 @@ import { ManagementError } from "../../shared/management";
 vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
   fetchUsage: vi.fn(),
+  fetchPerformance: vi.fn(),
   fetchUsageOptions: vi.fn(),
 }));
 afterEach(() => {
@@ -151,7 +153,10 @@ it("automatically queries the selected Key, shows principal and durations, and c
     ...report.rows[0],
     principal: "synthetic-team",
     displayName: "用量别名",
+    routingReason: "soonest_reset",
     firstEventMilliseconds: 12,
+    firstTokenMilliseconds: 18,
+    firstTextMilliseconds: 25,
     totalMilliseconds: 34,
   };
   vi.mocked(api.fetchUsage).mockResolvedValue(report);
@@ -179,6 +184,9 @@ it("automatically queries the selected Key, shows principal and durations, and c
     (await screen.findAllByRole("button", { name: "查看详情" }))[0],
   );
   expect((await screen.findAllByText("首事件耗时")).at(-1)).toBeVisible();
+  expect(screen.getByText(/优先选择额度最早重置的账号/)).toBeVisible();
+  expect(screen.getByText("18 ms")).toBeVisible();
+  expect(screen.getByText("25 ms")).toBeVisible();
   expect(screen.getAllByText("12 ms").at(-1)).toBeVisible();
   expect(screen.getAllByText("34 ms").at(-1)).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "复制请求 ID" }));
@@ -692,4 +700,81 @@ it("distinguishes duplicate Key labels in the menu and the applied filter", asyn
     null,
     expect.any(AbortSignal),
   );
+});
+
+it("loads comparisons on demand for the report window and masks account names", async () => {
+  setup();
+  const group = {
+    name: null,
+    requests: 2,
+    succeeded: 1,
+    tokenSamples: 1,
+    tokenMedian: 41,
+    tokenP95: 41,
+    textSamples: 0,
+    textMedian: null,
+    totalSamples: 0,
+    totalMedian: null,
+    rateSamples: 0,
+    rateMedian: null,
+  };
+  vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
+    truncated: false,
+    overall: group,
+    models: { count: 1, rows: [{ ...group, name: "comparison-model" }] },
+    accounts: { count: 1, rows: [{ ...group, name: "accttest" }] },
+  });
+  const view = render(
+    <PrivacyMask.Provider value={true}>
+      <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />
+    </PrivacyMask.Provider>,
+  );
+  const control = await screen.findByText("模型与账号性能对比");
+  expect(api.fetchPerformance).not.toHaveBeenCalled();
+  fireEvent.click(control);
+  await screen.findByText("comparison-model");
+  const report = reportFixture();
+  expect(api.fetchPerformance).toHaveBeenCalledWith(
+    expect.objectContaining({
+      window: { start: report.startUnixSeconds, end: report.endUnixSeconds },
+    }),
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(screen.getByText("按账号"));
+  await waitFor(() =>
+    expect(screen.queryByText("comparison-model")).toBeNull(),
+  );
+  const table = within(screen.getByText("首 Token P95").closest("table")!);
+  expect(table.getByLabelText("已隐藏")).toBeVisible();
+  expect(table.queryByText(/accttest/)).toBeNull();
+  expect(api.fetchPerformance).toHaveBeenCalledTimes(1);
+  view.unmount();
+});
+it("explains an empty performance selection", async () => {
+  setup();
+  const empty = { count: 0, rows: [] };
+  vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
+    truncated: false,
+    overall: {
+      name: null,
+      requests: 0,
+      succeeded: 0,
+      tokenSamples: 0,
+      tokenMedian: null,
+      tokenP95: null,
+      textSamples: 0,
+      textMedian: null,
+      totalSamples: 0,
+      totalMedian: null,
+      rateSamples: 0,
+      rateMedian: null,
+    },
+    models: empty,
+    accounts: empty,
+  });
+  render(
+    <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,
+  );
+  fireEvent.click(await screen.findByText("模型与账号性能对比"));
+  expect(await screen.findByText(/没有已结束的对话生成请求/)).toBeVisible();
 });
