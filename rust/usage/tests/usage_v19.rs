@@ -252,6 +252,43 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
 }
 
 #[tokio::test]
+async fn daily_capacity_counts_the_same_known_prices_as_history_and_keys() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    // Legacy native records may have no renderer tokens but a priced SVG author.
+    fixture.db.connection().execute(
+        "UPDATE attempts SET usage_json=json_set(usage_json,'$.svgInputTokens',3,'$.estimatedMicros',7) WHERE id='image'",
+        [],
+    ).unwrap();
+    let history = get(
+        &usage,
+        &format!("/api/usage?start={START}&end={}", START + DAY),
+    )
+    .await;
+    let price = &history["totals"]["metrics"]["estimatedMicros"];
+    // 11 complete + 5 partial + 7 SVG. The unavailable estimate of 99 is excluded.
+    assert_eq!(price, "23");
+    let daily = get(&usage, "/api/usage/daily?days=1").await;
+    assert_eq!(&daily["buckets"][0]["metrics"]["estimatedMicros"], price);
+    let keys = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    assert_eq!(&keys["keys"][0]["estimatedMicros"], price);
+    let context = Arc::new(Context {
+        daily_budget_micros: Some(100),
+        ..Context::default()
+    });
+    let (status, headroom) = fetch(&usage, "/api/usage/headroom", context).await;
+    assert_eq!(status, StatusCode::OK);
+    let capacity = headroom["capacities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "daily_estimated_micros")
+        .unwrap();
+    assert_eq!(&capacity["current"], price);
+}
+
+#[tokio::test]
 async fn summaries_include_rollups_and_publish_live_sections_with_freshness() {
     let fixture = Fixture::new();
     fixture.seed();

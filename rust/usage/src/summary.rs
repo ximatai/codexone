@@ -294,10 +294,7 @@ pub(crate) fn headroom(
     let mut capacities = Vec::new();
     if context.daily_requests.is_some() || context.daily_budget_micros.is_some() {
         let (requests, estimated) = db.query_row(
-            "SELECT COUNT(*),SUM(CASE WHEN json_extract(usage_json,'$.nativeImages')=1
-              AND json_extract(usage_json,'$.imageInputTokens') IS NULL AND json_extract(usage_json,'$.imageOutputTokens') IS NULL
-              THEN NULL ELSE json_extract(usage_json,'$.estimatedMicros') END)
-              FROM attempts WHERE created_at_epoch>=? AND created_at_epoch<?",
+            &format!("SELECT COUNT(*),SUM({PRICE}) FROM attempts WHERE created_at_epoch>=? AND created_at_epoch<?"),
             params![start, start + DAY], |row| Ok((metric(row, 0)?, metric(row, 1)?)),
         )?;
         for (name, current, limit) in [

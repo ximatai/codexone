@@ -162,4 +162,4 @@ SVG 作者输入、输出 Token 与宿主/渲染计数分别保存，reasoning �
 
 Key 每日 Token 沿用 Responses 宿主或原生 Images 渲染的基数，额外累计作者输入＋输出；缓存和 reasoning 不重复累计，不改变 Responses 渲染口径，历史不回算。
 
-计数 completeness 与 priceCompleteness 独立。作者计数完整、费率未配置时可结算计数并消耗额度；价格标 partial（已有估算下界）或 unavailable（无可信价格）。作者费率仅取可信配置精确模型映射。明细、合计、归档日汇总和费用提醒保留该区别；缺失作者计数不补零。schema v12 保留作者计数及日汇总价格未知次数，升级/回退遵守 O16。
+计数 completeness 与 priceCompleteness 独立。作者计数完整、费率未配置时可结算计数并消耗额度；价格标 partial（已有估算下界）或 unavailable（无可信价格）。作者费率仅取可信配置精确模型映射。明细、合计、归档日汇总和费用提醒保留该区别。容量提示按同一业务日明细的可用价格求和，排除标记为不可计价的旧估算值，保留可计价的 SVG 作者费用。缺失作者计数不补零。schema v12 保留作者计数及日汇总价格未知次数，升级/回退遵守 O16。
