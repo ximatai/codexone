@@ -177,8 +177,13 @@ class Installation:
                 '运行镜像或挂载卷与清单不匹配。')
         return fields[1], fields[2]
 
+    def same_instance(self, cid, build, started):
+        self.unchanged()
+        require(self.container() == cid and self.verify_container(cid, build.pin) == ('running', started),
+                '维护过程中容器已被替换、停止或重启。请重新核对网关状态。')
+
     def ready(self, cid, build):
-        state, _ = self.verify_container(cid, build.pin)
+        state, started = self.verify_container(cid, build.pin)
         if state != 'running':
             raise Failed('网关没有运行。')
         meta = call('docker', 'exec', cid, 'cat', '/opt/release.json')
@@ -186,6 +191,9 @@ class Installation:
         for endpoint in ('18081/health/live', '18080/health/ready'):
             call('docker', 'exec', cid, 'curl', '--noproxy', '*', '-fsS', '--max-time', '2',
                  'http://127.0.0.1:' + endpoint, timeout=8)
+        # Probes from different process lifetimes cannot jointly prove readiness.
+        self.same_instance(cid, build, started)
+        return started
 
     def start(self, build, seconds):
         self.unchanged()
@@ -211,14 +219,10 @@ class Installation:
                 '无法确认排空状态。')
         return status
 
-    def stop(self, cid, build, args):
-        self.unchanged()
-        state, started = self.verify_container(cid, build.pin)
-        require(state == 'running', '网关运行状态已变化。')
-        def same_instance():
-            self.unchanged()
-            require(self.container() == cid and self.verify_container(cid, build.pin) == (state, started),
-                    '排空过程中容器已被替换或重启。')
+    def stop(self, cid, build, started, args):
+        # Pulling and checking a target can take minutes. Do not adopt a new
+        # process's start time after having checked the old one.
+        self.same_instance(cid, build, started)
         help_text = call('docker', 'exec', cid, '/usr/local/bin/codexone', '--help')
         if '--drain-status' in help_text:
             before = self.control(cid, '--drain-status')
@@ -236,14 +240,14 @@ class Installation:
                     require(time.monotonic() < deadline, '排空超时，未停止网关。')
                     time.sleep(1)
                     status = self.control(cid, '--drain-status')
-                same_instance()
+                self.same_instance(cid, build, started)
             except Refused:
-                same_instance()
+                self.same_instance(cid, build, started)
                 self.control(cid, '--resume')
                 raise
         else:
             require(args.traffic_stopped, '旧版无排空接口，请先停入口流量并确认在途请求结束，再传 --traffic-stopped。')
-            same_instance()
+            self.same_instance(cid, build, started)
         # A timeout of -1 tells Docker to wait without escalating SIGTERM to SIGKILL.
         call('docker', 'stop', '--timeout=-1', cid, timeout=args.timeout + 60)
         result = call('docker', 'inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', cid)
@@ -286,10 +290,10 @@ class Installation:
             require(re.fullmatch(r'[0-9a-f]{12,64}', cid), '容器状态不确定，停止回退。')
             actual = call('docker', 'inspect', '--format', '{{.Config.Image}}', cid)
             require(actual in (old.pin, new.pin), '发现未预期的运行镜像，停止回退。')
-            state, _ = self.verify_container(cid, actual)
+            state, started = self.verify_container(cid, actual)
             if state == 'running':
                 require(actual == new.pin, '原容器仍在运行，请核对。')
-                self.stop(cid, new, args)
+                self.stop(cid, new, started, args)
             else:
                 require(state in ('created', 'exited'), '目标容器状态不确定，停止回退。')
         self.select(old.pin)
@@ -303,14 +307,16 @@ class Installation:
         current = Build.inspect(self.pin)
         cid = self.container()
         try:
-            self.ready(cid, current)
+            started = self.ready(cid, current)
         except Failed:
             raise Refused('当前网关未就绪，请先核对健康检查、账号及已有暂停状态。') from None
         print('当前网关就绪', current.version, current.revision, 'schema', current.schema)
         target = self.target(current, args)
         if args.action == 'check':
+            if target:
+                self.same_instance(cid, current, started)
             return
-        self.stop(cid, current, args)
+        self.stop(cid, current, started, args)
         try:
             bundle = self.snapshot()
         except Failed:

@@ -62,6 +62,8 @@ class Docker:
                 assert self.state == 'exited'
                 if operation in ('--backup', '--verify-backup'):
                     assert args[7].startswith('/var/backups/codexone/upgrade-')
+                if self.fail == 'interrupted' and operation == '--check-config' and pin == NEW:
+                    raise ctl.Refused('synthetic timeout')
                 if self.fail == operation and (operation != '--check-config' or pin == NEW):
                     raise ctl.Failed('synthetic')
                 return ''
@@ -87,7 +89,10 @@ class Docker:
                 return self.state + ' 0'
             if argv[-2] == '{{.Config.Image}}':
                 return self.active
-            stamp = 'changed' if self.restart and self.status['hostPaused'] else 'same'
+            changed = (self.restart and self.status['hostPaused'] or
+                       self.fail == 'restart-during-pull' and 'pull' in self.steps or
+                       self.fail == 'restart-during-ready' and 'new-health' in self.steps)
+            stamp = 'changed' if changed else 'same'
             return (f'{self.active} {self.state} {stamp} /var/lib/codexone={VOLUMES["data"]} '
                     f'/var/backups/codexone={VOLUMES["backups"]}')
         if argv[1] == 'exec':
@@ -95,6 +100,8 @@ class Docker:
             if argv[3] == 'cat':
                 return self.manifests(self.active)
             if argv[3] == 'curl':
+                if self.active == NEW and self.fail == 'restart-during-ready':
+                    self.steps.append('new-health')
                 if self.active == NEW and self.fail == 'ready' and argv[-1].endswith('/ready'):
                     raise ctl.Failed('synthetic')
                 return '{}'
@@ -179,6 +186,37 @@ class Flow(unittest.TestCase):
                     self.apply()
                 self.assertNotIn('stop', self.docker.steps)
                 self.assertEqual('--resume' in self.docker.steps, condition == 'pending')
+
+    def test_restart_while_pulling_target_invalidates_the_preflight(self):
+        self.docker.fail = 'restart-during-pull'
+        with self.assertRaises(ctl.Refused):
+            self.apply()
+        self.assertEqual(self.docker.steps, ['pull'])
+        self.docker.steps.clear()
+        with self.assertRaises(ctl.Refused):
+            self.apply(action='check')
+        self.assertEqual((self.root / '.env').read_bytes(), self.raw)
+
+    def test_interrupted_check_keeps_pending_switch(self):
+        self.assert_unconfirmed_switch('interrupted')
+
+    def test_restart_between_health_checks_cannot_confirm_upgrade(self):
+        self.assert_unconfirmed_switch('restart-during-ready')
+
+    def assert_unconfirmed_switch(self, failure):
+        previous = self.root / ctl.LAST
+        previous.write_bytes(b'previous')
+        self.docker.fail = failure
+        with self.assertRaises(ctl.Refused):
+            self.apply()
+        pending = json.loads((self.root / ctl.PENDING).read_bytes())
+        self.assertEqual((pending['previous'], pending['current']), (OLD, NEW))
+        self.assertEqual(previous.read_bytes(), b'previous')
+        self.assertNotIn('old', self.docker.steps)
+        before = list(self.docker.steps)
+        with self.assertRaisesRegex(ctl.Refused, '未完成'):
+            self.apply()
+        self.assertEqual(self.docker.steps, before)
 
     def test_old_release_needs_isolated_traffic(self):
         self.docker.legacy = True
