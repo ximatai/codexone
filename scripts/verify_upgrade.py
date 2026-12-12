@@ -50,18 +50,19 @@ class Docker:
             if args[0] == 'config':
                 return json.dumps(dict(name=PROJECT,
                     volumes={k: dict(name=v) for k, v in VOLUMES.items()},
-                    services={'gateway': dict(image=pin, environment={'CODEXONE_LOCAL_CONTROL': '/tmp/codexone-control'},
+                    services={'gateway': dict(image=pin, pull_policy='missing' if self.fail == 'auto-pull' else 'never',
+                        environment={'CODEXONE_LOCAL_CONTROL': '/tmp/codexone-control'},
                         volumes=[dict(source='data', type='volume', target='/var/lib/codexone'),
                                  dict(source='backups', type='volume', target='/var/backups/codexone')])}))
             if args[0] == 'ps':
                 return CID
             if args[0] == 'run':
-                assert args[1:6] == ('-T', '--no-deps', '--pull', 'never', 'gateway')
-                operation = args[6]
+                assert args[1:4] == ('-T', '--no-deps', 'gateway')
+                operation = args[4]
                 self.steps.append(operation)
                 assert self.state == 'exited'
                 if operation in ('--backup', '--verify-backup'):
-                    assert args[7].startswith('/var/backups/codexone/upgrade-')
+                    assert args[5].startswith('/var/backups/codexone/upgrade-')
                 if self.fail == 'interrupted' and operation == '--check-config' and pin == NEW:
                     raise ctl.Refused('synthetic timeout')
                 if self.fail == operation and (operation != '--check-config' or pin == NEW):
@@ -117,9 +118,12 @@ class Docker:
                 self.status['pending'] -= 1
             return json.dumps(self.status)
         if argv[1] == 'stop':
-            assert argv[2:] == ('--timeout=-1', CID)
+            # Docker CLI 26 and 29 share -t but disagree on the long option.
+            assert argv[2:] == ('-t', '-1', CID)
             assert self.legacy or (self.status['hostPaused'] and not self.status['pending'])
             self.steps.append('stop')
+            if self.fail == 'stop':
+                raise ctl.Failed('stop was not acknowledged')
             self.state = 'exited'
             return ''
         raise AssertionError(argv)
@@ -173,6 +177,23 @@ class Flow(unittest.TestCase):
                 self.assertEqual(self.docker.steps.count('stop'), 1 + int(operation == 'ready'))
                 self.assertEqual((self.root / '.env').read_bytes(), self.raw)
                 self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_automatic_pulls_refused_before_touching_the_running_gateway(self):
+        self.docker.fail = 'auto-pull'
+        with self.assertRaisesRegex(ctl.Refused, 'Compose'):
+            self.apply()
+        self.assertEqual(self.docker.steps, [])
+        self.assertEqual((self.root / '.env').read_bytes(), self.raw)
+
+    def test_unconfirmed_stop_never_retries_or_proceeds_to_backup(self):
+        self.docker.fail = 'stop'
+        with self.assertRaisesRegex(ctl.Refused, 'docker stop'):
+            self.apply()
+        self.assertEqual(self.docker.steps, ['pull', '--drain-status', '--drain', 'stop'])
+        self.assertTrue(self.docker.status['hostPaused'])
+        self.assertEqual((self.root / '.env').read_bytes(), self.raw)
+        self.assertFalse((self.root / ctl.PENDING).exists())
+        self.assertFalse((self.root / ctl.LAST).exists())
 
     def test_do_not_stop_a_busy_paused_or_replaced_instance(self):
         for condition in ('pending', 'hostPaused', 'adminPaused', 'restart'):

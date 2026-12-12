@@ -57,6 +57,7 @@ services:
         done
   gateway:
     image: ${CODEXONE_IMAGE:?Set an immutable candidate image reference}
+    pull_policy: never
     logging:
       driver: json-file
       options:

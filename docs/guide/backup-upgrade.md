@@ -16,7 +16,9 @@ Compose 默认使用独立 backups 卷，启动 10 分钟后首次备份，随�
 
 `codexone-ctl.py` 适用于标准 Linux amd64 Compose 安装，要求 Python 3、Docker、Compose、当前网关正常就绪，以及新旧发行镜像都能安全读写同一份 v19 账本。**先读升级注意，确认凭证信封、模型、Key 规则和恢复状态兼容。** 结构号相同只能通过第一道检查。发生迁移、恢复未核对、服务未就绪或安装模板经过定制时，请走下文的人工流程。
 
-旧安装请先保留原模板和脚本，再将目标版本的 `deploy/compose.yaml`、`deploy/compose-install.py` 和 `deploy/codexone-ctl.py` 一起更新到私有安装目录，核对自定义设置，保持安装所有者和 0600 文件权限。不要覆盖 `.env` 和 `secrets`。在安装目录用安装目录所有者执行。先按[发布验证](../development/releasing.md)核验来源证明和摘要，将 `RELEASE_DIR` 指向已核验的发行附件目录。
+**更新 v1.26.65 和候选版附带的维护工具。** Docker CLI 26.1.4 不接受旧工具使用的 `stop --timeout`，Compose 2.27.1 不接受 `run --pull`。请使用 v1.26.66 或更新版本配套的工具和模板。若之前停机报错，先检查容器、镜像和暂停状态。若容器已经停止，核对 `.env`、切换记录、挂载卷和备份结果，再决定如何恢复。不要重跑不确定的切换或解除他人发起的暂停。
+
+旧安装请先保留原模板和脚本，再将目标版本的 `deploy/compose.yaml`、`deploy/compose-install.py` 和 `deploy/codexone-ctl.py` 一起更新到私有安装目录，核对自定义设置，保持安装所有者和 0600 文件权限。不要覆盖 `.env` 和 `secrets`。网关服务使用 `pull_policy: never`。手工运行前请先拉取并核对目标镜像。维护工具会在停机前检查生效的策略，明确指定目标 digest 时会提前拉取。请在安装目录以目录所有者身份执行。先按[发布验证](../development/releasing.md)核验来源证明和摘要，将 `RELEASE_DIR` 指向已核验的发行附件目录。
 
 ```sh
 image="ghcr.io/ximatai/codexone@$(cat "$RELEASE_DIR/image-digest.txt")"

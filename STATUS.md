@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.64](https://github.com/ximatai/codexone/releases/tag/v1.26.64)**（2026-12-12），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.65](https://github.com/ximatai/codexone/releases/tag/v1.26.65)**（2026-12-12），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.65 支持在管理台选择账号池调度策略和模拟选路，按客户端、模型或账号分析性能与故障，暂停新请求并查看排空进度。标准 Compose 安装新增维护工具。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.65)和[验收记录](docs/changes/pool-insights/tasks.md)。
 
 v1.26.64 对齐 Codex CLI 0.177.3 的模型发现和 Persistent 推理档位。订阅池可选按额度重置时间为负载相同的候选账号排序，默认关闭。用量页新增选路原因、首 Token 和首段正文耗时，并支持按模型或账号对比性能。见[发布说明](CHANGELOG.md)。
 
@@ -153,7 +155,7 @@ v0.26.10将订阅上游已知准入前 `unsupported_backend_parameter/400` 归�
 
 - 重置卡使用与空闲窗口预热的真实订阅验收（需维护者在场确认）。
 - [多账号路由治理](docs/requirements/account-routing-governance.md)与故障切换的完整兼容验收。
-- [v1.26.65 账号池、诊断和维护](docs/changes/pool-insights/proposal.md)已发布[候选版 v1.26.65-rc.1](https://github.com/ximatai/codexone/releases/tag/v1.26.65-rc.1)。[发布验证与升级演练](docs/changes/pool-insights/tasks.md)已通过，稳定渠道仍为 v1.26.64。
+- v1.26.65 的维护工具在 Docker CLI 26.1.4 和 Compose 2.27.1 下存在兼容问题。v1.26.66 将修正停机、离线备份和配置检查。见[升级指南](docs/guide/backup-upgrade.md)。
 - [Key 自助查询](docs/changes/key-self-service/proposal.md)：只读、隔离的设备用量入口。
 - 管理台交互改进。
 - 在可验证的客户端读取契约基础上评估有限恢复缓存。
