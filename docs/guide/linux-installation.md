@@ -98,6 +98,10 @@ gateway 以显式非 root UID 运行、只读根、丢弃 capabilities、禁止�
 
 升级到含此修改的 CI/发行镜像并重建容器才生效，仅重启旧容器不会更新镜像 ENV。无 schema 迁移；回退旧镜像会恢复旧默认值，须重新核对内存余量。768 MiB 限额仍不是吞吐或最低宿主承诺，Rosetta 合成结果不能替代原生 Linux、多核混合负载验收。独立复测工具及局限见[镜像内存测量](../development/verification.md#独立镜像内存测量)。
 
+## 日常检查和升级
+
+安装目录同时包含 `codexone-ctl.py`。通过 `python3 codexone-ctl.py check` 核对当前镜像、卷和健康状态。升级和回退的操作条件与失败处理见[备份与升级](backup-upgrade.md)。旧安装可核对后更新配套启动脚本和模板，保留私有配置，不要重新初始化。
+
 ## 自动重启与维护停机
 
 gateway 使用 `restart: unless-stopped`：进程意外退出后由 Docker 自动拉起；宿主机重启后，随 Docker Engine 启动恢复原先运行的 gateway（须启用 Engine 开机启动）。init-data 保持不重启。每次启动仍校验配置、schema、密钥和实例锁并完成恢复，不自动迁移，也不重放可能已执行的请求。ready 503 或 unhealthy 本身不触发重启。

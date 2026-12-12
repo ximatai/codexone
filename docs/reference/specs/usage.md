@@ -64,6 +64,20 @@
 
 用量 options 保留 `keys` ID 数组，新增 `keyOptions: [{id, principal}]`；明细新增可空 `principal`，按当前托管 Key 元数据连接，删除或未知 Key 为 null；priming 返回固定内部 principal。新增可空 `firstEventMilliseconds`、`totalMilliseconds`：从准入后执行上下文开始，以单调时钟观测首个上游事件及执行退出；无首事件为 null。仅新执行在既有 outcome JSON 存储，历史缺失为 null，不改 schema、不参与用量证据比较、计费或治理。首事件指解析出的流事件/WS消息，非流式指收到完整响应；不是下游首 token 时间。
 
+### 客户端、分段耗时与故障
+
+准入时从客户端入口请求头归类，在现有 `admission_json.client` 记录 `kind`、可空 `version` 和 `transport`。客户端种类为 `cli`、`exec`、`desktop`、`vscode`、`sdk`、`other_codex` 和 `non_codex`，传输为 `http`、`websocket`、`bridge` 或 `images`。使用原始入口而非转发时生成的标识。每个参与识别的头最多一个值且不超过 512 字节，重复、无效或过长时保守归类。版本只接受已知客户端名称后的数字点分版本，至少两段，最多 32 字节。该提示可由客户端自行声明，不能作为权限或计费证据。不存原始头、设备、地址或正文。没有字段的历史行保留未知。
+
+`outcome_json.metrics` 记录准入排队毫秒数，计入账号池重新选择前的过载等待。订阅池准备耗时累加各次候选准备时间。建立连接耗时和复用标志只在传输层能确认时填写。回退 HTTP 时清除旧连接的指标，另存 `httpFallback`。`dispatchStarted` 表示本地开始派发，不能证明上游执行。用单调时钟计量，各指标可能重叠，不能相加推断总耗时。进程中断、未观测或旧记录的缺测按空值处理。
+
+故障补充 `fault` 细分，取值 `quota_exhausted`、`overloaded`、`model_unavailable` 和 `connection_failed`，不替换原 `failure`。筛选 `fault` 与故障分组优先采用细分，缺失时使用原失败类别。原 `failure` 筛选仍按原类别。导出只读取已记录明细，不能据此恢复请求或重试已派发工作。
+
+### 分组与趋势
+
+分组按完整筛选区间聚合已准入明细，保留原用量、价格和整数精度。按请求量降序、同量按分组名排序，最多 50 个具名组。未知单列，超出部分合并为 `other=true` 并返回合并组数，避免与同名真实标签混淆。故障维度只统计有失败类别的结果。准入前拒绝不进入分组。缓存占比为已记录缓存与输入 Token 的合计之比，计量不完整或输入合计为零时不显示。时间范围相同的分组、性能和导出各自读取新快照，在途结算可能造成差异。
+
+性能趋势与对比共用上述 10,000 条样本。以筛选开始时间为原点，区间不超过 48 小时按小时，否则按 24 小时分桶，只有存在样本的桶才返回。成功、完整且输出 Token 为正、总耗时大于首 Token 耗时时，估算生成速率为输出 Token 乘 1000 再除以两者的毫秒差。与现有端到端速率独立计算样本数和中位数。按日序列的 `lastDayFirstToken` 返回最后一个业务日的成功首 Token 样本数、P95 毫秒值和是否截断，采样规则相同。
+
 ## U13：输出前明确拒绝的零用量证据
 
 “缺失证据不得记零”的唯一提供者拒绝例外：Responses/compact/Images 收到 HTTP 4xx 响应头（含429、正文不可读），或提供者 WS 握手4xx；以及 SSE/WS 首个解析事件为 error/response.failed，且有明确4xx状态或已识别的请求/权限/认证/额度错误码，没有输出条目或delta。状态存在时以状态为准，5xx不能被错误码改成零费用。已识别码包括 invalid_request_error/invalid_request、permission_denied/access_denied、model_not_found、content_policy_violation、unsupported_parameter 及既有认证/限流码；未知机器码不足以证明拒绝。首个非拒绝生命周期/未知事件也关闭此证据入口，采取保守边界。

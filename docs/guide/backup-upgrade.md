@@ -12,7 +12,28 @@ Compose 默认使用独立 backups 卷，启动 10 分钟后首次备份，随�
 
 离线维护先停服。`codexone --backup <new-absolute-bundle>` 导出一致性 bundle，`--verify-backup <absolute-bundle>` 检查完整性和解密依赖。恢复使用全新空数据目录和原密钥，执行 `--restore <absolute-bundle>` 后进入维护态；按[快照维护](../operations/snapshot-maintenance.md)核对缺失区间与审计基线，换发 Key、重新授权账号，再恢复接单。不要直接复制旧数据库覆盖在线库。
 
-## 升级
+## 用安装工具切换同库兼容镜像
+
+`codexone-ctl.py` 适用于标准 Linux amd64 Compose 安装，要求 Python 3、Docker、Compose、当前网关正常就绪，以及新旧发行镜像都能安全读写同一份 v19 账本。**先读升级注意，确认凭证信封、模型、Key 规则和恢复状态兼容。** 结构号相同只能通过第一道检查。发生迁移、恢复未核对、服务未就绪或安装模板经过定制时，请走下文的人工流程。
+
+旧安装请先保留原模板和脚本，再将目标版本的 `deploy/compose.yaml`、`deploy/compose-install.py` 和 `deploy/codexone-ctl.py` 一起更新到私有安装目录，核对自定义设置，保持安装所有者和 0600 文件权限。不要覆盖 `.env` 和 `secrets`。在安装目录用安装目录所有者执行。先按[发布验证](../development/releasing.md)核验来源证明和摘要，将 `RELEASE_DIR` 指向已核验的发行附件目录。
+
+```sh
+image="ghcr.io/ximatai/codexone@$(cat "$RELEASE_DIR/image-digest.txt")"
+python3 codexone-ctl.py check --image "$image"
+python3 codexone-ctl.py upgrade --image "$image"
+```
+
+- `check` 核对唯一安装标识、卷名、运行镜像、平台、构建信息、启动时间对应的容器和健康状态。指定已核验的 GHCR digest 时会拉取目标镜像并用无网络的临时容器读取版本与结构，也可使用已在本机的 `sha256:…` 镜像 ID。普通标签和 `latest` 不可用。此步骤不切换服务。
+- `upgrade` 仅接受更高版本，包含同一版本的候选版到正式版。工具独占本次维护，发起本地暂停，等待在途归零再停机。v1.26.64 等旧版还没有排空接口，必须在反代和所有直连入口停止新流量，确认在途全部结束后，改用 `python3 codexone-ctl.py upgrade --image "$image" --traffic-stopped`。验收通过后才重新开放入口。该参数不能跳过新版排空。
+- `backup` 单独执行排空、停机、完整离线备份与校验，然后重新启动原镜像。每次切换也会自动执行备份和校验，在备份卷中生成独立的 `upgrade-…` 目录，输出可用于异地归档的 bundle 路径。离线副本不受在线七份轮换管理，须另行管理空间和异地留存。
+- 工具只替换 `.env` 的 `CODEXONE_IMAGE` 一行，先检查配置，再核对新容器、卷、运行版本、管理面存活与数据面就绪。排空和启动等待默认各 120 秒，可用 `--timeout` 调整。已有暂停、排空超时、容器替换或重启时不会继续切换。
+- `python3 codexone-ctl.py rollback` 使用 `.codexone-rollback.json` 中最近一次成功切换前的本地镜像，仍先备份当前库。若将切回 v1.26.64，请先在管理台把调度改为继承服务配置。旧版不使用动态调度，写目录时会忽略并丢弃新字段。回退没有降库或自动恢复快照。
+- 备份或校验明确失败时，工具尝试重新启动原镜像。目标检查或启动明确失败时，确认可安全停止目标后尝试切回原镜像，并以非零状态报告本次切换失败。命令中断、超时或容器状态不明时应保持入口隔离，检查 `python3 compose-install.py ps --all`、`.env`、备份、暂停状态及 `.codexone-pending.json`。尚有待处理记录会阻止下一次切换。按下文核对实际运行镜像和账本，完成手工处理后将记录移出安装目录归档。不能确认结果时不要强停、清卷或反复切换。
+
+本地维护命令可通过 `python3 compose-install.py exec -T gateway /usr/local/bin/codexone --drain-status` 检查，`--drain` 暂停，`--resume` 仅解除宿主机暂停。避免在工具执行中并行运行这些写命令。重启会清除进程内暂停，不能替代反代停流。
+
+## 人工升级
 
 在私有安装目录执行：
 

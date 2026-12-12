@@ -65,7 +65,7 @@ CAS/结果不明后锁定变更，成功重新读取才解锁；读取仍失败�
 
 账号列表含非秘密 observability 摘要；`GET /api/accounts/:id/observation` 返回有界窗口/健康详情，`POST /:id/observe` 只接受空 JSON 对象，复用 session/CSRF。主次窗口显示真实比例、时长、重置、观察及失败时间；附加标识不猜测模型含义。手动读取失败明确提示并保留上次成功值，不能显示已更新；五分钟陈旧随页面时间推进。认证拒绝与模型冷却分开解释，不展示 namespace/令牌/上游错误正文。额外使用积分只在账号额度详情和手动额度更新的详情响应提供，可选字段 `quota.usageCredits` 包含 `balance`（十进制字符串或 null）和 `unlimited`。详情显示明确的零、上游未提供、不限额和陈旧读数，复用同一观察时间和刷新入口。
 
-`GET /api/usage/options` 与 `/api/usage?start=&end=` 只读且仅管理员可用，复用 A10/A11 的来源/认证和 no-store；不开放给普通 Key。可选 key/model/mode/failure/failedOnly/state/reasoningEffort/outcome/after/limit，拒绝未知/重复参数及非规范游标，最多 100 行；查询繁忙安全 429。DTO 累计用量/估算微单位为十进制字符串或 null，计数/UTC 秒为整数。策略/历史不含正文、图片或凭证。U10 的区间与全时间暴露分别呈现。
+`GET /api/usage/options` 与 `/api/usage?start=&end=` 只读且仅管理员可用，复用 A10/A11 的来源/认证和 no-store；不开放给普通 Key。可选 key/model/mode/failure/failedOnly/state/reasoningEffort/outcome/rejectedOnly/rejectionGroup/account/client/clientVersion/transport/fault/after/limit/pageOnly，拒绝未知/重复参数及非规范游标，最多 100 行；查询繁忙安全 429。DTO 累计用量/估算微单位为十进制字符串或 null，计数/UTC 秒为整数。策略/历史不含正文、图片或凭证。U10 的区间与全时间暴露分别呈现。
 
 管理台采用 hash 路由，访问密钥、订阅账号和用量共享同一管理会话 owner；用量为独立页面，点击某 Key 以 URL 筛选直接进入。仅可读筛选、对象定位 ID 与页码进入 URL，游标、一次性秘密、授权回调和 CSRF 不进入 URL 或持久缓存。用量游标、固定查询窗口和列表滚动位置仅在当前管理会话内存保留，登出或会话更换清除；仅浏览器历史返回（POP）恢复筛选、页码与位置，用量位置按筛选与页码分别记忆；侧栏或链接新进入遵循当前 URL 并从顶部开始，游标失效时明确提示并回到可读取的首页。翻页成功回到列表顶部，Key 客户端每页 50 条。表头随页面滚动吸顶并避开顶栏，不引入双重纵向滚动。创建/编辑以抽屉按需呈现，关键一次性秘密在独立短寿命弹窗中显示。失败读取保留标注的上次成功筛选/快照，旧请求返回不能覆盖新选择；卸载、登出、会话失效清除私有界面。Key 登出开始即隐藏界面并重新取得当前 CSRF 再撤销；未确认只能重试登出，不允许读列表恢复操作。大屏优先实际操作验收。
 
@@ -93,7 +93,8 @@ CAS/结果不明后锁定变更，成功重新读取才解锁；读取仍失败�
 |---|---|---|
 | GET /api/usage/daily | days=1..31（缺省7）、可选key/model | businessDay={offsetMinutes}、timezone、days、buckets（按日升序）：atUnixSeconds、requests、succeeded、failed、cancelled、failures（类别→次数）、metrics |
 | GET /api/usage/in-flight | limit=1..200（缺省200） | rows：id、keyID、principal、displayName、model、mode、accountID、accountDisplayName、startedAtUnixSeconds、elapsedSeconds、hasFirstEvent；按开始时间/id倒序 |
-| GET /api/usage/performance | 同用量时间和筛选，不支持 after 或 rejectedOnly=true，忽略分页大小 | truncated、overall、models 与 accounts，见[用量规范](usage.md) |
+| GET /api/usage/breakdown | 同用量时间和筛选，必填 by=model、key、account、client、clientVersion、transport 或 fault | by、rows，含组名、是否合并、组数、请求量、结果计数、计量不完整数、最近请求时间与 metrics |
+| GET /api/usage/performance | 同用量时间和筛选 | truncated、overall、models、accounts、intervalSeconds 与 trend，见[用量规范](usage.md) |
 | GET /api/usage | 原有start/end与筛选、limit=1..100、after | totals新增averageFirstEventMilliseconds、p95FirstEventMilliseconds、averageTotalMilliseconds；现有admitted/failed/cancelled/metrics即筛选合计 |
 | PUT /api/accounts/:id/display-name | JSON revision、displayName（字符串或null） | account（含displayName与新revision）；账号列表/其他变更返回同字段 |
 | PUT /api/keys/:id/display-name | JSON revision、displayName（字符串或null） | key（含可空displayName与新revision）；Key列表/创建/其他变更返回同字段 |
@@ -231,6 +232,23 @@ GET/PUT `/api/accounts/:id/quota-priming` 继承 A10/A11 管理认证、精确 O
 PUT 严格要求 revision、enabled、model、message，model 必须在当前配置中，消息约束见 I22；无模型无法保存启用，非法输入 400，账号 revision CAS 冲突 409，成功递增修订。设置可在禁用或待重授权账号保存；实际发送重新检查 I22。模型移除和三次失败自动关闭也推进账号修订，不覆盖管理员并发修改；保存设置不解除窗口屏障。
 
 lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结果与 usage 完整度分开理解；unknown 不自动重发。`quota_priming` warning attention 的 detail.code 为 model_removed/repeated_failure，链接账号详情。UI 提供默认关闭开关、配置模型下拉、纯文本编辑和字符计数、最近时间/结果；说明合成流量消耗额度及可能增加风控/账号受限风险，无时间段/推理/输出上限编辑入口。
+
+## A21：账号池与诊断
+
+沿用同源管理员会话、写入防跨站请求检查和 no-store。路由操作只接受已配置的账号池。`GET /api/models` 返回 `routing` 的 strategy、priority、inherited 与 effective。账号发现同时更新进程内 `observations`，最多 64 个账号，`observationTtlSeconds` 为 900 秒。矩阵按账号修订、时效和模型的固定归属分别显示，缺测不推断为支持或禁用。
+
+- `PUT /api/models/routing` 提交 revision、strategy 及 priority。可选策略为 `inherit`、`balanced`、`soonest_reset` 和 `priority`，最后一项要求非空、不重复的账号 ID 顺序，其他策略使用空数组。版本冲突返回 409。首次保存沿用目录接管规则，见[路由顺序](identity.md)。
+- `POST /api/models/preview` 提交 revision、key（仅 ID）、model、kind（text、vision 或 images），对话可选 effort。返回 selected、reason 和 candidates，候选包含 id、reason、active 与 until。被拒绝时没有选中项。仅模拟新请求，运行时负载、亲和和实际凭证准备均可能改变最终结果。
+
+明细增加可空客户端、传输、分段耗时、连接及故障字段。`pageOnly=true` 仅返回 rows 和 nextCursor，供逐页导出。分布和性能拒绝游标、`rejectedOnly=true` 与 `pageOnly=true`，分页大小不影响样本。日统计增加最后一日的 `lastDayFirstToken`。见[计量范围](usage.md)。
+
+四个视图共享已应用的时间和筛选条件。浏览器端 CSV 按游标最多导出 10,000 条，支持取消，文本列防电子表格公式注入。诊断复制只取允许的字段，不含请求 ID、账号、模型名、Key 或自由文本。隐私模式停用复制诊断和导出。
+
+## A22：系统维护
+
+- `GET /api/runtime/maintenance` 返回 version、revision、schemaVersion、uptimeSeconds 和 drain。后者包含 adminPaused、hostPaused 与 pending。缺少有效发行元数据时版本和提交为 null。`PUT` 仅接受 JSON 布尔字段 enabled，修改本管理员入口的暂停状态，返回同结构。见[执行语义](execution-lifecycle.md)。
+- `POST /api/runtime/check-update` 只接受空 JSON 对象。仅管理员主动触发，匿名访问固定 GitHub 最新正式发行接口，不发送本地配置，超时 8 秒，响应上限 512 KiB。成功返回 tag。每个进程 60 秒内重复检查返回 429，不可用返回 502，不下载或应用更新。
+- 存储快照的 backup 可选 lastVerificationUnixSeconds、lastVerificationSucceeded，记录本进程在线备份的实际校验。启动时发现旧副本不能代替校验。
 
 ## 业务日元数据
 
