@@ -9,6 +9,7 @@ mod headers;
 mod http_upload;
 mod image_route;
 mod listener;
+mod local_control;
 mod managed;
 mod management_usage;
 mod model_directory;
@@ -18,6 +19,7 @@ mod overview_resources;
 mod quota;
 mod reply;
 mod response;
+mod system;
 mod upload_workers;
 mod ws;
 
@@ -35,6 +37,11 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|value| value.to_string_lossy().into_owned())
         .collect();
+    if let [flag] = arguments.as_slice()
+        && let Some(result) = local_control::command(flag)
+    {
+        return result;
+    }
     if let Some(command) = ConfigCommand::parse(&arguments) {
         return match command.run(SCHEMA_VERSION) {
             Ok(output) => {
@@ -51,6 +58,7 @@ fn main() -> ExitCode {
         [flag] if flag == "--help" => {
             println!(concat!(
                 "Usage: codexone [--check-config | --schema-version | --migrate",
+                " | --drain-status | --drain | --resume",
                 " | --import-keys ABSOLUTE_MANIFEST",
                 " | --backup ABSOLUTE_NEW_BUNDLE | --verify-backup ABSOLUTE_BUNDLE",
                 " | --restore ABSOLUTE_BUNDLE | --maintenance-status",

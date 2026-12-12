@@ -1632,6 +1632,82 @@ async fn directory_update_between_preparation_and_admission_does_not_create_inte
 }
 
 #[tokio::test]
+async fn maintenance_serializes_admission_and_preserves_existing_settlement_and_independent_holds()
+{
+    let fixture = Fixture::new(None, None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    let request = operation("original", key.clone());
+    let (mut lease, _) = admit_pool(&service, &request, &cipher, PoolRouting::default())
+        .await
+        .unwrap();
+    let pending = operation("preparing", key.clone());
+    let result = service
+        .admit_pool(pending.clone(), || async {
+            let prepared =
+                prepare_pool(&service, &pending, &cipher, PoolRouting::default()).await?;
+            service.set_drain(DrainOwner::Admin, true).await?;
+            Ok(prepared)
+        })
+        .await;
+    assert_eq!(result.err(), Some(ExecutionError::MaintenanceRequired));
+    assert_eq!(
+        service.snapshot("preparing").await.err(),
+        Some(ExecutionError::UnknownAttempt)
+    );
+    assert_eq!(service.drain_status().pending, 1);
+    assert!(!service.admission_ready().await);
+    let state = service.set_drain(DrainOwner::Host, true).await.unwrap();
+    assert!(state.host_paused && state.admin_paused);
+    assert!(
+        service
+            .set_drain(DrainOwner::Admin, false)
+            .await
+            .unwrap()
+            .paused()
+    );
+    lease.begin_dispatch().unwrap();
+    lease.finish(Some(Outcome::new(None, NOW))).unwrap();
+    let settled = service.snapshot("original").await.unwrap();
+    assert_eq!(settled.outcome.unwrap().kind, OutcomeKind::Succeeded);
+    assert_eq!(service.drain_status().pending, 0);
+    assert_eq!(
+        admit_pool(
+            &service,
+            &operation("paused", key.clone()),
+            &cipher,
+            PoolRouting::default()
+        )
+        .await
+        .err(),
+        Some(ExecutionError::MaintenanceRequired)
+    );
+    assert!(
+        !service
+            .set_drain(DrainOwner::Host, false)
+            .await
+            .unwrap()
+            .paused()
+    );
+    assert!(service.admission_ready().await);
+    let (resumed, _) = admit_pool(
+        &service,
+        &operation("resumed", key),
+        &cipher,
+        PoolRouting::default(),
+    )
+    .await
+    .unwrap();
+    drop(resumed);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn forecast_and_dispatch_share_priority_without_overriding_affinity_or_capacity() {
     let fixture = Fixture::new(Some(2), None);
     let cipher = synthetic_cipher();

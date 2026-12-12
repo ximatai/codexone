@@ -670,6 +670,7 @@ fn launch_with_stderr(root: &Path, upstream: Option<u16>, stderr: Stdio) -> (Gat
             "CODEXONE_MANAGED_TEST_PORT",
             upstream.unwrap_or(0).to_string(),
         )
+        .env("CODEXONE_LOCAL_CONTROL", root.join("control"))
         .env("CODEXONE_DATA_DIRECTORY", root.join("state"))
         .env("CODEXONE_DATA_PORT", "0")
         .env("CODEXONE_ADMIN_PORT", "0")
@@ -2080,6 +2081,44 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let mut update = update;
     update["resetReasoningSettings"] = true.into();
     assert_eq!(manage("PUT", "/api/models/profile", Some(update)).0, 200);
+    let control = |op| crate::local_control::send(&root.join("control"), op).unwrap();
+    assert!(!control(b'?').paused());
+    assert!(control(b'+').host_paused);
+    assert_eq!(request(data, "GET", "/health/ready", None, None).0, 503);
+    assert!(!control(b'-').paused());
+    let maintenance = "/api/runtime/maintenance";
+    assert_eq!(request(admin, "GET", maintenance, None, None).0, 401);
+    assert_eq!(manage("GET", maintenance, None).1["schemaVersion"], 19);
+    assert_eq!(
+        manage(
+            "PUT",
+            maintenance,
+            Some(json!({"enabled":true,"unknown":true}))
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        manage("PUT", maintenance, Some(json!({"enabled":true}))).1["drain"]["adminPaused"],
+        true
+    );
+    assert_eq!(request(data, "GET", "/health/ready", None, None).0, 503);
+    assert_eq!(request(data, "GET", "/health/live", None, None).0, 200);
+    let (status, blocked) = request(
+        data,
+        "POST",
+        "/v1/responses",
+        Some(key),
+        Some(json!({"model":"synth-text","input":"synthetic"})),
+    );
+    assert_eq!(status, 503, "{blocked}");
+    assert_eq!(blocked["error"]["code"], "maintenance_required");
+    assert_eq!(manage("GET", maintenance, None).1["drain"]["pending"], 0);
+    assert_eq!(
+        manage("PUT", maintenance, Some(json!({"enabled":false}))).1["drain"]["adminPaused"],
+        false
+    );
+    assert_eq!(request(data, "GET", "/health/ready", None, None).0, 200);
     let routing = "/api/models/routing";
     let policy = json!({"revision":3,"strategy":"priority","priority":["account-b","account-a"]});
     let mut invalid = policy.clone();

@@ -62,8 +62,9 @@ impl Application {
             if let Some(pool) = &self.pool {
                 report.checks[1].ready = pool.ready(execution).await;
             }
-            report.checks[2].ready =
-                self.data.is_some() && execution.status() == ExecutionStatus::Accepting;
+            report.checks[2].ready = self.data.is_some()
+                && !execution.paused()
+                && execution.status() == ExecutionStatus::Accepting;
         }
         report
     }
@@ -256,6 +257,13 @@ async fn run_configured(
         .await
         .map_err(|_| Service)?;
     let offset = (runtime.business_day_offset_minutes / 60) as i8;
+    let local = runtime
+        .data_directory
+        .as_ref()
+        .map(|_| crate::local_control::LocalControl::configured())
+        .transpose()
+        .map_err(|_| Service)?
+        .flatten();
     let (execution, mut usage, backup) = match runtime.data_directory {
         Some(directory) => {
             let database =
@@ -429,6 +437,9 @@ async fn run_configured(
     data_listener.announce();
     admin_listener.announce();
     let mut listeners = JoinSet::new();
+    if let Some((listener, service)) = local.zip(app.execution.clone()) {
+        listeners.spawn(listener.serve(service, stopping.clone()));
+    }
     listeners.spawn(data_listener.serve(
         app.clone(),
         Plane::Data,

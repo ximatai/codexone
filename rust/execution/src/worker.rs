@@ -122,12 +122,38 @@ pub enum GovernanceWork {
     Critical,
 }
 
+/// Independent pause owners. A restart clears both. Neither can release the other's hold.
+#[derive(Clone, Copy, Debug)]
+pub enum DrainOwner {
+    Admin,
+    Host,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrainStatus {
+    pub admin_paused: bool,
+    pub host_paused: bool,
+    pub pending: usize,
+}
+impl DrainStatus {
+    pub fn paused(self) -> bool {
+        self.admin_paused || self.host_paused
+    }
+}
+
 struct Gate {
+    admin_paused: bool,
+    host_paused: bool,
     sender: Option<SyncSender<Job>>,
     status: watch::Sender<ExecutionStatus>,
 }
 
 impl Gate {
+    fn paused(&self) -> bool {
+        self.admin_paused || self.host_paused
+    }
+
     fn status(&self) -> ExecutionStatus {
         *self.status.borrow()
     }
@@ -378,6 +404,8 @@ impl ExecutionService {
             },
             pool_enabled: matches!(options.identity, IdentitySource::Pool),
             gate: Mutex::new(Gate {
+                admin_paused: false,
+                host_paused: false,
                 sender: Some(sender),
                 status: watch::Sender::new(ExecutionStatus::Accepting),
             }),
@@ -419,6 +447,48 @@ impl ExecutionService {
 
     pub fn status(&self) -> ExecutionStatus {
         self.inner.gate().status()
+    }
+
+    pub fn paused(&self) -> bool {
+        self.inner.gate().paused()
+    }
+
+    /// Count finalization tickets until settlement, plus control requests which
+    /// use a cancellation registration but never own a ledger ticket.
+    pub fn drain_status(&self) -> DrainStatus {
+        let (admin_paused, host_paused) = {
+            let gate = self.inner.gate();
+            (gate.admin_paused, gate.host_paused)
+        };
+        let controls = self
+            .inner
+            .active()
+            .values()
+            .filter(|v| v.first_event.is_none())
+            .count();
+        DrainStatus {
+            admin_paused,
+            host_paused,
+            pending: self.outstanding() + controls,
+        }
+    }
+
+    /// Order the barrier with both intent commits and control registrations.
+    /// An already accepted command remains in effect if its caller disconnects.
+    pub async fn set_drain(&self, owner: DrainOwner, enabled: bool) -> Result<DrainStatus> {
+        let service = self.clone();
+        self.regular_command(true, false, true, false, move |_| {
+            {
+                let mut gate = service.inner.gate();
+                match owner {
+                    DrainOwner::Admin => gate.admin_paused = enabled,
+                    DrainOwner::Host => gate.host_paused = enabled,
+                }
+            }
+            service.inner.notify_activity();
+            Ok(service.drain_status())
+        })
+        .await
     }
 
     /// Optional work uses a read-only pressure sample outside the bounded writer queue.
@@ -571,8 +641,20 @@ impl ExecutionService {
         opening_attempt: bool,
         body: impl FnOnce(&mut Writer) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.regular_command(opening_attempt, !opening_attempt, false, false, body)
-            .await
+        let inner = self.inner.clone();
+        self.regular_command(
+            opening_attempt,
+            !opening_attempt,
+            false,
+            false,
+            move |writer| {
+                if opening_attempt && inner.gate().paused() {
+                    return Err(Error::MaintenanceRequired);
+                }
+                body(writer)
+            },
+        )
+        .await
     }
 
     async fn regular_command<T: Send + 'static>(
@@ -780,7 +862,7 @@ impl ExecutionService {
         if !self.inner.pool_enabled {
             return Err(Error::Unauthorized);
         }
-        self.command(false, move |writer| {
+        self.command(true, move |writer| {
             let now = writer.now_micros()?;
             writer.reserve.check_admission()?;
             let tx = writer.db.connection().unchecked_transaction()?;
@@ -1052,7 +1134,11 @@ impl ExecutionService {
     }
 
     fn admission_ticket(&self) -> Result<OwnedSemaphorePermit> {
-        match self.status() {
+        let gate = self.inner.gate();
+        if gate.paused() {
+            return Err(Error::MaintenanceRequired);
+        }
+        match gate.status() {
             ExecutionStatus::Accepting => {}
             ExecutionStatus::Failed => return Err(Error::StorageUnavailable),
             _ => return Err(Error::Closed),
