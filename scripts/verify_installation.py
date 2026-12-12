@@ -41,6 +41,7 @@ def verify_initializer(binary):
         parent = Path(temporary)
         target = parent / 'install'
         command, uid, _ = initialize(target)
+        assert (target / 'codexone-ctl.py').read_bytes() == (REPO / 'deploy/codexone-ctl.py').read_bytes()
         credentials = [(target / 'secrets' / name).read_bytes() for name in ('admin', 'master')]
         assert len(credentials[0]) >= 32 and re.fullmatch(rb'[0-9a-f]{64}', credentials[1])
         for path in (target, target / 'secrets'):
@@ -303,6 +304,12 @@ def verify_runtime(image, browser=False, previous_image=None, incompatible_image
             health = identifier['Config']['Healthcheck']['Test']
             assert health[0] == 'CMD-SHELL' and len(health) == 2 and '/health/live' in health[1]
             run(['docker', 'exec', name, 'sh', '-c', health[1]])
+            if backend == 'rust':
+                # Exercise the same-user socket under the real image UID, read-only root and tmpfs.
+                for flag, held in [('--drain-status', False), ('--drain', True), ('--resume', False)]:
+                    result = run([*compose, 'exec', '-T', 'gateway', '/usr/local/bin/codexone', flag])
+                    assert json.loads(result.stdout) == dict(adminPaused=False, hostPaused=held, pending=0)
+                    assert request('/health/live')[0] == 200
             assert request('/health/ready')[0] == 503
             status, html = request('/'); assert status == 200
             asset = re.search(rb'/assets/[^" ]+\.js', html); assert asset

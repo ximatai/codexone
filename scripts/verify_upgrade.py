@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Drive the private installer with a synthetic Docker boundary, without a daemon."""
+from contextlib import redirect_stdout
+import importlib.util
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import patch
+
+DEPLOY = Path(__file__).resolve().parents[1] / 'deploy'
+spec = importlib.util.spec_from_file_location('upgrade', DEPLOY / 'codexone-ctl.py')
+ctl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ctl)
+OLD = 'ghcr.io/ximatai/codexone@sha256:' + 'a' * 64
+NEW = 'ghcr.io/ximatai/codexone@sha256:' + 'b' * 64
+ID = 'a' * 24
+CID = 'f' * 64
+PROJECT = 'codexone-' + ID
+VOLUMES = {'data': 'codexone-data-' + ID, 'backups': 'codexone-backups-' + ID}
+ARGS = SimpleNamespace(action='upgrade', image=NEW, timeout=3, traffic_stopped=False)
+
+
+class Docker:
+    def __init__(self, root):
+        self.root = root
+        self.active = OLD
+        self.state = 'running'
+        self.status = dict(adminPaused=False, hostPaused=False, pending=0)
+        self.legacy = False
+        self.fail = None
+        self.steps = []
+        self.schema = 19
+        self.restart = False
+
+    def manifests(self, pin):
+        return json.dumps(dict(version='1.26.64' if pin == OLD else '1.26.65-rc.1',
+                               schemaVersion=19 if pin == OLD else self.schema,
+                               revision=pin[-40:]))
+
+    def __call__(self, *argv, **options):
+        assert isinstance(options.get('timeout', 30), int)
+        env = dict(line.split('=', 1) for line in (self.root / '.env').read_text().splitlines())
+        pin = env['CODEXONE_IMAGE']
+        if argv[0] != 'docker':
+            assert Path(argv[1]) == self.root / 'compose-install.py'
+            args = argv[2:]
+            if args[0] == 'config':
+                return json.dumps(dict(name=PROJECT,
+                    volumes={k: dict(name=v) for k, v in VOLUMES.items()},
+                    services={'gateway': dict(image=pin, environment={'CODEXONE_LOCAL_CONTROL': '/tmp/codexone-control'},
+                        volumes=[dict(source='data', type='volume', target='/var/lib/codexone'),
+                                 dict(source='backups', type='volume', target='/var/backups/codexone')])}))
+            if args[0] == 'ps':
+                return CID
+            if args[0] == 'run':
+                assert args[1:6] == ('-T', '--no-deps', '--pull', 'never', 'gateway')
+                operation = args[6]
+                self.steps.append(operation)
+                assert self.state == 'exited'
+                if operation in ('--backup', '--verify-backup'):
+                    assert args[7].startswith('/var/backups/codexone/upgrade-')
+                if self.fail == operation and (operation != '--check-config' or pin == NEW):
+                    raise ctl.Failed('synthetic')
+                return ''
+            if args[0] == 'up':
+                assert self.state == 'exited' and args[-1] == 'gateway'
+                self.steps.append('new' if pin == NEW else 'old')
+                self.state = 'running'
+                self.active = pin
+                self.status['hostPaused'] = False
+                return ''
+            raise AssertionError(args)
+        if argv[1] == 'pull':
+            self.steps.append('pull')
+            return ''
+        if argv[1] == 'image':
+            return 'linux/amd64'
+        if argv[1] == 'run':
+            assert '--network=none' in argv and '--read-only' in argv
+            return self.manifests(argv[-2]) if argv[-1] == '/opt/release.json' else '19'
+        if argv[1] == 'inspect':
+            assert argv[-1] == CID
+            if argv[-2] == '{{.State.Status}} {{.State.ExitCode}}':
+                return self.state + ' 0'
+            if argv[-2] == '{{.Config.Image}}':
+                return self.active
+            stamp = 'changed' if self.restart and self.status['hostPaused'] else 'same'
+            return (f'{self.active} {self.state} {stamp} /var/lib/codexone={VOLUMES["data"]} '
+                    f'/var/backups/codexone={VOLUMES["backups"]}')
+        if argv[1] == 'exec':
+            assert argv[2] == CID
+            if argv[3] == 'cat':
+                return self.manifests(self.active)
+            if argv[3] == 'curl':
+                if self.active == NEW and self.fail == 'ready' and argv[-1].endswith('/ready'):
+                    raise ctl.Failed('synthetic')
+                return '{}'
+            operation = argv[-1]
+            if operation == '--help':
+                return '' if self.legacy else '--drain-status'
+            self.steps.append(operation)
+            if operation == '--drain':
+                self.status['hostPaused'] = True
+            elif operation == '--resume':
+                self.status['hostPaused'] = False
+            elif operation == '--drain-status' and self.status['hostPaused'] and self.status['pending']:
+                self.status['pending'] -= 1
+            return json.dumps(self.status)
+        if argv[1] == 'stop':
+            assert argv[2:] == ('--timeout=-1', CID)
+            assert self.legacy or (self.status['hostPaused'] and not self.status['pending'])
+            self.steps.append('stop')
+            self.state = 'exited'
+            return ''
+        raise AssertionError(argv)
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+        self.raw = (f'COMPOSE_PROJECT_NAME={PROJECT}\r\nCODEXONE_IMAGE={OLD}\r\n'
+                    'CODEXONE_BUSINESS_DAY_OFFSET=UTC+8\r\nCODEXONE_TEST=synthetic-private\r\n').encode()
+        for name in ('.env', 'compose-install.py', 'compose.yaml'):
+            path = self.root / name
+            path.write_bytes(self.raw if name == '.env' else b'fixture')
+            path.chmod(0o600)
+        self.docker = Docker(self.root)
+        self.out = io.StringIO()
+
+    def apply(self, **kwargs):
+        args = SimpleNamespace(**{**vars(ARGS), **kwargs})
+        with patch.object(ctl, 'call', self.docker), patch.object(ctl.time, 'sleep'), \
+             patch.object(ctl.time, 'monotonic', side_effect=range(100)), \
+             redirect_stdout(self.out), ctl.installation(self.root) as setup:
+            setup.execute(args)
+
+    def test_upgrade_and_rollback_reuse_the_database_and_preserve_the_manifest(self):
+        self.docker.status['pending'] = 2
+        self.apply()
+        self.assertEqual(self.docker.steps, ['pull', '--drain-status', '--drain', '--drain-status',
+                                             '--drain-status', 'stop', '--backup', '--verify-backup',
+                                             '--check-config', 'new'])
+        self.assertEqual((self.root / '.env').read_bytes(), self.raw.replace(OLD.encode(), NEW.encode()))
+        self.assertEqual((self.root / '.env').stat().st_mode & 0o777, 0o600)
+        self.apply(action='rollback', image=None)
+        self.assertEqual(self.docker.active, OLD)
+        self.assertEqual((self.root / '.env').read_bytes(), self.raw)
+        self.assertEqual(self.docker.steps.count('--verify-backup'), 2)
+        self.assertNotIn('synthetic-private', self.out.getvalue() + (self.root / ctl.LAST).read_text())
+        self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_no_switch_on_failed_backup_and_safe_recovery_on_failed_start(self):
+        for operation in ('--backup', '--verify-backup', '--check-config', 'ready'):
+            with self.subTest(operation=operation):
+                self.docker = Docker(self.root)
+                self.docker.fail = operation
+                with self.assertRaisesRegex(ctl.Refused, '就绪'):
+                    self.apply()
+                self.assertEqual(self.docker.steps[-1], 'old')
+                self.assertEqual(self.docker.steps.count('new'), int(operation == 'ready'))
+                self.assertEqual(self.docker.steps.count('stop'), 1 + int(operation == 'ready'))
+                self.assertEqual((self.root / '.env').read_bytes(), self.raw)
+                self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_do_not_stop_a_busy_paused_or_replaced_instance(self):
+        for condition in ('pending', 'hostPaused', 'adminPaused', 'restart'):
+            with self.subTest(condition=condition):
+                self.docker = Docker(self.root)
+                if condition == 'restart':
+                    self.docker.restart = True
+                else:
+                    self.docker.status[condition] = 10 if condition == 'pending' else True
+                with self.assertRaises(ctl.Refused):
+                    self.apply()
+                self.assertNotIn('stop', self.docker.steps)
+                self.assertEqual('--resume' in self.docker.steps, condition == 'pending')
+
+    def test_old_release_needs_isolated_traffic(self):
+        self.docker.legacy = True
+        with self.assertRaisesRegex(ctl.Refused, 'traffic-stopped'):
+            self.apply()
+        self.assertNotIn('stop', self.docker.steps)
+        self.apply(traffic_stopped=True)
+        self.assertEqual(self.docker.active, NEW)
+
+    def test_fail_closed_before_stopping(self):
+        with self.assertRaises(ctl.Refused):
+            self.apply(image='ghcr.io/ximatai/codexone:latest')
+        self.docker.schema = 20
+        with self.assertRaises(ctl.Refused):
+            self.apply()
+        self.assertNotIn('stop', self.docker.steps)
+        self.docker.schema = 19
+        with patch.object(ctl, 'call', self.docker):
+            with ctl.installation(self.root), self.assertRaises(ctl.Refused):
+                self.apply()
+        (self.root / '.env').write_bytes(self.raw + b'CODEXONE_IMAGE=latest\n')
+        with self.assertRaises(ctl.Refused):
+            self.apply()
+
+    def test_check_and_verified_backup(self):
+        self.apply(action='check', image=None)
+        self.assertEqual(self.docker.steps, [])
+        self.apply(action='backup', image=None)
+        self.assertEqual(self.docker.steps[-4:], ['--backup', '--verify-backup', '--check-config', 'old'])
+        self.assertFalse((self.root / ctl.LAST).exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

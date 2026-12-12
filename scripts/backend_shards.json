@@ -19,6 +19,7 @@
     "verify_control.py",
     "verify_keys.py",
     "verify_model_profiles_import.py",
+    "verify_upgrade.py",
     "verify_pool_config.py",
     "verify_upload_deadline.py",
     "verify_business_day.py",
