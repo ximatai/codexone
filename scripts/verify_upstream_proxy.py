@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Verify data-plane proxies. The identity-runtime TLS contract covers OAuth and quota CONNECT."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import select
+import shutil
 import os
 import ssl
 import subprocess
@@ -107,7 +109,7 @@ class Observed(Handler):
 
 
 def ledger(root):
-    with sqlite3.connect(root/'state/core.sqlite') as db:
+    with closing(sqlite3.connect(root/'state/core.sqlite')) as db:
         return list(db.execute('SELECT state FROM attempts'))
 
 
@@ -138,7 +140,7 @@ def stream_media_cases(binary,provider,proxy,owner,source):
                     assert time.monotonic()<deadline,ledger(root)
                     time.sleep(.02)
             process.terminate();process.wait(10);output=process.stdout.read()
-            assert provider.sequence==before+count
+            assert provider.sequence == before + count, (media, before, count, provider.sequence)
             assert ledger(root)==[('settled' if success else 'unknown',)]*count
             if media=='missing':assert output.count(b'Upstream stream omitted media type; SSE validation required')==1
             if media in ('json','html','prefix','empty-essence'):
@@ -146,7 +148,9 @@ def stream_media_cases(binary,provider,proxy,owner,source):
                 assert b'upstream_status=200' in output and ('reason=upstream_media_type_'+expected).encode() in output
             assert b'synthetic-private-untyped-body-never-forward' not in output
             assert b'synthetic-private-upstream-token-never-log' not in output
-        finally:stop(process)
+        finally:
+            stop(process)
+        shutil.rmtree(root / 'state')
     provider.media=None
     print('PASS: absent/empty stream media types retain SSE/continuation/usage validation; explicit wrong media, HTML/JSON, partial/malformed/oversized bodies fail without replay or raw output',flush=True)
 
@@ -228,7 +232,10 @@ def main():
                         states=ledger(root)
                         if mode=='forward':assert len(states)==expected and all(s=='settled' for (s,) in states),states
                         else:assert states==[('unknown',)],states
-                    finally:stop(process)
+                    finally:
+                        stop(process)
+                    # Later cases reuse the config and token file, but never the ledger or its reserve.
+                    shutil.rmtree(root / 'state')
                     print(f'PASS: explicit {transport} proxy {mode}; no direct fallback, private output or lost ledger',flush=True)
             proxy.mode='forward'
             stream_media_cases(binary,provider,proxy,owner,json.loads(config.read_text()))
@@ -247,7 +254,9 @@ def main():
                 assert b'upstream_status=400' in output and b'provider_code=unsupported_parameter' in output
                 assert error['request_id'].encode() in output and b'synthetic-private-provider-error-never-log' not in output
                 assert ledger(root)==[('settled',)]
-            finally:stop(process)
+            finally:
+                stop(process)
+            shutil.rmtree(root / 'state')
             print('PASS: proxy and provider rejections correlate by UUID; provider errors reach the client, never the logs',flush=True)
             # A successful CONNECT never weakens target TLS or permits the bearer to reach a bad certificate.
             tlsroot=owner/'tls';tlsroot.mkdir(mode=0o700)
@@ -277,7 +286,9 @@ def main():
                         if transport=='websocket':assert invalid.handshakes==before+1
                         process.terminate();process.wait(10);output=process.stdout.read()
                         assert b'synthetic-private-upstream-token-never-log' not in output and ledger(root)==[('unknown',)]
-                    finally:stop(process)
+                    finally:
+                        stop(process)
+                    shutil.rmtree(root / 'state')
                 print('PASS: HTTP/WSS CONNECT retains target TLS verification; invalid certificate receives no bearer or application data',flush=True)
             finally:invalid.shutdown();invalid.server_close();invalid_thread.join(5)
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual proxy HTTP/WS streams: provider shape variations are forwarded; only untyped events fail."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -64,7 +65,7 @@ class Events(Observed):
 
 
 def states(root):
-    with sqlite3.connect(root/'state/core.sqlite') as db:
+    with closing(sqlite3.connect(root/'state/core.sqlite')) as db:
         return [(state,json.loads(outcome)['kind'] if outcome else None,json.loads(usage) if usage else None) for state,outcome,usage in db.execute('SELECT state,outcome_json,usage_json FROM attempts ORDER BY rowid')]
 
 
@@ -74,11 +75,11 @@ def main():
     thread=threading.Thread(target=provider.serve_forever);thread.start()
     proxy=Proxy(provider.server_port);proxy_thread=threading.Thread(target=proxy.serve_forever);proxy_thread.start()
     try:
-        with tempfile.TemporaryDirectory(prefix='codexone-events-') as temporary:
-            owner=Path(temporary)
-            for transport in ['http','websocket']:
-                for scenario in ['ok','phase','members','delta','index','item-id','unknown-event','part','summary-part']:
-                    provider.scenario=scenario;root=owner/(transport+'-'+scenario);root.mkdir(mode=0o700)
+        for transport in ['http','websocket']:
+            for scenario in ['ok','phase','members','delta','index','item-id','unknown-event','part','summary-part']:
+                with tempfile.TemporaryDirectory(prefix='codexone-events-') as temporary:
+                    provider.scenario = scenario
+                    root = Path(temporary)
                     secret=root/'access';secret.write_text('synthetic-private-upstream-token-never-log');secret.chmod(0o600)
                     config=root/'identity.json';config.write_text(json.dumps(dict(principal='synthetic-events',keyID='synthetic-key',keySHA256=hashlib.sha256(TOKEN.encode()).hexdigest(),namespace='synthetic-events',identity='synthetic-identity',models=[dict(id='synthetic-events',inputMicrosPerMillion=0,outputMicrosPerMillion=0)],reservedMicros=1,upstreamBaseURL=f'http://127.0.0.1:{provider.server_port}/v1',upstreamTransport=transport,upstreamTokenFile=str(secret))));config.chmod(0o600)
                     process,ports=start(binary,config,root,upstream_proxy=f'http://127.0.0.1:{proxy.server_address[1]}')
@@ -118,7 +119,7 @@ def main():
                         assert b'synthetic raw reasoning never log' not in logs and b'synthetic-private-rejected-event-value' not in logs
                         assert b'synthetic-private-upstream-token-never-log' not in logs
                     finally:stop(process)
-                print(f'PASS: {transport} proxy headerless provider shape variations complete with full-window continuation; untyped events stay unknown without replay',flush=True)
+            print(f'PASS: {transport} proxy headerless provider shape variations complete with full-window continuation; untyped events stay unknown without replay',flush=True)
     finally:
         proxy.close_owned();proxy_thread.join(5);provider.interrupt();provider.server_close();thread.join(5)
 

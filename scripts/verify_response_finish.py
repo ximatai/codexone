@@ -2,11 +2,13 @@
 """Synthetic real-binary socket matrix for terminal delivery and transport closure."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
 import struct
@@ -135,7 +137,7 @@ def client(port, route, case, server, keep_alive):
     try:
         if route == 'native':
             send(peer, dict(type='response.create', model='synthetic-contract', input='synthetic finish'), masked=True)
-        assert server.started.wait(5)
+        assert server.started.wait(5), (route, case, keep_alive)
         if case == 'before-terminal':
             if route == 'native':
                 opcode, body = receive(peer)
@@ -294,7 +296,7 @@ def main():
                             process.terminate()
                             process.wait(10)
                             logs = process.stdout.read().decode()
-                            with sqlite3.connect(root / 'state/core.sqlite') as db:
+                            with closing(sqlite3.connect(root / 'state/core.sqlite')) as db:
                                 request_id, incomplete_reason = db.execute(
                                     "SELECT request_id,json_extract(outcome_json,'$.upstreamIncompleteReason') FROM attempts"
                                 ).fetchone()
@@ -359,6 +361,8 @@ def main():
                             assert TOKEN not in logs and 'synthetic independent contract output' not in logs
                         finally:
                             stop(process)
+                        # Each stopped gateway still owns a 64 MiB reserve on disk.
+                        shutil.rmtree(root)
     finally:
         server.shutdown()
         server.server_close()

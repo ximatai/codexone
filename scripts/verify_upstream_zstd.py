@@ -2,6 +2,7 @@
 """Synthetic socket matrix and optional RSS gate for the actual gateway binary."""
 import argparse
 import base64
+from contextlib import closing
 import ctypes as C
 import ctypes.util
 import hashlib
@@ -223,7 +224,7 @@ def configuration(server, mode, contract, threshold):
 
 
 def ledger(root):
-    with sqlite3.connect(root / 'state/core.sqlite') as db:
+    with closing(sqlite3.connect(root / 'state/core.sqlite')) as db:
         rows = db.execute('SELECT state,outcome_json,usage_json FROM attempts').fetchall()
         health = db.execute('SELECT COUNT(*) FROM account_health').fetchone()[0]
         health += db.execute('SELECT COUNT(*) FROM account_model_health').fetchone()[0]
@@ -514,14 +515,9 @@ def main():
     assert not decoder.done
     decoder.close()
     with tempfile.TemporaryDirectory(prefix='codexone-zstd-') as temporary:
-        root = Path(temporary)
-        count = 0
         def check(request, **options):
-            nonlocal count
-            directory = root / str(count)
-            count += 1
-            directory.mkdir()
-            return run(binary, directory, request, **options)
+            with tempfile.TemporaryDirectory(dir=temporary) as directory:
+                return run(binary, Path(directory), request, **options)
         if args.memory_output:
             results = []
             for shape in ('repeated', 'random', 'base64'):
