@@ -90,6 +90,16 @@ npm --prefix web run test:e2e -- admin-live-real --workers=1 --grep @visual
 
 `scripts/verify_tls_proxy.py` 使用临时 CA、独立 Nginx prefix/端口及合成管理身份，实际验证管理 WSS 快照、退出登录关闭、精确 Host/Origin/路径/认证和监听面隔离。它只在临时代理删除 live upgrade 路径来验证旧模板仍可提供 HTTPS 管理，再恢复配置；分别以 30/60 秒 read idle 维持同一条连接越过窗口，响应心跳并验证双向控制帧。期间有 freshness 消息，不能声称只靠 ping 保活。`--browser` 另运行 Chrome 直连 HTTPS 的登录、实时连接、Key 创建/禁用/刷新及退出；只允许该临时证书的 SPKI，不改系统信任或绕过 Host/Origin。全部为合成接口检查，不代表已部署代理或真实提供者验收。
 
+## 本机 Compose 升级演练
+
+`python3 scripts/verify_upgrade.py` 在合成 Docker 边界上检查失败处理。要实测 v1.26.64 到带排空接口的兼容版本，先在本机备好已核验的两个 Linux amd64 镜像。`PREVIOUS` 使用旧版的 GHCR 摘要引用或不可变本地镜像 ID，`CANDIDATE_ID` 使用带有效版本与提交元数据的本地镜像 ID。两个镜像都需要 schema v19。
+
+```sh
+python3 scripts/test_compose_upgrade.py --previous "$PREVIOUS" --image "$CANDIDATE_ID"
+```
+
+演练要求本地 Unix socket Docker Engine 与 Compose。脚本为每个实例独立初始化安装目录，临时模板使用 `network_mode: none`，通过容器内回环访问健康和管理接口。先核对空池拒绝升级前检查，再用合成身份验证旧版停流确认、备份自检、切换、已有暂停保护、排空与同卷回退。检查原 Key 和清单，结束时只清理本次创建的 Compose 项目与核对过归属的卷。宿主网络、原生平台和真实订阅另行验证。
+
 ## 独立镜像内存测量
 
 `scripts/measure_image_memory.py` 只运行本机已有的 CodexOne Linux amd64 镜像，不构建、不拉取镜像，不进入后端 CI 分片。先由操作者准备待测 CI 镜像，再运行（输出只含合成结果）：
