@@ -152,6 +152,18 @@ pub struct ModelReasoningSettings {
     pub preferred: Option<String>,
 }
 
+pub const REASONING_EFFORTS: &[&str] = &[
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
+
 impl ModelReasoningSettings {
     pub fn valid_for(&self, model: &Model) -> bool {
         let supported = model.supported_reasoning_efforts();
@@ -190,12 +202,7 @@ impl Model {
         let mut seen = std::collections::HashSet::new();
         supported
             .into_iter()
-            .filter(|effort| {
-                matches!(
-                    *effort,
-                    "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-                ) && seen.insert(*effort)
-            })
+            .filter(|effort| REASONING_EFFORTS.contains(effort) && seen.insert(*effort))
             .collect()
     }
 
@@ -259,10 +266,6 @@ impl Catalog {
         let context = self.context_window.unwrap_or(32_768);
         let maximum = self.max_context_window.unwrap_or(context);
         let efforts = self.reasoning_efforts.as_deref().unwrap_or_default();
-        const EFFORTS: &[&str] = &[
-            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-        ];
-
         self.display_name
             .as_ref()
             .is_none_or(|value| (1..=128).contains(&value.len()))
@@ -276,11 +279,11 @@ impl Catalog {
                 .is_none_or(|value| !trim(value).is_empty() && value.len() <= 32_768)
             && (4096..=2_000_000).contains(&context)
             && (context..=2_000_000).contains(&maximum)
-            && efforts.len() <= 8
+            && efforts.len() <= REASONING_EFFORTS.len()
             && unique(efforts.iter().map(String::as_str))
             && efforts
                 .iter()
-                .all(|effort| EFFORTS.contains(&effort.as_str()))
+                .all(|effort| REASONING_EFFORTS.contains(&effort.as_str()))
             && self
                 .default_reasoning_effort
                 .as_ref()

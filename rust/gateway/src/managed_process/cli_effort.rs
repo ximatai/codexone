@@ -15,7 +15,7 @@ struct Dispatch {
 struct Scenario<'a> {
     secret: &'a str,
     reports: mpsc::Receiver<Dispatch>,
-    accepted: Vec<(String, &'static str, &'static str)>,
+    accepted: Vec<(String, &'static str, &'static str, String)>,
     denied: Vec<String>,
 }
 
@@ -78,7 +78,12 @@ impl Scenario<'_> {
         assert_eq!(terminal["stream_id"], frame["stream_id"]);
         self.seen(frame, Some(provider));
         let id = terminal["response"]["id"].as_str().unwrap().to_owned();
-        self.accepted.push((id.clone(), "response", mode));
+        self.accepted.push((
+            id.clone(),
+            "response",
+            mode,
+            frame["reasoning"]["effort"].as_str().unwrap().into(),
+        ));
         id
     }
 
@@ -101,7 +106,12 @@ impl Scenario<'_> {
             ("response", "generation")
         };
         let id = response["id"].as_str().unwrap().to_owned();
-        self.accepted.push((id, kind, mode));
+        self.accepted.push((
+            id,
+            kind,
+            mode,
+            frame["reasoning"]["effort"].as_str().unwrap().into(),
+        ));
         response
     }
 
@@ -150,7 +160,7 @@ impl Scenario<'_> {
                  WHERE b.raw_id = ?1 AND b.object_type = ?2",
             )
             .unwrap();
-        for (id, kind, mode) in self.accepted {
+        for (id, kind, mode, baseline) in self.accepted {
             let stored = accepted
                 .query_row([&id, kind], |row| {
                     Ok((
@@ -164,7 +174,7 @@ impl Scenario<'_> {
                 .unwrap();
             assert_eq!(
                 stored,
-                ("settled".into(), mode.into(), "low".into(), 5, 3),
+                ("settled".into(), mode.into(), baseline, 5, 3),
                 "{id}"
             );
         }
@@ -213,7 +223,7 @@ fn effort_policy_on_real_sockets() {
             "models": [{"id": MODEL, "inputMicrosPerMillion": 1_000_000,
                 "outputMicrosPerMillion": 1_000_000,
                 "catalog": {"baseInstructions": "Synthetic fixture.",
-                    "reasoningEfforts": ["low", "high"], "defaultReasoningEffort": "low"}}],
+                    "reasoningEfforts": ["low", "high", "persistent"], "defaultReasoningEffort": "low"}}],
             "reservedMicros": 10, "upstreamTransport": "websocket",
         })
         .to_string(),
@@ -248,7 +258,7 @@ fn effort_policy_on_real_sockets() {
         Some(ADMIN),
         Some(json!({
             "principal": "synthetic-effort-client", "models": [MODEL], "limits": limits,
-            "reasoningEfforts": {(MODEL): ["low", "high"]}, "catalogRevision": 0,
+            "reasoningEfforts": {(MODEL): ["low", "high", "persistent"]}, "catalogRevision": 0,
         })),
     );
     assert_eq!(status, 201, "{issued}");
@@ -267,6 +277,22 @@ fn effort_policy_on_real_sockets() {
     );
     let next = scenario.allow_ws(&mut socket, 1, &continuation("text", &first), "generation");
 
+    let mut persistent = create(input(&[]), "persistent");
+    persistent["reasoning"] = json!({"effort":"disabled","context":"all_turns"});
+    scenario.allow_ws(&mut socket, 1, &persistent, "generation");
+    let updated_id = scenario.allow_ws(
+        &mut socket,
+        1,
+        &create(input(&["disabled"]), "updated"),
+        "generation",
+    );
+    scenario.allow_ws(
+        &mut socket,
+        1,
+        &continuation("updated", &updated_id),
+        "generation",
+    );
+
     let key_id = issued["key"]["id"].as_str().unwrap();
     let (status, updated) = request(
         admin,
@@ -281,6 +307,9 @@ fn effort_policy_on_real_sockets() {
     assert_eq!(status, 200, "{updated}");
     assert_eq!(updated["key"]["reasoningEfforts"][MODEL], json!(["low"]));
     scenario.deny_ws(&mut socket, &continuation("text", &next));
+    scenario.deny_ws(&mut socket, &continuation("updated", &updated_id));
+    scenario.deny_ws(&mut socket, &persistent);
+    scenario.deny_http(data, RESPONSES, body(input(&["disabled"])));
 
     scenario.allow_http(data, RESPONSES, &body(input(&["low", "low"])), Some(2));
     scenario.deny_http(data, RESPONSES, body(input(&["high", "low"])));

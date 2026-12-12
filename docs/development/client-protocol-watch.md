@@ -18,6 +18,12 @@
 
 - GIF 工具参数受客户端门控。使用启用 GIF 的客户端分别验收原生生成和参考图编辑，检查实际格式。客户端附件存储可能返回文件引用，出现兼容问题时再核对文件归属和访问范围。 [GIF 请求源码](https://github.com/openai/codex/blob/1f1f6ebb6c156d5ab1d4745155f340b897b24f02/codex-rs/codex-api/src/images.rs) · [稳定版图片工具](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/ext/image-generation/src/tool.rs#L266)
 
+## CLI 0.177.3 验收
+
+2026-12-12 在 macOS arm64 使用[官方 CLI](https://github.com/openai/codex/releases/tag/rust-v0.177.3) 和合成回环上游验证 HTTP、原生 WebSocket、同会话握手拒绝后回退 HTTP、工具调用与压缩后续接。每次检查上游派发与持久结算。合成 Astra 目录的 Persistent 发出 `disabled`，Ultra 在该目录下发出 `max`。其他 profile 的 Ultra 结果可能不同，见[客户端档位转换](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/openai_models/reasoning_effort.rs)。
+
+使用 `scripts/verify_default_client.py` 指定 `--binary`、`--codex`、`--expected-version 0.177.3 --scenario text --catalog explicit`，组合 `--transport http` 或 `native` 与 `--effort persistent` 或 `ultra`。独立合成 Images 测试覆盖 HTTP 和 WebSocket。真实订阅的 Astra 可见性、Desktop 及[主线冷却后重新建立 WS](https://github.com/openai/codex/pull/67023) 尚待验证。
+
 ## CLI 0.172.0 验收
 
 2026-11-26 在 macOS arm64 用固定 CLI 和合成回环上游验收。含图会话通过同连接续接、断线后重送历史和图片、1 MiB WebSocket 分片、超出 12 MiB 握手阈值时在发送前切换 HTTP，以及流式压缩后续接。独立夹具让首个 HTTP 上传在收到部分正文后停住，网关返回 408，CLI 重发相同请求，只有上传完整的请求派发上游。

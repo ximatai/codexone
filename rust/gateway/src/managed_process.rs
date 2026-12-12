@@ -1963,16 +1963,42 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         Some(json!({
             "revision": 0, "model": "synth-next", "enabled": true, "candidateRevision": found["candidateRevision"],
             "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1,
-            "allowedReasoningEfforts": ["high"], "defaultReasoningEffort": "high",
+            "allowedReasoningEfforts": ["persistent"], "defaultReasoningEffort": "persistent",
         })),
     );
     assert_eq!(status, 200, "{enabled}");
-    assert_eq!(enabled["active"][1]["reasoningEfforts"], json!(["high"]));
+    assert_eq!(
+        enabled["active"][1]["reasoningEfforts"],
+        json!(["persistent"])
+    );
     let (status, enabled_usage) = manage("GET", "/api/usage/options", None);
     assert_eq!(status, 200);
     assert_eq!(
         enabled_usage["defaultReasoningEfforts"]["synth-next"],
-        "high"
+        "persistent"
+    );
+
+    let (status, listed) = request(
+        data,
+        "GET",
+        "/backend-api/codex/models?client_version=0.177.3",
+        Some(key),
+        None,
+    );
+    assert_eq!(status, 200);
+    let entry = &listed["models"][1];
+    assert_eq!(
+        entry["supported_reasoning_levels"],
+        json!([{"effort":"persistent"}])
+    );
+    assert_eq!(entry["default_reasoning_level"], "persistent");
+    assert_eq!(
+        entry["model_messages"]["persistent_turn_budget"]["budget_seconds"],
+        900
+    );
+    assert_eq!(
+        entry["model_messages"]["persistent_instructions"],
+        "Synthetic guidance"
     );
 
     let (status, revised) = manage(
@@ -2018,7 +2044,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let (status, catalog) = request(
         data,
         "GET",
-        "/backend-api/codex/models?client_version=0.169.1",
+        "/backend-api/codex/models?client_version=0.177.3",
         Some(key),
         None,
     );
@@ -2201,8 +2227,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.169.1 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.169.1"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.3 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.3"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(
@@ -2214,13 +2240,15 @@ fn serve_directory(
             return;
         }
         let levels = if index == 0 {
-            json!([{"effort": "low"}, {"effort": "high"}])
+            json!([{"effort": "low"}, {"effort": "high"}, {"effort":"persistent"}])
         } else {
             json!([{"effort": "low"}])
         };
         let body = json!({"models":[
             {"slug":"synth-next","base_instructions":"Synthetic provider guidance",
               "context_window": if index == 0 { 32_768 } else { 65_536 },
+              "model_messages": {"persistent_instructions":"Synthetic guidance",
+                "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900}},
               "supported_reasoning_levels": levels, "default_reasoning_level": "low"},
             {"slug":"synth-incomplete"}, {"slug":"synth-hidden","visibility":"hide"}
         ]});

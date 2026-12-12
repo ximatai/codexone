@@ -39,7 +39,7 @@ def declarations(document):
 
 class ObservedTrial(Handler):
     def events(self,document):
-        assert document['model']==MODEL
+        assert document['model'] in self.server.models
         assert self.server.sequence<24, 'Unexpected repeated client execution'
         items=document.get('input',[])
         available=declarations(document)
@@ -55,7 +55,7 @@ class ObservedTrial(Handler):
             assert document.get('client_metadata',{}).get(LITE_KEY)=='true'
         with self.server.guard:
             self.server.observed.append(dict(lite=lite,topTools='tools' in document,
-                wire=self.command,
+                wire=self.command,effort=(document.get('reasoning') or {}).get('effort'),
                 warmup=document.get('generate') is False,
                 compaction=any(i.get('type')=='compaction_trigger' for i in items),
                 result=any(i.get('type')=='function_call_output' for i in items),
@@ -273,7 +273,11 @@ def run_same_thread(codex, work, env):
 
 
 def run(args,codex,transport,catalog,scenario,prefix):
-    server=Server(('127.0.0.1',0),[MODEL])
+    model = 'gpt-6.3-astra' if args.effort else MODEL
+    profile = dict(baseInstructions='Synthetic isolated connectivity and tool test. Follow only the synthetic user request.')
+    if args.effort:
+        profile.update(reasoningEfforts=['low','max','ultra','persistent'], defaultReasoningEffort='low')
+    server=Server(('127.0.0.1',0),[model])
     if transport == 'session-fallback':
         server.RequestHandlerClass = FallbackTrial
         server.fallback_history = []
@@ -286,18 +290,20 @@ def run(args,codex,transport,catalog,scenario,prefix):
             root=Path(tmp);home=root/'client';home.mkdir(mode=0o700);work=root/'work';work.mkdir()
             config=root/'identity.json'
             config.write_text(json.dumps(dict(principal='synthetic-principal',keyID='synthetic-key',keySHA256=hashlib.sha256(TOKEN.encode()).hexdigest(),namespace='synthetic-default',identity='fixture',reservedMicros=1,
-                models=[dict(id=MODEL,inputMicrosPerMillion=1000000,outputMicrosPerMillion=1000000,catalog=dict(baseInstructions='Synthetic isolated connectivity and tool test. Follow only the synthetic user request.'))],
+                models=[dict(id=model,inputMicrosPerMillion=1000000,outputMicrosPerMillion=1000000,catalog=profile)],
                 upstreamTransport='http' if transport in ('http','fallback','session-fallback') else 'websocket',upstreamBaseURL=f'http://127.0.0.1:{server.server_port}/v1')))
             config.chmod(0o600)
             process,ports=start(str(args.binary.resolve()),config,root)
             try:
                 with fallback_edge(ports['data'], prefix, transport=='session-fallback') as (client_port, wire):
                     settings='[features]\napi_key_model_discovery = true\n' if catalog else ''
+                    if args.effort:
+                        settings = f'model_reasoning_effort = "{args.effort}"\n' + settings
                     catalog_url=f'model_catalog_url = "http://127.0.0.1:{client_port}{prefix}/models"\n' if catalog else ''
                     compaction='model_auto_compact_token_limit = 1\n' if scenario=='compact' else ''
                     capabilities='\n[model_providers.synthetic.capabilities]\nremote_compaction = "v2"\n' if scenario=='compact' else ''
                     (home/'config.toml').write_text(f'''model_provider = "synthetic"
-model = "{MODEL}"
+model = "{model}"
 web_search = "disabled"
 {compaction}{settings}
 [model_providers.synthetic]
@@ -351,6 +357,9 @@ enabled = false
                             history.append(('assistant', fallback_reply(index)))
                     if not catalog and args.require_lite:assert any(r['lite'] for r in observed), 'Default Lite path was not exercised'
                     if catalog:assert any(r['topTools'] for r in observed), 'Explicit catalog path was not exercised'
+                    if args.effort:
+                        expected_effort = {'persistent': 'disabled', 'ultra': 'max'}[args.effort]
+                        assert all(r['effort']==expected_effort for r in generated), 'Unexpected wire effort for synthetic catalog'
                     if scenario!='text':assert server.tool_sent and server.tool_success_seen, 'Client did not return a successful synthetic tool result'
                     if scenario=='compact':assert server.compactions==1 and any(r['context'] for r in generated), 'Compaction/follow-up not consumed'
             finally:stop(process)
@@ -361,7 +370,7 @@ enabled = false
             expected = ([fallback_usage(i) for i in range(3)] if wire is not None else
                         [(0, 0) if item['warmup'] else (1, 1) for item in observed])
             assert usage == expected, 'Usage evidence differs by attempt'
-            print(json.dumps(dict(transport=transport,catalog='explicit' if catalog else 'default',scenario=scenario,prefix=prefix,userTurns=turns,generations=len(generated),warmups=sum(r['warmup'] for r in observed),compactions=server.compactions,liteRequests=sum(r['lite'] for r in observed),upstreamCalls=server.sequence,settled=len(rows),tool=server.tool_name,edge=wire)),flush=True)
+            print(json.dumps(dict(transport=transport,effort=args.effort,catalog='explicit' if catalog else 'default',scenario=scenario,prefix=prefix,userTurns=turns,generations=len(generated),warmups=sum(r['warmup'] for r in observed),compactions=server.compactions,liteRequests=sum(r['lite'] for r in observed),upstreamCalls=server.sequence,settled=len(rows),tool=server.tool_name,edge=wire)),flush=True)
     finally:
         server.interrupt();server.server_close();thread.join(5)
     assert not thread.is_alive() and not server.sockets
@@ -370,6 +379,7 @@ enabled = false
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--binary',type=Path,required=True)
     parser.add_argument('--codex',required=True);parser.add_argument('--expected-version',required=True)
+    parser.add_argument('--effort',choices=['persistent','ultra'],help='Check aliases with the explicit synthetic Astra catalog and text scenario')
     parser.add_argument('--require-lite',action='store_true')
     parser.add_argument('--transport',choices=['http','bridge','native','fallback','session-fallback'])
     parser.add_argument('--scenario',choices=['text','tools','compact'])
@@ -379,6 +389,8 @@ def main():
     version=subprocess.check_output([codex,'--version'],text=True,timeout=10).strip().split()[-1]
     assert version==args.expected_version, 'Client version differs from the acceptance version'
     print(json.dumps(dict(clientVersion=version,syntheticOnly=True)),flush=True)
+    if args.effort:
+        assert args.catalog == 'explicit' and args.scenario == 'text' and args.transport in ('http','native')
     if args.transport == 'session-fallback':
         assert args.scenario == 'text' and args.catalog == 'default', 'Use --scenario text --catalog default for same-thread fallback'
     for transport in ([args.transport] if args.transport else ['http','bridge','native']):

@@ -42,10 +42,7 @@ fn empty_models() -> Option<Vec<String>> {
 }
 
 pub(crate) fn known_effort(effort: &str) -> bool {
-    matches!(
-        effort,
-        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-    )
+    codexone_config::REASONING_EFFORTS.contains(&effort)
 }
 
 impl KeyPolicy {

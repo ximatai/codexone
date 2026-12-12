@@ -85,6 +85,8 @@
 
 准入将 Responses 的 reasoning.effort 与 service_tier 记录为现有 admission JSON 的 reasoningEffort、serviceTier；字符串须匹配 `[a-z0-9_-]{1,32}`，非法/超长/非字符串（含显式 null）记为 other，缺失语义为 null。requestMetadataRecorded=true 区分新请求未指定与历史无字段；可空值在持久 JSON 中可省略，管理 DTO 显式返回 null。原生 Images、预热与压缩无对应字段时同样为 null，不补写历史，不改 schema。此元数据仅观察，不改变转发内容、权限、准入判定或结算。
 
+Codex 的 Persistent 请求在账本和查询参数中使用顶层原值 `disabled`。管理台在用量明细中同时标明 Persistent 与原值，方便按原值筛选。该标签不证明上游采用的推理方式。
+
 Rust 网关按 [P16](protocol.md#p16受控模型目录) 授权时使用经校验的有序档位事实。有效授权值只用于准入，`admission.reasoningEffort` 继续记录顶层请求值。上游实际推理档位须有独立可信证据，目前无账本字段。现有诊断、历史记录与 schema 延续既有格式。
 
 `admission.serviceTier` 记录准入时的请求档位，包含 [按 Key 请求 Fast](control-plane.md#按-key-请求-fast) 时写入的 `priority`。首页进行中投影使用该值，当它为 `fast` 或 `priority` 时显示闪电并提示“已请求 Fast”。历史明细根据可信终态保存的 `outcome.actualServiceTier` 显示上游实际档位。该值为 `fast` 或 `priority` 时显示实际 Fast，缺失时显示“未确认”。费率、Token 计量和额度沿用原有规则。

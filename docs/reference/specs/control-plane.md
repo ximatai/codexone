@@ -196,7 +196,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 管理目录的 `active` 项返回 `inputMicrosPerMillion` 和 `outputMicrosPerMillion`。管理员可通过 `PUT /api/models/rates` 提交 `model`、`revision` 和这两项费率。两项均为 0 到 500,000,000 的整数微美元／百万 Token。界面以美元／百万 Token 展示和编辑，最多六位小数。提交复用目录 revision 和事务内的并发检查，冲突返回 409，管理员重新核对后可提交。写入即时生效，模型保持启用，路由、权限、推理设置及模型资料保留。目录随核心库持久化，无 schema 变更。
 
-账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.169.1，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
+账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.177.3，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
 
 刷新候选后，已启用模型如有完整且不同的上游 profile，管理 DTO 的 active 项附可选 profileUpdate 预览。仅原发现账号可更新已绑定来源的模型；配置模型可由管理员选定的有效账号提供资料，更新沿用原有路由归属。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整、来源不匹配或失效的资料不能提交。沿用目录持久化和备份，无 schema 变更。
 

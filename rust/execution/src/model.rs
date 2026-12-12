@@ -395,7 +395,7 @@ impl ManagedAdmissionRequest {
             ],
         )?;
         if self.reasoning_context.as_ref().is_some_and(|context| {
-            context.len() > 8 || context.iter().any(|effort| !valid_string(effort, 32))
+            context.len() > 9 || context.iter().any(|effort| !valid_string(effort, 32))
         }) || !valid_model(&self.model)
             || self
                 .requirements

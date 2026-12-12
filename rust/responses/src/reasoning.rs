@@ -1,7 +1,15 @@
 use crate::{BindingKind, JsonValue, Mode, ProtocolError, Request, text};
 
-const EFFORTS: [&str; 8] = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+const EFFORTS: [&str; 9] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
 ];
 
 const DENIED: ProtocolError = ProtocolError::new(403, "reasoning_effort_not_allowed");
@@ -12,7 +20,7 @@ const INVALID_UPDATE: ProtocolError = DENIED.with_detail("reasoning_effort_updat
 /// Complete, bounded facts about a response context. No request items are retained.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReasoningContext {
-    seen: u8,
+    seen: u16,
     baseline: Option<&'static str>,
     last_update: Option<&'static str>,
 }
@@ -31,7 +39,14 @@ impl ReasoningContext {
     }
 
     fn include(&mut self, value: &str) -> Result<&'static str, ProtocolError> {
-        let index = effort_index(value).ok_or(DENIED)?;
+        // Codex resolves Persistent before sending both baseline and update items.
+        // Never infer Ultra from a concrete effort or grant its fallback implicitly.
+        let policy = match value {
+            "disabled" => "persistent",
+            "persistent" => return Err(DENIED),
+            other => other,
+        };
+        let index = effort_index(policy).ok_or(DENIED)?;
         self.seen |= 1 << index;
         Ok(EFFORTS[index])
     }
@@ -155,6 +170,20 @@ mod tests {
         };
         let body = format!(r#"{{"model":"synthetic","input":{input}{top}{previous}}}"#);
         Request::parse(body.as_bytes(), mode, None).unwrap()
+    }
+
+    #[test]
+    fn persistent_policy_does_not_grant_other_wire_efforts() {
+        let mut model = policy(Some(&["persistent", "ultra"]));
+        model.effective_reasoning_efforts = &EFFORTS;
+        let turn = |effort| request(effort, "[]", false, Mode::Generation);
+        let facts = model.validate(&turn("disabled"), None).unwrap().unwrap();
+        assert_eq!(facts.selected(), Some("persistent"));
+        for effort in ["persistent", "max", "medium"] {
+            assert_eq!(model.validate(&turn(effort), None), Err(DENIED));
+        }
+        model.effective_reasoning_efforts = &["ultra"];
+        assert_eq!(model.validate(&turn("disabled"), None), Err(DENIED));
     }
 
     #[test]

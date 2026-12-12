@@ -14,8 +14,9 @@ pub use files::{AdminWebBundle, MasterKeyring};
 pub use runtime::{Network, RuntimeConfiguration};
 pub use source::{
     Catalog, ClientFingerprint, ExecutionBudget, ImageConfiguration, ImageModel, ImageSizePolicy,
-    Model, ModelProfileProvenance, ModelReasoningSettings, ResponsesConfiguration, SingleIdentity,
-    Source, UpstreamContract, UpstreamTransport, valid_models,
+    Model, ModelProfileProvenance, ModelReasoningSettings, REASONING_EFFORTS,
+    ResponsesConfiguration, SingleIdentity, Source, UpstreamContract, UpstreamTransport,
+    valid_models,
 };
 pub use urls::UpstreamHttpProxy;
 

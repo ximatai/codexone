@@ -31,6 +31,7 @@ import {
 } from "../../shared/presentation";
 import {
   rejectedReasoningEffort,
+  requestEffortLabel,
   rejectionReason,
   duration,
   number,
@@ -133,7 +134,7 @@ export function UsageDetail({
                   detail.kind === "rejected"
                     ? rejectedReasoningEffort(detail.reasoningEffort)
                     : detail.requestMetadataRecorded
-                      ? (detail.reasoningEffort ?? "默认")
+                      ? requestEffortLabel(detail.reasoningEffort ?? "默认")
                       : "—",
                 ],
                 [

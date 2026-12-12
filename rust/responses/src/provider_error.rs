@@ -128,6 +128,10 @@ pub(crate) fn event_provider_failure(event: &JsonValue) -> ProviderFailure {
     if explicit_status.is_none() {
         failure.protocol.status = match text(error, "code") {
             Some("server_is_overloaded") => 503,
+            Some("subscription_sharing_usage_limit_exceeded") => 429,
+            Some("spend_limit_reached") if text(error, "type") == Some("usage_limit_reached") => {
+                429
+            }
             Some(
                 "api_key_spend_limit_exceeded"
                 | "project_spend_limit_exceeded"

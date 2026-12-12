@@ -338,6 +338,8 @@ fn effort_label(value: &JsonValue) -> &'static str {
         Some("xhigh") => "xhigh",
         Some("max") => "max",
         Some("ultra") => "ultra",
+        Some("disabled") => "disabled",
+        Some("persistent") => "persistent",
         _ => "invalid",
     }
 }

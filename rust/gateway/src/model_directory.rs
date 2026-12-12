@@ -202,7 +202,7 @@ impl Directory {
     async fn refresh(&self, id: &str) -> Result<()> {
         let _permit = self.refreshing.try_acquire().map_err(|_| Error::Conflict)?;
         let fingerprint = &self.fingerprint;
-        let version = fingerprint.version.as_deref().unwrap_or("0.169.1");
+        let version = fingerprint.version.as_deref().unwrap_or("0.177.3");
         let agent = format!(
             "codex_cli_rs/{version} ({}; {}) {}",
             fingerprint.os.as_deref().unwrap_or("Mac OS 26.5.0"),
@@ -757,17 +757,21 @@ fn reset_requested(body: &Map<String, Value>) -> Result<bool> {
 fn settings(body: &Map<String, Value>, model: &Model) -> Result<Option<ModelReasoningSettings>> {
     let allowed = match body.get("allowedReasoningEfforts") {
         Some(Value::Null) => None,
-        Some(Value::Array(values)) if (1..=8).contains(&values.len()) => Some(
-            values
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or(Error::InvalidCommand)
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
+        Some(Value::Array(values))
+            if (1..=codexone_config::REASONING_EFFORTS.len()).contains(&values.len()) =>
+        {
+            Some(
+                values
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map(str::to_owned)
+                            .ok_or(Error::InvalidCommand)
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            )
+        }
         _ => return Err(Error::InvalidCommand),
     };
     let preferred = match body.get("defaultReasoningEffort") {

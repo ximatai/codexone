@@ -194,6 +194,15 @@ fn reload_key(db: &Connection, expected: &AuthenticatedKey, now: i64) -> Result<
     Ok(key)
 }
 
+// Context facts are already policy labels. Only the top-level admission
+// metadata retains the original wire value for history and diagnostics.
+fn policy_effort(wire: &str) -> &str {
+    match wire {
+        "disabled" => "persistent",
+        other => other,
+    }
+}
+
 fn key_authorizes(
     tx: &Transaction<'_>,
     request: &ManagedAdmissionRequest,
@@ -221,7 +230,7 @@ fn key_authorizes(
                     .iter()
                     .all(|effort| allowed.iter().any(|value| value == effort))
             }) || match request.reasoning_effort.as_ref() {
-                Some(value) => !allowed.contains(value),
+                Some(value) => !allowed.iter().any(|effort| effort == policy_effort(value)),
                 None => request.mode != Mode::Warmup,
             })
         {
@@ -326,7 +335,7 @@ fn catalog_allows(
         account,
         &request.model,
         request.mode == Mode::Warmup,
-        request.reasoning_effort.as_deref(),
+        request.reasoning_effort.as_deref().map(policy_effort),
         request.reasoning_context.as_deref(),
     )
 }
@@ -648,8 +657,8 @@ pub(crate) fn admit_priming(
         &dispatch.id,
         &request.model,
         false,
-        Some(&request.reasoning_effort),
-        Some(&[request.reasoning_effort.as_str()]),
+        Some(policy_effort(&request.reasoning_effort)),
+        Some(&[policy_effort(&request.reasoning_effort)]),
     )? {
         return Err(Error::Conflict);
     }

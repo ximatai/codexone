@@ -38,10 +38,14 @@ const rejectionLabels: Record<string, string> = {
   continuation_owner_unavailable: "续接所属账号不可用",
 };
 
+export function requestEffortLabel(effort: string) {
+  return effort === "disabled" ? "Persistent（disabled）" : effort;
+}
+
 export function rejectedReasoningEffort(effort: string | null | undefined) {
   if (effort === "missing") return "未提交";
   if (effort === "invalid") return "无效";
-  return effort ?? "未记录";
+  return effort == null ? "未记录" : requestEffortLabel(effort);
 }
 
 export function rejectionReason(reason: string | null | undefined) {

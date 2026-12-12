@@ -293,7 +293,7 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
     let db = fixture.raw();
     db.execute(
         "UPDATE managed_keys SET metadata_json=json_set(metadata_json,?1,json(?2)) WHERE id='synthetic-key'",
-        [format!("$.policy.reasoningEfforts.{MODEL}"), r#"["medium","high"]"#.into()],
+        [format!("$.policy.reasoningEfforts.{MODEL}"), r#"["medium","high","persistent"]"#.into()],
     ).unwrap();
     let service = fixture.open(4, 0).await;
     let mut turn = request(&service, "effort-catalog", SECRET).await;
@@ -310,13 +310,23 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
     );
     db.execute(
         "UPDATE model_directory_routes SET reasoning_efforts=?1 WHERE model=?2",
-        params![r#"["medium","high"]"#, MODEL],
+        params![r#"["medium","high","persistent"]"#, MODEL],
     )
     .unwrap();
     let accepted = service.admit(turn.clone()).await.unwrap();
     assert_eq!(
         accepted.admission().reasoning_effort.as_deref(),
         Some("high")
+    );
+    drop(accepted);
+
+    let mut persistent = request(&service, "effort-persistent", SECRET).await;
+    persistent.reasoning_effort = Some("disabled".into());
+    persistent.reasoning_context = Some(vec!["persistent"]);
+    let accepted = service.admit(persistent).await.unwrap();
+    assert_eq!(
+        accepted.admission().reasoning_effort.as_deref(),
+        Some("disabled")
     );
     drop(accepted);
 

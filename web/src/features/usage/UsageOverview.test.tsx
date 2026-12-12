@@ -205,7 +205,7 @@ it("shows the recorded model, rejected reasoning effort and validation reason", 
     failure: "invalid_request",
     rejectionReason: "reasoning_effort_not_allowed",
     rejectionStage: "validation",
-    reasoningEffort: "xhigh",
+    reasoningEffort: "disabled",
   };
   vi.mocked(api.fetchUsage).mockResolvedValue(
     api.parseUsage({ ...fixture, rows: [rejected] }),
@@ -214,10 +214,10 @@ it("shows the recorded model, rejected reasoning effort and validation reason", 
     <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,
   );
   const row = await screen.findByRole("row", { name: /gpt-6-synthetic/ });
-  expect(within(row).getByText("xhigh")).toBeVisible();
+  expect(within(row).getByText("Persistent（disabled）")).toBeVisible();
   fireEvent.click(within(row).getByRole("button", { name: "查看详情" }));
   const detail = await screen.findByRole("dialog", { name: "请求详情" });
-  expect(within(detail).getByText("xhigh")).toBeVisible();
+  expect(within(detail).getByText("Persistent（disabled）")).toBeVisible();
   expect(within(detail).getByText("推理档位未获允许")).toBeVisible();
 });
 
