@@ -3,6 +3,22 @@ import { z } from "../../shared/schema";
 const backupSchema = z.object({
   enabled: z.boolean(),
   lastSuccessUnixSeconds: z.number().nullable().optional(),
+  lastVerificationUnixSeconds: z.number().int().nonnegative().optional(),
+  lastVerificationSucceeded: z.boolean().optional(),
+  lastFailureUnixSeconds: z.number().int().nonnegative().optional(),
+  lastFailure: z
+    .enum([
+      "directory_unavailable",
+      "insufficient_space",
+      "snapshot_failed",
+      "verification_failed",
+      "retention_failed",
+      "cancelled",
+    ])
+    .optional()
+    .catch(undefined),
+  lastSkippedUnixSeconds: z.number().int().nonnegative().optional(),
+  totalBytes: z.number().nonnegative().optional(),
   retainedCount: z.number().int().nonnegative(),
 });
 const resourceSchema = z.object({

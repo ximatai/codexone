@@ -455,3 +455,73 @@ for (const realtime of [true, false]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("real drain, resume, usage slices and history export @smoke", async ({
+  page,
+  gateway,
+}) => {
+  test.setTimeout(40000);
+  const errors: string[] = [];
+  const updates: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (/Content Security Policy/.test(message.text()))
+      errors.push(message.text());
+  });
+  page.on("request", (req) => {
+    if (req.url().includes("/api/runtime/check-update"))
+      updates.push(req.url());
+  });
+  expect(
+    (
+      await page.request.get(gateway.admin + "/api/runtime/maintenance")
+    ).status(),
+  ).toBe(401);
+  await login(page, gateway.admin);
+  await expect(connectionStatus(page)).toHaveAttribute(
+    "data-live-mode",
+    "live",
+  );
+  await page.getByRole("link", { name: "系统与维护" }).click();
+  await expect(page.getByRole("heading", { name: "在线备份" })).toBeVisible();
+  await page.getByRole("button", { name: "进入维护" }).click();
+  await page.getByRole("button", { name: "确认暂停" }).click();
+  await expect(page.getByText("已排空", { exact: true })).toBeVisible();
+  expect(
+    (await page.request.get(gateway.data + "/health/ready")).status(),
+  ).toBe(503);
+  expect(
+    (await page.request.get(gateway.admin + "/health/live")).status(),
+  ).toBe(200);
+  await page.getByRole("button", { name: "恢复准入" }).click();
+  await expect(page.getByRole("button", { name: "进入维护" })).toBeVisible();
+  expect(
+    (await page.request.get(gateway.data + "/health/ready")).status(),
+  ).toBe(200);
+  expect(updates).toEqual([]);
+  await expectNoHorizontalOverflow(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoHorizontalOverflow(page);
+  await page.setViewportSize({ width: 1366, height: 850 });
+  await page.getByRole("link", { name: "用量与诊断" }).click();
+  await expect(page.getByRole("region", { name: "用量分布" })).toContainText(
+    "synthetic-text",
+  );
+  await page.getByText("性能分析", { exact: true }).click();
+  await expect(page.getByText("历史性能趋势", { exact: true })).toBeVisible();
+  await page.getByText("故障分析", { exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "异常请求分布" }),
+  ).toBeVisible();
+  await page.getByText("请求记录", { exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "导出 CSV" })).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出 CSV" }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.csv$/);
+  await page.getByRole("button", { name: "查看详情" }).first().click();
+  await expect(
+    page.getByRole("button", { name: "复制脱敏诊断" }),
+  ).toBeVisible();
+  await expect(page.locator("style")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

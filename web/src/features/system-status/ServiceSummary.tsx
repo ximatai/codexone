@@ -1,12 +1,5 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Paper,
-  SimpleGrid,
-  Stack,
-  Text,
-} from "@mantine/core";
+import styles from "./overview.module.css";
+import { Badge, Button, Group, Paper, Stack, Text } from "@mantine/core";
 import { Link } from "react-router";
 import { PrivateName } from "../../shared/privacy-mask";
 import { accountName } from "../../shared/account-presentation";
@@ -86,7 +79,7 @@ export function ServiceSummary({
   return (
     <Paper withBorder p="md" component="section" aria-label="今日网关概况">
       <Stack gap="sm">
-        <SimpleGrid cols={{ base: 2, xs: 3, md: 5 }} spacing="sm">
+        <div className={styles.summaryGrid}>
           {stats.map((stat) => (
             <div key={stat.label} title={stat.note} tabIndex={0}>
               <Text size="xs" c="dimmed">
@@ -101,7 +94,7 @@ export function ServiceSummary({
               </Text>
             </div>
           ))}
-        </SimpleGrid>
+        </div>
         <Group gap="xs" justify="space-between">
           <Group gap="xs">
             {!!alerts && (

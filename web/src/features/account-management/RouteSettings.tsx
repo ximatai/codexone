@@ -1,3 +1,4 @@
+import styles from "./accounts.module.css";
 import { useState } from "react";
 import {
   Alert,
@@ -6,7 +7,6 @@ import {
   Group,
   MultiSelect,
   Select,
-  SimpleGrid,
   Stack,
   Table,
   Text,
@@ -281,7 +281,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
         当前策略 · {names[directory.routing!.effective]}
         。模拟全新请求，只读本地数据，不发起上游请求或占用额度。未解密或刷新凭证，未模拟会话亲和。并发变化和均衡时的请求标识会影响实际选择。
       </Text>
-      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+      <div className={styles.previewGrid}>
         <Select
           label="模拟 Key"
           searchable
@@ -350,7 +350,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
             }}
           />
         )}
-      </SimpleGrid>
+      </div>
       {keys.isError && (
         <Alert color="red">
           无法读取访问密钥。

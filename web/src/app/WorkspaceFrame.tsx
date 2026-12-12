@@ -7,6 +7,7 @@ import {
   IconUsers,
   IconKey,
   IconStack2,
+  IconSettings,
   IconChartBar,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
@@ -19,6 +20,7 @@ const links = [
   { path: "/models", title: "模型目录", icon: IconStack2 },
   { path: "/keys", title: "访问密钥", icon: IconKey },
   { path: "/usage", title: "用量与诊断", icon: IconChartBar },
+  { path: "/system", title: "系统与维护", icon: IconSettings },
 ];
 const sidebarPreference = "codexone.sidebar-collapsed";
 /** Static shell geometry avoids AppShell's unconditional inline media-style element under CSP. */
