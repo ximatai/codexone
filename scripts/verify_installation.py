@@ -138,6 +138,7 @@ def verify_initializer(binary):
                 else: os.environ[name] = value
         document = json.loads(output)
         config = document['services']['gateway']
+        assert config['pull_policy'] == 'never'
         bootstrap = document['services']['init-data']
         assert bootstrap['user'] == '0:0' and bootstrap['network_mode'] == 'none' and bootstrap['read_only']
         assert len(bootstrap['volumes']) == 2 and bootstrap['volumes'][0]['type'] == 'volume'

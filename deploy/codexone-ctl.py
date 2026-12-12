@@ -124,6 +124,7 @@ class Installation:
         config = json.loads(self.compose('config', '--format', 'json'))
         gateway = config['services']['gateway']
         require(config['name'] == self.project and gateway['image'] == self.pin
+                and gateway.get('pull_policy') == 'never'
                 and gateway['environment'].get('CODEXONE_LOCAL_CONTROL') == '/tmp/codexone-control',
                 '请核对安装标识并使用与维护工具配套的 Compose 模板。')
         suffix = self.project[len('codexone-'):]
@@ -199,7 +200,7 @@ class Installation:
 
     def start(self, build, seconds):
         self.unchanged()
-        self.compose('run', '-T', '--no-deps', '--pull', 'never', 'gateway', '--check-config')
+        self.compose('run', '-T', '--no-deps', 'gateway', '--check-config')
         self.compose('up', '-d', '--no-deps', '--pull', 'never', '--force-recreate', 'gateway', timeout=120)
         cid = self.container()
         deadline = time.monotonic() + seconds
@@ -250,8 +251,12 @@ class Installation:
         else:
             require(args.traffic_stopped, '旧版无排空接口，请先停入口流量并确认在途请求结束，再传 --traffic-stopped。')
             self.same_instance(cid, build, started)
-        # A timeout of -1 tells Docker to wait without escalating SIGTERM to SIGKILL.
-        call('docker', 'stop', '--timeout=-1', cid, timeout=args.timeout + 60)
+        # Docker CLI 26 uses --time and newer versions use --timeout. Both accept
+        # -t -1 to wait for graceful exit without escalating SIGTERM to SIGKILL.
+        try:
+            call('docker', 'stop', '-t', '-1', cid, timeout=args.timeout + 60)
+        except Refused:
+            raise Refused('无法确认 docker stop 的结果，请先核对容器状态和已有暂停。') from None
         result = call('docker', 'inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', cid)
         require(result == 'exited 0', '网关未正常退出，停止操作并保留原库。')
 
@@ -259,7 +264,7 @@ class Installation:
         bundle = '/var/backups/codexone/upgrade-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(5)
         for command in ('--backup', '--verify-backup'):
             self.unchanged()
-            self.compose('run', '-T', '--no-deps', '--pull', 'never', 'gateway', command, bundle, timeout=1800)
+            self.compose('run', '-T', '--no-deps', 'gateway', command, bundle, timeout=1800)
         print('离线备份及校验完成', bundle)
         return bundle
 
