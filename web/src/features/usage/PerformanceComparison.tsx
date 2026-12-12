@@ -15,6 +15,9 @@ import {
 import { ManagementError } from "../../shared/management";
 import { PrivateName } from "../../shared/privacy-mask";
 import { fetchPerformance, type UsageFilters } from "./api";
+import { LineChart } from "@mantine/charts";
+import { businessTime } from "../../shared/business-day";
+import { UsageChartCard } from "../../shared/ui/UsageChartCard";
 import { duration } from "./format";
 
 function metric(value: number | null, samples: number, rate = false) {
@@ -41,6 +44,7 @@ export function PerformanceComparison({
   accounts?: readonly AccountName[];
   onUnauthorized: () => void;
 }) {
+  const [series, setSeries] = useState("tokenP95");
   const [dimension, setDimension] = useState("models");
   const { data, error, refetch } = useQuery({
     queryKey: ["usage", "performance", filters],
@@ -76,10 +80,74 @@ export function PerformanceComparison({
         当前筛选范围内没有已结束的对话生成请求。
       </Text>
     );
+  const trends = data.trend ?? [];
+  const seriesNames = {
+    tokenP95: "首 Token P95",
+    tokenMedian: "首 Token 中位数",
+    rateMedian: "端到端速率",
+    generationMedian: "估算生成速率",
+  };
+  const measure = series as keyof typeof seriesNames;
+  const rate = measure === "rateMedian" || measure === "generationMedian";
+  const points = [];
+  const values = new Map(
+    trends.map((point) => [point.atUnixSeconds, point.values]),
+  );
+  if (filters.window && data.intervalSeconds > 0) {
+    for (
+      let at = filters.window.start;
+      at < filters.window.end;
+      at += data.intervalSeconds
+    ) {
+      points.push({
+        at: businessTime(at, filters.offsetMinutes).slice(
+          5,
+          data.intervalSeconds === 3600 ? 16 : 10,
+        ),
+        value: values.get(at)?.[measure] ?? null,
+      });
+    }
+  }
   const byModel = dimension === "models";
   const { rows, count } = byModel ? data.models : data.accounts;
   return (
     <Stack gap="sm">
+      {trends.length > 0 && (
+        <UsageChartCard
+          title="历史性能趋势"
+          caption={data.intervalSeconds === 3600 ? "每小时" : "每 24 小时"}
+        >
+          <SegmentedControl
+            size="xs"
+            mb="sm"
+            data={Object.entries(seriesNames).map(([value, label]) => ({
+              value,
+              label,
+            }))}
+            value={series}
+            onChange={setSeries}
+          />
+          {points.some((p) => p.value !== null) ? (
+            <LineChart
+              h={200}
+              data={points}
+              dataKey="at"
+              unit={rate ? " Token/s" : " ms"}
+              series={[
+                {
+                  name: "value",
+                  label: seriesNames[measure],
+                  color: "brand.6",
+                },
+              ]}
+              curveType="linear"
+              connectNulls={false}
+            />
+          ) : (
+            <Text size="sm">此指标没有可用样本。</Text>
+          )}
+        </UsageChartCard>
+      )}
       <Group justify="space-between">
         <SegmentedControl
           size="sm"
@@ -99,7 +167,7 @@ export function PerformanceComparison({
             " · 按请求量显示前 " + rows.length + " 组，共 " + count + " 组"}
         </Text>
       </Group>
-      <Table.ScrollContainer minWidth={820}>
+      <Table.ScrollContainer minWidth={950}>
         <Table
           highlightOnHover
           verticalSpacing="sm"
@@ -114,7 +182,8 @@ export function PerformanceComparison({
                 "首 Token P95",
                 "首段正文中位数",
                 "总耗时中位数",
-                "速率中位数 (Token/s)",
+                "端到端 (Token/s)",
+                "估算生成 (Token/s)",
               ].map((title) => (
                 <Table.Th key={title}>{title}</Table.Th>
               ))}
@@ -150,6 +219,7 @@ export function PerformanceComparison({
                 {metric(row.textMedian, row.textSamples)}
                 {metric(row.totalMedian, row.totalSamples)}
                 {metric(row.rateMedian, row.rateSamples, true)}
+                {metric(row.generationMedian, row.generationSamples, true)}
               </Table.Tr>
             ))}
           </Table.Tbody>
@@ -158,7 +228,8 @@ export function PerformanceComparison({
       <Text size="xs" c="dimmed">
         耗时与速率只统计成功请求中有记录的样本。首 Token
         包含推理、工具参数等非空增量，首段正文只计输出文字。P95 表示至少 95%
-        的样本耗时不超过该值。
+        的样本耗时不超过该值。两项速率均展示中位数。估算生成速率使用完整输出
+        Token 和首 Token 之后的时长，缺测或时长为零的样本不参与计算。
       </Text>
     </Stack>
   );

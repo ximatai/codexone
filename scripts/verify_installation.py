@@ -41,6 +41,7 @@ def verify_initializer(binary):
         parent = Path(temporary)
         target = parent / 'install'
         command, uid, _ = initialize(target)
+        assert (target / 'codexone-ctl.py').read_bytes() == (REPO / 'deploy/codexone-ctl.py').read_bytes()
         credentials = [(target / 'secrets' / name).read_bytes() for name in ('admin', 'master')]
         assert len(credentials[0]) >= 32 and re.fullmatch(rb'[0-9a-f]{64}', credentials[1])
         for path in (target, target / 'secrets'):
@@ -303,6 +304,12 @@ def verify_runtime(image, browser=False, previous_image=None, incompatible_image
             health = identifier['Config']['Healthcheck']['Test']
             assert health[0] == 'CMD-SHELL' and len(health) == 2 and '/health/live' in health[1]
             run(['docker', 'exec', name, 'sh', '-c', health[1]])
+            if backend == 'rust':
+                # Exercise the same-user socket under the real image UID, read-only root and tmpfs.
+                for flag, held in [('--drain-status', False), ('--drain', True), ('--resume', False)]:
+                    result = run([*compose, 'exec', '-T', 'gateway', '/usr/local/bin/codexone', flag])
+                    assert json.loads(result.stdout) == dict(adminPaused=False, hostPaused=held, pending=0)
+                    assert request('/health/live')[0] == 200
             assert request('/health/ready')[0] == 503
             status, html = request('/'); assert status == 200
             asset = re.search(rb'/assets/[^" ]+\.js', html); assert asset
@@ -329,6 +336,19 @@ def verify_runtime(image, browser=False, previous_image=None, incompatible_image
             assert run(['docker', 'exec', name, 'id', '-u']).stdout.strip() == str(uid).encode()
             manifest = json.loads(run(['docker', 'exec', name, 'cat', '/opt/release.json']).stdout)
             assert manifest['revision'] == identifier['Config']['Labels']['org.opencontainers.image.revision']
+            if backend == 'rust':
+                status, body = request('/api/runtime/maintenance', token=admin)
+                runtime = json.loads(body)
+                assert status == 200 and runtime['version'] == manifest['version']
+                assert runtime['revision'] == manifest['revision'] and runtime['schemaVersion'] == manifest['schemaVersion']
+                assert runtime['drain'] == dict(adminPaused=False, hostPaused=False, pending=0)
+                if re.fullmatch(r'[01]\.\d{2}\.[1-9]\d*(?:-rc\.[1-9]\d*)?', manifest['version']):
+                    # This installation has no credentials. The real launcher must get as far as
+                    # the readiness check, then refuse to touch a live, unready installation.
+                    check = run(['python3', str(root / 'codexone-ctl.py'), 'check'], ok=False, timeout=60)
+                    assert check.returncode == 1 and '当前网关未就绪' in check.stderr.decode()
+                    assert all(value.encode() not in check.stdout + check.stderr for value in secrets)
+                    assert inspect()['Id'] == running['Id'] and request('/health/live')[0] == 200
             database = '/var/lib/codexone/core.sqlite'
             current_schema = int(run(['docker', 'exec', name, 'sqlite3', '-readonly',
                 database, 'PRAGMA user_version;']).stdout)

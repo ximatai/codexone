@@ -24,6 +24,31 @@ pub const FAILURES: &[&str] = &[
     "invalid_request",
     "indeterminate",
 ];
+pub const CLIENTS: &[&str] = &[
+    "cli",
+    "exec",
+    "desktop",
+    "vscode",
+    "sdk",
+    "other_codex",
+    "non_codex",
+];
+pub const TRANSPORTS: &[&str] = &["http", "websocket", "bridge", "images"];
+pub const FAULTS: &[&str] = &[
+    "quota_exhausted",
+    "overloaded",
+    "model_unavailable",
+    "connection_failed",
+];
+
+pub fn valid_version(value: &str) -> bool {
+    value.len() <= 32
+        && value.contains('.')
+        && value
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub const MODES: &[&str] = &["generation", "warmup", "compact", "priming"];
 pub const STATES: &[&str] = &["intent", "unknown", "settled", "closed_unknown"];
 pub const OUTCOMES: &[&str] = &["succeeded", "failed", "cancelled"];
@@ -159,6 +184,11 @@ pub(crate) struct Query {
     pub end: i64,
     pub key: Option<String>,
     pub model: Option<String>,
+    pub client: Option<String>,
+    pub client_version: Option<String>,
+    pub account: Option<String>,
+    pub transport: Option<String>,
+    pub fault: Option<String>,
     pub mode: Option<String>,
     pub failure: Option<String>,
     pub state: Option<String>,
@@ -169,6 +199,7 @@ pub(crate) struct Query {
     pub rejection_group: Option<(String, Option<String>)>,
     pub cursor: Option<Cursor>,
     pub limit: usize,
+    pub page_only: bool,
 }
 
 impl Query {
@@ -205,9 +236,22 @@ impl Query {
     }
 
     pub fn parse(query: Option<&str>) -> Result<Self> {
+        Self::parse_parameters(query, false).map(|(query, _)| query)
+    }
+
+    pub fn parse_parameters(
+        query: Option<&str>,
+        breakdown: bool,
+    ) -> Result<(Self, Option<String>)> {
         let mut values = parameters(
             query,
             &[
+                "by",
+                "client",
+                "clientVersion",
+                "account",
+                "transport",
+                "fault",
                 "start",
                 "end",
                 "key",
@@ -218,12 +262,17 @@ impl Query {
                 "state",
                 "after",
                 "limit",
+                "pageOnly",
                 "reasoningEffort",
                 "outcome",
                 "rejectedOnly",
                 "rejectionGroup",
             ],
         )?;
+        let by = values.remove("by");
+        if by.is_some() != breakdown {
+            return Err(Error::Invalid);
+        }
         let mut query = Self::window(
             number(&values, "start")?.ok_or(Error::Invalid)?,
             number(&values, "end")?.ok_or(Error::Invalid)?,
@@ -240,10 +289,30 @@ impl Query {
             }
             Ok(value)
         };
+        query.client = checked("client", CLIENTS)?;
+        query.transport = checked("transport", TRANSPORTS)?;
         query.mode = checked("mode", MODES)?;
         query.failure = checked("failure", FAILURES)?;
         query.state = checked("state", STATES)?;
         query.failed_outcome = checked("outcome", &["failed"])?.is_some();
+        query.fault = values.remove("fault");
+        query.client_version = values.remove("clientVersion");
+        query.account = values.remove("account");
+        if query
+            .account
+            .as_ref()
+            .is_some_and(|s| s.is_empty() || s.len() > 256 || s.contains('\0'))
+            || query
+                .client_version
+                .as_deref()
+                .is_some_and(|s| !valid_version(s))
+            || query
+                .fault
+                .as_deref()
+                .is_some_and(|s| !FAULTS.contains(&s) && !FAILURES.contains(&s))
+        {
+            return Err(Error::Invalid);
+        }
         query.failed_only = boolean(&values, "failedOnly", false)?;
         query.rejected_only = boolean(&values, "rejectedOnly", false)?;
         query.effort = values.remove("reasoningEffort");
@@ -272,6 +341,7 @@ impl Query {
             return Err(Error::Invalid);
         }
         query.limit = limit as usize;
+        query.page_only = boolean(&values, "pageOnly", false)?;
         query.cursor = values
             .get("after")
             .map(|raw| Cursor::parse(raw))
@@ -283,6 +353,6 @@ impl Query {
         {
             return Err(Error::Invalid);
         }
-        Ok(query)
+        Ok((query, by))
     }
 }

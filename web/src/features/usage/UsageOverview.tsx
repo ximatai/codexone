@@ -1,3 +1,7 @@
+import { accountName } from "../../shared/account-presentation";
+import { clients, transports, faults } from "./diagnosis";
+import { Breakdown } from "./Breakdown";
+import { CsvExport } from "./CsvExport";
 import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
 import { businessDate, timezone } from "../../shared/business-day";
 import { isUTCDateInput } from "../../shared/date-input";
@@ -25,6 +29,7 @@ import {
   Checkbox,
   Collapse,
   Group,
+  SegmentedControl,
   Select,
   Autocomplete,
   Paper,
@@ -124,12 +129,21 @@ export function usageNavigationKey(filters: api.UsageFilters, page: number) {
   );
   return `usage:${JSON.stringify(ordered)}:page:${page}`;
 }
+export const views = {
+  usage: "用量分析",
+  performance: "性能分析",
+  records: "请求记录",
+  faults: "故障分析",
+} as const;
+export type UsageView = keyof typeof views;
 export function UsageOverview({
   selection,
   paused,
   onUnauthorized,
   initialFilters,
   onApplied,
+  view: controlledView,
+  onView,
   requestedPage = 0,
   navigationStore,
   restoreView = true,
@@ -138,12 +152,20 @@ export function UsageOverview({
   paused: boolean;
   onUnauthorized: () => void;
   initialFilters?: api.UsageFilters;
+  view?: UsageView;
+  onView?: (value: UsageView) => void;
   onApplied?: (filters: api.UsageFilters, navigation?: UsageNavigation) => void;
   requestedPage?: number;
   navigationStore?: Map<string, unknown>;
   restoreView?: boolean;
 }) {
   const masked = usePrivacyMask();
+  const [localView, setLocalView] = useState<UsageView>("usage");
+  const view = controlledView ?? localView;
+  const switchView = (value: UsageView) => {
+    setLocalView(value);
+    onView?.(value);
+  };
   const queryClient = useQueryClient();
   const accounts = useQuery({
     queryKey: ["accounts", "names"],
@@ -524,6 +546,51 @@ export function UsageOverview({
     ],
     options,
   );
+  const scope =
+    applied && report && !busy && !stale
+      ? {
+          ...applied,
+          window: {
+            start: report.startUnixSeconds,
+            end: report.endUnixSeconds,
+          },
+        }
+      : null;
+  function drill(by: api.Dimension, name: string, onlyErrors: boolean) {
+    if (!scope || !applied) return;
+    const updated = {
+      ...applied,
+      [by]: name,
+      failedOnly: onlyErrors || applied.failedOnly,
+    };
+    switchView("records");
+    void load(updated, [null], 0, false, false, { window: scope.window });
+  }
+  const records =
+    view === "records" || view === "usage" || applied?.rejectedOnly;
+  // The performance and failure views have no request table. Keep the same
+  // cursor and recovery action available when switching away from the table.
+  const failed = failedPage.current;
+  const pageError = error && failed && (
+    <ErrorState
+      retryLabel="重试翻页"
+      retry={() =>
+        void load(
+          failed.filters,
+          failed.cursors,
+          failed.index,
+          failed.restore,
+          true,
+          failed.position,
+        )
+      }
+    >
+      第 {failed.index + 1} 页读取失败。{error}
+      {readAt !== null
+        ? ` 保留上次成功快照（${localTime(readAt / 1000)}）。`
+        : ""}
+    </ErrorState>
+  );
   const archivedKeyIDs = new Set(
     options.keyOptions?.filter((key) => key.archived).map((key) => key.id),
   );
@@ -545,6 +612,14 @@ export function UsageOverview({
       >
         用量与请求诊断
       </Title>
+      <SegmentedControl
+        fullWidth
+        mb="md"
+        size="sm"
+        value={view}
+        onChange={(value) => switchView(value as UsageView)}
+        data={Object.entries(views).map(([value, label]) => ({ value, label }))}
+      />
       <Group mb="sm">
         {(["24h", 1, 7, 30] as const).map((preset) => (
           <Button
@@ -732,6 +807,21 @@ export function UsageOverview({
               {applied.reasoningEffort
                 ? ` · 推理 ${applied.reasoningEffort}`
                 : ""}
+              {applied.account && (
+                <>
+                  {" "}
+                  ·{" "}
+                  <PrivateName>
+                    {accountName(applied.account, accounts.data)}
+                  </PrivateName>
+                </>
+              )}
+              {applied.client &&
+                " · " + (clients[applied.client] ?? "未知客户端")}
+              {applied.clientVersion && " · " + applied.clientVersion}
+              {applied.transport &&
+                " · " + (transports[applied.transport] ?? "未知传输")}
+              {applied.fault && " · " + (faults[applied.fault] ?? "未知故障")}
               {applied.mode ? ` · ${modes[applied.mode]}` : ""}
               {applied.failure
                 ? ` · ${failures[applied.failure] ?? "其他异常"}`
@@ -786,6 +876,59 @@ export function UsageOverview({
         </div>
         <Collapse expanded={advancedOpen} id={advancedID}>
           <div className={styles.advancedFilters}>
+            {(["client", "transport", "fault"] as const).map((name) => (
+              <Select
+                key={name}
+                label={
+                  {
+                    client: "客户端类型",
+                    transport: "传输方式",
+                    fault: "故障原因",
+                  }[name]
+                }
+                placeholder="全部"
+                clearable
+                value={draft[name] || null}
+                disabled={busy}
+                onChange={(value) => update(name, value ?? undefined)}
+                data={Object.entries(
+                  { client: clients, transport: transports, fault: faults }[
+                    name
+                  ],
+                ).map(([value, label]) => ({ value, label }))}
+              />
+            ))}
+            <TextInput
+              label="客户端版本"
+              placeholder="全部版本"
+              value={draft.clientVersion ?? ""}
+              disabled={busy}
+              onChange={(e) =>
+                update("clientVersion", e.currentTarget.value || undefined)
+              }
+            />
+            <Select
+              label="订阅账号"
+              placeholder="全部账号"
+              searchable
+              clearable
+              value={draft.account || null}
+              disabled={busy}
+              onChange={(value) => update("account", value ?? undefined)}
+              data={[
+                ...new Set(
+                  [
+                    ...(accounts.data ?? []).map((a) => a.id),
+                    draft.account,
+                  ].filter((id): id is string => !!id),
+                ),
+              ].map((value, i) => ({
+                value,
+                label: masked
+                  ? "账号 " + (i + 1)
+                  : accountName(value, accounts.data),
+              }))}
+            />
             <Select
               label="执行模式"
               value={draft.mode}
@@ -855,26 +998,10 @@ export function UsageOverview({
           {navigationNotice}
         </Text>
       )}
-      {error && failedPage.current && !report && (
-        <ErrorState
-          retryLabel="重试翻页"
-          retry={() => {
-            const failed = failedPage.current;
-            if (failed)
-              void load(
-                failed.filters,
-                failed.cursors,
-                failed.index,
-                failed.restore,
-                true,
-                failed.position,
-              );
-          }}
-        >
-          {error}
-        </ErrorState>
+      {(!report || !records) && pageError}
+      {busy && (!report || !records) && (
+        <LoadingState>正在读取用量…</LoadingState>
       )}
-      {busy && !report && <LoadingState>正在读取用量…</LoadingState>}
       {report && (
         <div aria-busy={busy} className={stale ? styles.stale : undefined}>
           {applied?.rejectionGroup && (
@@ -914,7 +1041,29 @@ export function UsageOverview({
               </ul>
             </section>
           )}
-          {!applied?.rejectedOnly && (
+          {applied?.rejectedOnly && view !== "records" && (
+            <Text size="sm" c="dimmed">
+              当前仅筛选准入前拒绝，展示已记录的拒绝原因及明细。取消该筛选后可查看已准入请求的分析。
+            </Text>
+          )}
+          {!applied?.rejectedOnly && view === "performance" && scope && (
+            <PerformanceComparison
+              filters={scope}
+              accounts={accounts.data}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
+          {!applied?.rejectedOnly && view === "faults" && scope && (
+            <Breakdown
+              errors
+              filters={scope}
+              accounts={accounts.data}
+              labels={labels}
+              onUnauthorized={onUnauthorized}
+              onDrill={drill}
+            />
+          )}
+          {!applied?.rejectedOnly && view === "usage" && (
             <>
               <UsageSummary report={report} />
               <div className={styles.analysisCharts}>
@@ -936,136 +1085,112 @@ export function UsageOverview({
                   />
                 )}
               </div>
-              {applied && (
-                <UsageDisclosure
-                  lazy
-                  key={policyRead}
-                  className={styles.moreFilters}
-                  title="模型与账号性能对比"
-                >
-                  {!paused && !busy && !stale && (
-                    <PerformanceComparison
-                      filters={{
-                        ...applied,
-                        window: {
-                          start: report.startUnixSeconds,
-                          end: report.endUnixSeconds,
-                        },
-                      }}
-                      accounts={accounts.data}
-                      onUnauthorized={onUnauthorized}
-                    />
-                  )}
-                  {stale && "请重新查询用量后查看性能对比。"}
-                </UsageDisclosure>
+              {scope && (
+                <Breakdown
+                  filters={scope}
+                  accounts={accounts.data}
+                  labels={labels}
+                  onUnauthorized={onUnauthorized}
+                  onDrill={drill}
+                />
               )}
             </>
           )}
-          <UsageDisclosure
-            className={styles.moreFilters}
-            title="更多统计与用量证据"
-          >
-            <UsageEvidence report={report} expanded />
-            <KeyLimitsSummary
-              key={applied?.key ?? ""}
-              keyID={applied?.key ?? ""}
-              refresh={policyRead}
-            />
-            <Text
-              className={styles.governance}
-              size="sm"
-              my="md"
-              title="缺少完整用量的请求仍保留占用；更改时间范围不会释放。占用不能代表实际费用上界。"
-            >
-              {report.lifetimeGovernance.keyID ? "当前 Key" : "全部 Key"}{" "}
-              {terms.exposure}（不受其他筛选影响）：
-              {report.lifetimeGovernance.inFlight} 在途、
-              {report.lifetimeGovernance.unknown} {terms.pending}，
-              {money(report.lifetimeGovernance.exposureMicros)} ⓘ
-              <br />
-              区间{terms.exposure}：
-              {money(report.totals.unresolvedExposureMicros)}
-            </Text>
-            {report.totals.historicalWithoutTime > 0 && (
-              <p className={styles.warning}>
-                另有 {report.totals.historicalWithoutTime}{" "}
-                条符合其他筛选的历史执行缺少精确准入时间，未纳入本区间；它们仍可能占用待核对占用（预估）。
-              </p>
-            )}
-          </UsageDisclosure>
-          <h3
-            ref={requestsHeading}
-            tabIndex={-1}
-            className={styles.requestsHeading}
-          >
-            请求明细
-          </h3>
-          <UsageRequests
-            rows={report.rows}
-            defaultReasoningEfforts={options.defaultReasoningEfforts}
-            onDetail={setDetail}
-            retry={() => {
-              if (applied) void load(applied, history, page);
-            }}
-          />
-          {error && failedPage.current && (
-            <ErrorState
-              retryLabel="重试翻页"
-              retry={() => {
-                const failed = failedPage.current;
-                if (failed)
-                  void load(
-                    failed.filters,
-                    failed.cursors,
-                    failed.index,
-                    failed.restore,
-                    true,
-                    failed.position,
-                  );
-              }}
-            >
-              第 {failedPage.current.index + 1} 页读取失败。{error}
-              {readAt !== null
-                ? ` 保留上次成功快照（${localTime(readAt / 1000)}）。`
-                : ""}
-            </ErrorState>
+          {records && (
+            <>
+              <UsageDisclosure
+                className={styles.moreFilters}
+                title="更多统计与用量证据"
+              >
+                <UsageEvidence report={report} expanded />
+                <KeyLimitsSummary
+                  key={applied?.key ?? ""}
+                  keyID={applied?.key ?? ""}
+                  refresh={policyRead}
+                />
+                <Text
+                  className={styles.governance}
+                  size="sm"
+                  my="md"
+                  title="缺少完整用量的请求仍保留占用；更改时间范围不会释放。占用不能代表实际费用上界。"
+                >
+                  {report.lifetimeGovernance.keyID ? "当前 Key" : "全部 Key"}{" "}
+                  {terms.exposure}（不受其他筛选影响）：
+                  {report.lifetimeGovernance.inFlight} 在途、
+                  {report.lifetimeGovernance.unknown} {terms.pending}，
+                  {money(report.lifetimeGovernance.exposureMicros)} ⓘ
+                  <br />
+                  区间{terms.exposure}：
+                  {money(report.totals.unresolvedExposureMicros)}
+                </Text>
+                {report.totals.historicalWithoutTime > 0 && (
+                  <p className={styles.warning}>
+                    另有 {report.totals.historicalWithoutTime}{" "}
+                    条符合其他筛选的历史执行缺少精确准入时间，未纳入本区间；它们仍可能占用待核对占用（预估）。
+                  </p>
+                )}
+              </UsageDisclosure>
+              <h3
+                ref={requestsHeading}
+                tabIndex={-1}
+                className={styles.requestsHeading}
+              >
+                请求明细
+              </h3>
+              {view === "records" && scope && (
+                <CsvExport filters={scope} onUnauthorized={onUnauthorized} />
+              )}
+              <UsageRequests
+                rows={report.rows}
+                defaultReasoningEfforts={options.defaultReasoningEfforts}
+                onDetail={setDetail}
+                retry={() => {
+                  if (applied) void load(applied, history, page);
+                }}
+              />
+              {pageError}
+              <div className={styles.pagination} aria-label="请求分页">
+                <span>第 {page + 1} 页</span>
+                <Button
+                  variant="default"
+                  disabled={
+                    busy ||
+                    (stale && !failedPage.current) ||
+                    !applied ||
+                    page === 0
+                  }
+                  onClick={() => {
+                    if (applied)
+                      void load(applied, history, page - 1, false, true);
+                  }}
+                >
+                  上一页
+                </Button>
+                <Button
+                  variant="default"
+                  disabled={
+                    busy ||
+                    (stale && !failedPage.current) ||
+                    !applied ||
+                    !report.nextCursor ||
+                    history.length >= 2201
+                  }
+                  onClick={() => {
+                    if (applied && report.nextCursor)
+                      void load(
+                        applied,
+                        [...history.slice(0, page + 1), report.nextCursor],
+                        page + 1,
+                        false,
+                        true,
+                      );
+                  }}
+                >
+                  下一页
+                </Button>
+              </div>
+            </>
           )}
-          <div className={styles.pagination} aria-label="请求分页">
-            <span>第 {page + 1} 页</span>
-            <Button
-              variant="default"
-              disabled={
-                busy || (stale && !failedPage.current) || !applied || page === 0
-              }
-              onClick={() => {
-                if (applied) void load(applied, history, page - 1, false, true);
-              }}
-            >
-              上一页
-            </Button>
-            <Button
-              variant="default"
-              disabled={
-                busy ||
-                (stale && !failedPage.current) ||
-                !applied ||
-                !report.nextCursor ||
-                history.length >= 2201
-              }
-              onClick={() => {
-                if (applied && report.nextCursor)
-                  void load(
-                    applied,
-                    [...history.slice(0, page + 1), report.nextCursor],
-                    page + 1,
-                    false,
-                    true,
-                  );
-              }}
-            >
-              下一页
-            </Button>
-          </div>
         </div>
       )}
       <UsageDetail

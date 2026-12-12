@@ -2,6 +2,8 @@ import type { Page } from "@playwright/test";
 import { reportFixture } from "../../src/features/usage/usage.test-data";
 import { observationFixture } from "../../src/features/account-management/observation.test-data";
 export async function reviewFixture(page: Page) {
+  const origin =
+    "http://127.0.0.1:" + Number(process.env.CODEXONE_WEB_TEST_PORT ?? 4173);
   const now = Math.floor(Date.now() / 1000);
   const keys = Array.from({ length: 204 }, (_, i) => ({
     id: `synthetic-key-${i}`,
@@ -42,8 +44,7 @@ export async function reviewFixture(page: Page) {
   };
   await page.context().route("**/*", async (route) => {
     const url = new URL(route.request().url());
-    if (url.origin !== "http://127.0.0.1:4173")
-      return route.abort("blockedbyclient");
+    if (url.origin !== origin) return route.abort("blockedbyclient");
     const path = url.pathname;
     if (!path.startsWith("/api/")) return route.continue();
     const method = route.request().method();
@@ -109,6 +110,7 @@ export async function reviewFixture(page: Page) {
         models: ["synthetic-text"],
         failures: [],
       },
+      "/api/usage/breakdown": { by: url.searchParams.get("by"), rows: [] },
       "/api/usage": report,
       "/api/usage/keys": {
         timezone: "UTC",

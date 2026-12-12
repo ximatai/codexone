@@ -8,11 +8,13 @@ CodexOne is a personal, self-hosted gateway written in Rust. Connect your own Ch
 
 - **Manage accounts and devices.** Authorize your accounts in the admin console, monitor subscription quotas, and choose which models, vision inputs, and image tools each key can use. Set a concurrency limit per key.
 - **Connect Codex CLI and Desktop.** The gateway supports Responses over HTTP/SSE and WebSocket, including tool calls, image generation, and reference-image edits. If the provider may already have executed a request, the gateway will not replay it automatically. [Client compatibility](docs/reference/compatibility.md)
-- **Track usage.** See requests, successes, failures, tokens, and estimated costs by device. Estimates use the model rates you configure. Missing usage is marked as unknown.
+- **Route new requests.** Choose balanced, earliest-reset, or primary and backup routing. Preview which accounts can handle a particular key and model, and see why others need to wait.
+- **Diagnose requests.** Compare volume, time to first token, and output rates across clients, accounts, and models. Inspect failures and estimate costs from your configured rates. Missing usage is marked as unknown.
+- **Maintain the gateway.** Pause new requests, monitor in-flight work, and check backup verification results. Standard Compose installations include a [host tool](docs/guide/backup-upgrade.md) for switching between compatible images.
 
 ## Admin console
 
-These screenshots show the current console with synthetic data. The overview shows which devices used the gateway today and when the subscription quota resets.
+These screenshots show the development build with synthetic data. The overview includes today’s success rate, P95 time to first token, device activity, and quota resets. See the [release notes](CHANGELOG.md) for the features included in each published build.
 
 ![Overview showing requests and token usage by device, output rate, and subscription quota](docs/assets/overview.png)
 
@@ -22,10 +24,10 @@ On the Access Keys page, you can review permissions, rotate a key, or disable on
 
 ## Install
 
-The release image runs on **Linux amd64**. The server needs Docker Engine, Compose v2, Python 3, and local disk storage. Use the source archive and image from the same release. The archive contains the installer and the image contains the compiled gateway. The example below uses v1.26.61.
+The release image runs on **Linux amd64**. The server needs Docker Engine, Compose v2, Python 3, and local disk storage. Use the source archive and image from the same release. The archive contains the installer and the image contains the compiled gateway. The example below uses v1.26.64.
 
 ```sh
-VERSION=1.26.61
+VERSION=1.26.64
 RELEASE="https://github.com/ximatai/codexone/releases/download/v$VERSION"
 curl -fLO "$RELEASE/codexone-$VERSION-source.tar.gz"
 curl -fLO "$RELEASE/SHA256SUMS"

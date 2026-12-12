@@ -25,6 +25,7 @@ export default defineConfig({
   ],
   webServer: {
     // Build first (verify.sh --web does this once); exercise the shipped bundle.
+    env: { CODEXONE_WEB_TEST_PORT: String(port) },
     command: `npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,

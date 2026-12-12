@@ -175,7 +175,27 @@ test("round two overview, usage, account name and key expiration", async ({
         models: ["synthetic-text"],
         failures: [],
       };
-    else if (path === "/api/usage") {
+    else if (path === "/api/usage/breakdown") {
+      const by = new URL(route.request().url()).searchParams.get("by");
+      expect(by).toBe("model");
+      json = {
+        by,
+        rows: [
+          {
+            name: "synthetic-text",
+            other: false,
+            groups: 1,
+            requests: 1,
+            succeeded: 1,
+            failed: 0,
+            cancelled: 0,
+            incomplete: 0,
+            lastUnixSeconds: reportFixture().startUnixSeconds,
+            metrics,
+          },
+        ],
+      };
+    } else if (path === "/api/usage") {
       const report = reportFixture();
       json = {
         ...report,
@@ -237,6 +257,9 @@ test("round two overview, usage, account name and key expiration", async ({
     fullPage: true,
   });
   await page.getByRole("link", { name: "用量与诊断", exact: true }).click();
+  await expect(page.getByRole("region", { name: "用量分布" })).toContainText(
+    "80.0%",
+  );
   await expect(page.locator(".usage-table")).toContainText("首事件耗时");
   await expect(page.locator(".usage-table")).toContainText("总耗时");
   await expect(page.getByText("P95 首事件耗时", { exact: true })).toBeVisible();

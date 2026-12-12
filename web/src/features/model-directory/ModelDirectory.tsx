@@ -15,7 +15,6 @@ import {
   Title,
 } from "@mantine/core";
 import { Link } from "react-router";
-import { z } from "../../shared/schema";
 import { ManagementError, request } from "../../shared/management";
 import { useManagementSession } from "../../shared/session";
 import { usePrivacyMask } from "../../shared/privacy-mask";
@@ -25,44 +24,8 @@ import { localTime } from "../../shared/presentation";
 import { fetchAccounts } from "../account-management/api";
 import styles from "./ModelDirectory.module.css";
 
-const profile = z.object({
-  id: z.string().min(1).max(128),
-  state: z.enum(["enabled", "retired", "candidate", "incomplete"]),
-  reasoningEfforts: z.array(z.string().max(32)).max(9),
-  visionInput: z.boolean().optional(),
-  previousVisionInput: z.boolean().nullable().optional(),
-  defaultReasoningEffort: z.string().max(32).nullable(),
-  supportedReasoningEfforts: z.array(z.string().max(32)).max(9).optional(),
-  profileDefaultReasoningEffort: z.string().max(32).nullable().optional(),
-  configuredReasoningEfforts: z.array(z.string()).max(9).nullish(),
-  configuredDefaultReasoningEffort: z.string().max(32).nullable().optional(),
-  resetReasoningRequired: z.boolean().optional(),
-  contextWindow: z.number().nullable().optional(),
-  maxContextWindow: z.number().nullable().optional(),
-});
-const model = profile.extend({
-  profileUpdate: profile.optional(),
-  inputMicrosPerMillion: z.number().int().min(0).max(500_000_000).optional(),
-  outputMicrosPerMillion: z.number().int().min(0).max(500_000_000).optional(),
-});
-const directory = z.object({
-  revision: z.number().int().nonnegative(),
-  active: z.array(model).max(32),
-  retired: z.array(model).max(32),
-  candidates: z.array(model).max(128),
-  imageModels: z.array(z.string().max(128)).max(16),
-  account: z.string().nullable(),
-  candidateRevision: z.string().uuid().nullable().optional(),
-  fetchedAt: z.number().nullable(),
-});
-type Model = z.infer<typeof model>;
-type Directory = z.infer<typeof directory>;
-function parse(value: unknown): Directory {
-  const parsed = directory.safeParse(value);
-  if (!parsed.success) throw new ManagementError(0, "invalid_response");
-  return parsed.data;
-}
-
+import { parse, fetchDirectory, type Model } from "./api";
+import { AvailabilityMatrix } from "./AvailabilityMatrix";
 // Standard input/output rates in USD per million tokens.
 const referenceRates = new Map<string, readonly [number, number]>([
   ["gpt-5.6-luna", [0.2, 1.2]],
@@ -221,8 +184,7 @@ export function ModelDirectory() {
   const [confirmProfileReset, setConfirmProfileReset] = useState(false);
   const query = useQuery({
     queryKey: ["model-directory"],
-    queryFn: async ({ signal }) =>
-      parse(await request("/api/models", { signal })),
+    queryFn: ({ signal }) => fetchDirectory(signal),
     enabled: !!owner.session,
   });
   const accounts = useQuery({
@@ -491,6 +453,39 @@ export function ModelDirectory() {
           <Text size="sm" fw={650} className={styles.modelID}>
             {item.id}
           </Text>
+          {editable && (
+            <Group gap="xs">
+              {item.visionInput && <Badge variant="light">视觉输入</Badge>}
+              {item.contextWindow != null && (
+                <Text size="xs" c="dimmed">
+                  上下文 {item.contextWindow.toLocaleString("zh-CN")}
+                </Text>
+              )}
+              {item.reasoningEfforts.length > 0 && (
+                <Text size="xs" c="dimmed">
+                  可选档位 {item.reasoningEfforts.join(" · ")}
+                </Text>
+              )}
+              <Button
+                component={Link}
+                variant="subtle"
+                size="compact-xs"
+                to={"/usage?model=" + encodeURIComponent(item.id)}
+              >
+                用量统计
+              </Button>
+              <Button
+                component={Link}
+                variant="subtle"
+                size="compact-xs"
+                to={
+                  "/usage?view=performance&model=" + encodeURIComponent(item.id)
+                }
+              >
+                性能分析
+              </Button>
+            </Group>
+          )}
           {item.defaultReasoningEffort && (
             <Text size="xs" c="dimmed">
               默认 {item.defaultReasoningEffort}
@@ -635,6 +630,9 @@ export function ModelDirectory() {
             <Alert color="blue" role="status">
               {notice}
             </Alert>
+          )}
+          {accounts.data && accounts.data.length > 0 && (
+            <AvailabilityMatrix directory={data} accounts={accounts.data} />
           )}
           <Paper withBorder>
             <Group p="md" justify="space-between" align="flex-start">

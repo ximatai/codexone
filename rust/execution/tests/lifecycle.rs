@@ -196,6 +196,7 @@ async fn request(service: &ExecutionService, id: &str, secret: &str) -> Admissio
 
 fn operation(id: &str, key: AuthenticatedKey) -> ManagedAdmissionRequest {
     ManagedAdmissionRequest {
+        client: None,
         attempt: id.into(),
         request_id: Some(format!("request-{id}")),
         key,
@@ -1600,16 +1601,24 @@ async fn directory_update_between_preparation_and_admission_does_not_create_inte
     let request = operation("stale-directory", key);
     let result = service
         .admit_pool(request.clone(), || async {
-            let prepared = prepare_pool(&service, &request, &cipher, PoolRouting {
-                catalog_revision: Some(1),
-                ..PoolRouting::default()
-            }).await?;
-            service.governance_command(codexone_execution::GovernanceWork::Optional, |db, _, _| {
-                db.connection().execute(
+            let prepared = prepare_pool(
+                &service,
+                &request,
+                &cipher,
+                PoolRouting {
+                    catalog_revision: Some(1),
+                    ..PoolRouting::default()
+                },
+            )
+            .await?;
+            service
+                .governance_command(codexone_execution::GovernanceWork::Optional, |db, _, _| {
+                    db.connection().execute(
                     "UPDATE model_directory SET revision=2 WHERE singleton=1 AND revision=1",
                     [],
                 ).unwrap();
-            }).await?;
+                })
+                .await?;
             Ok(prepared)
         })
         .await;
@@ -1620,6 +1629,349 @@ async fn directory_update_between_preparation_and_admission_does_not_create_inte
     ));
     assert_eq!(service.outstanding(), 0);
     service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn maintenance_serializes_admission_and_preserves_existing_settlement_and_independent_holds()
+{
+    let fixture = Fixture::new(None, None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    let request = operation("original", key.clone());
+    let (mut lease, _) = admit_pool(&service, &request, &cipher, PoolRouting::default())
+        .await
+        .unwrap();
+    let pending = operation("preparing", key.clone());
+    let result = service
+        .admit_pool(pending.clone(), || async {
+            let prepared =
+                prepare_pool(&service, &pending, &cipher, PoolRouting::default()).await?;
+            service.set_drain(DrainOwner::Admin, true).await?;
+            Ok(prepared)
+        })
+        .await;
+    assert_eq!(result.err(), Some(ExecutionError::MaintenanceRequired));
+    assert_eq!(
+        service.snapshot("preparing").await.err(),
+        Some(ExecutionError::UnknownAttempt)
+    );
+    assert_eq!(service.drain_status().pending, 1);
+    assert!(!service.admission_ready().await);
+    let state = service.set_drain(DrainOwner::Host, true).await.unwrap();
+    assert!(state.host_paused && state.admin_paused);
+    assert!(
+        service
+            .set_drain(DrainOwner::Admin, false)
+            .await
+            .unwrap()
+            .paused()
+    );
+    lease.begin_dispatch().unwrap();
+    lease.finish(Some(Outcome::new(None, NOW))).unwrap();
+    let settled = service.snapshot("original").await.unwrap();
+    assert_eq!(settled.outcome.unwrap().kind, OutcomeKind::Succeeded);
+    assert_eq!(service.drain_status().pending, 0);
+    assert_eq!(
+        admit_pool(
+            &service,
+            &operation("paused", key.clone()),
+            &cipher,
+            PoolRouting::default()
+        )
+        .await
+        .err(),
+        Some(ExecutionError::MaintenanceRequired)
+    );
+    assert!(
+        !service
+            .set_drain(DrainOwner::Host, false)
+            .await
+            .unwrap()
+            .paused()
+    );
+    assert!(service.admission_ready().await);
+    let (resumed, _) = admit_pool(
+        &service,
+        &operation("resumed", key),
+        &cipher,
+        PoolRouting::default(),
+    )
+    .await
+    .unwrap();
+    drop(resumed);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn forecast_and_dispatch_share_priority_without_overriding_affinity_or_capacity() {
+    let fixture = Fixture::new(Some(2), None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    let policy = PoolRouting {
+        priority: vec![OTHER_ACCOUNT.into(), ACCOUNT.into()],
+        ..Default::default()
+    };
+    let simulate = || {
+        service.route_preview(RoutePreview {
+            key_id: key.id().to_string(),
+            model: MODEL.into(),
+            effort: Some("high".into()),
+            routing: policy.clone(),
+            requirements: Requirements::default(),
+        })
+    };
+    let start = simulate().await.unwrap();
+    assert_eq!(start.reason, "priority");
+    assert_eq!(start.selected.as_deref(), Some(OTHER_ACCOUNT));
+    assert_eq!(service.outstanding(), 0);
+    let (primary, _) = admit_pool(
+        &service,
+        &operation("primary", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(primary.admission().owner.identity, OTHER_ACCOUNT);
+    assert_eq!(
+        primary.admission().routing_reason.as_deref(),
+        Some("priority")
+    );
+    assert_eq!(
+        simulate().await.unwrap().selected.as_deref(),
+        Some(OTHER_ACCOUNT)
+    );
+    let preferred = PoolRouting {
+        preferred: Some(AccountIdentity {
+            id: ACCOUNT.into(),
+            namespace: NAMESPACE.into(),
+        }),
+        ..policy.clone()
+    };
+    let (sticky, _) = admit_pool(
+        &service,
+        &operation("preferred", key.clone()),
+        &cipher,
+        preferred,
+    )
+    .await
+    .unwrap();
+    assert_eq!(sticky.admission().owner.identity, ACCOUNT);
+    assert_eq!(simulate().await.unwrap_err(), ExecutionError::KeyLimit);
+    drop((primary, sticky));
+    service.snapshot("preferred").await.unwrap();
+    let db = fixture.raw();
+    db.execute(
+        "UPDATE accounts SET mode='draining' WHERE id=?",
+        [OTHER_ACCOUNT],
+    )
+    .unwrap();
+    let fallback = simulate().await.unwrap();
+    assert_eq!(fallback.selected.as_deref(), Some(ACCOUNT));
+    let (backup, _) = admit_pool(
+        &service,
+        &operation("backup", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(backup.admission().owner.identity, ACCOUNT);
+    drop(backup);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_preparation_rechecks_load_and_respects_cooldown_and_drain() {
+    let fixture = Fixture::new(Some(2), None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    service
+        .configure_health_models(vec![MODEL.into()])
+        .await
+        .unwrap();
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+
+    // Both preparations see the idle pool. The writer must include the first
+    // intent's load when choosing the owner for the second.
+    let barrier = tokio::sync::Barrier::new(2);
+    let submit = async |id: &str| {
+        let request = operation(id, key.clone());
+        service
+            .admit_pool(request.clone(), || async {
+                let prepared =
+                    prepare_pool(&service, &request, &cipher, PoolRouting::default()).await;
+                barrier.wait().await;
+                prepared
+            })
+            .await
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(submit("a"), submit("b"))
+    })
+    .await
+    .unwrap();
+    let (mut first, _) = first.unwrap();
+    let (mut second, _) = second.unwrap();
+    let primary = first.admission().owner.identity.clone();
+    let other = second.admission().owner.identity.clone();
+    assert_ne!(primary, other);
+    let policy = PoolRouting {
+        priority: vec![primary.clone(), other.clone()],
+        ..Default::default()
+    };
+    let preview = || {
+        service.route_preview(RoutePreview {
+            key_id: key.id().into(),
+            model: MODEL.into(),
+            effort: Some("high".into()),
+            routing: policy.clone(),
+            requirements: Requirements::default(),
+        })
+    };
+    assert_eq!(preview().await.unwrap_err(), ExecutionError::KeyLimit);
+    first.begin_dispatch().unwrap();
+    second.begin_dispatch().unwrap();
+    let mut limited = Outcome::new(Some(Failure::RateLimited), NOW);
+    limited.cooldown_seconds = Some(30);
+    first.finish(Some(limited)).unwrap();
+    service.snapshot("a").await.unwrap();
+    assert_eq!(preview().await.unwrap().selected.as_ref(), Some(&other));
+    let (mut next, _) = admit_pool(
+        &service,
+        &operation("c", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next.admission().owner.identity, other);
+    next.begin_dispatch().unwrap();
+    let paused = service.set_drain(DrainOwner::Host, true).await.unwrap();
+    assert_eq!(paused.pending, 2);
+    assert_eq!(
+        preview().await.unwrap_err(),
+        ExecutionError::MaintenanceRequired
+    );
+    for lease in [second, next] {
+        lease.finish(Some(Outcome::new(None, NOW))).unwrap();
+    }
+    service.snapshot("c").await.unwrap();
+    assert_eq!(service.drain_status().pending, 0);
+    fixture.clock.store(NOW + 30, Ordering::SeqCst);
+    service.set_drain(DrainOwner::Host, false).await.unwrap();
+    assert_eq!(preview().await.unwrap().selected.as_ref(), Some(&primary));
+    let (restored, _) = admit_pool(
+        &service,
+        &operation("d", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored.admission().owner.identity, primary);
+    drop(restored);
+    service.shutdown().await.unwrap();
+    assert_eq!(
+        fixture
+            .raw()
+            .query_row("SELECT count(*) FROM attempts", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn only_confirmed_exhaustion_refines_an_unhinted_cooldown() {
+    for (fault, explicit, expected) in [
+        (None, None, 30),
+        (Some(Fault::QuotaExhausted), None, 2700),
+        (Some(Fault::QuotaExhausted), Some(47), 47),
+    ] {
+        let fixture = Fixture::new(None, None);
+        let cipher = synthetic_cipher();
+        fixture.configure_pool(&cipher);
+        let service = fixture.open_pool(1).await;
+        service
+            .configure_health_models(vec![MODEL.into()])
+            .await
+            .unwrap();
+        let db = fixture.raw();
+        db.execute(
+            "UPDATE accounts SET mode='disabled' WHERE id=?1",
+            [OTHER_ACCOUNT],
+        )
+        .unwrap();
+        let limit = json!({"attemptedAtUnixSeconds":NOW,"observedAtUnixSeconds":NOW,
+          "quota":{"limits":[{"id":"codex","primary":{"durationSeconds":18000,"usedPercent":100,"resetsAtUnixSeconds":NOW+2700}}]}});
+        db.execute(
+            "INSERT INTO account_quota VALUES(?1,?2)",
+            params![ACCOUNT, limit.to_string()],
+        )
+        .unwrap();
+        let key = service
+            .authenticate(&[&format!("Bearer {SECRET}")])
+            .await
+            .unwrap();
+        let (mut lease, _) = admit_pool(
+            &service,
+            &operation("quota-hit", key.clone()),
+            &cipher,
+            PoolRouting::default(),
+        )
+        .await
+        .unwrap();
+        lease.begin_dispatch().unwrap();
+        let mut outcome = Outcome::new(Some(Failure::RateLimited), NOW);
+        outcome.fault = fault;
+        outcome.cooldown_seconds = explicit;
+        lease.finish(Some(outcome)).unwrap();
+        service.snapshot("quota-hit").await.unwrap();
+        let until: i64 = db
+            .query_row(
+                "SELECT until_epoch FROM account_model_health WHERE account_id=? AND model=?",
+                params![ACCOUNT, MODEL],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(until - NOW, expected);
+        assert_eq!(
+            admit_pool(
+                &service,
+                &operation("retry", key.clone()),
+                &cipher,
+                PoolRouting::default()
+            )
+            .await
+            .err(),
+            Some(ExecutionError::AccountUnavailable)
+        );
+        fixture.clock.store(until, Ordering::SeqCst);
+        let (lease, _) = admit_pool(
+            &service,
+            &operation("recovered", key),
+            &cipher,
+            PoolRouting::default(),
+        )
+        .await
+        .unwrap();
+        drop(lease);
+        service.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test]

@@ -192,6 +192,10 @@ test("overview keeps accessible trends, principal names, details and responsive 
           hasFirstEvent: true,
         })),
       },
+      "/api/usage/breakdown": {
+        by: new URL(route.request().url()).searchParams.get("by"),
+        rows: [],
+      },
       "/api/usage/options": {
         keys: ["synthetic-key"],
         models: ["synthetic-text"],

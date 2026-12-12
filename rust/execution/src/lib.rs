@@ -20,8 +20,8 @@ pub use static_identity::{
     StaticIdentityConfig,
 };
 pub use worker::{
-    AccountConnection, ControlAccount, Execution, ExecutionService, ExecutionStatus,
-    FirstEventObserver, GovernanceWork, Options,
+    AccountConnection, ControlAccount, DrainOwner, DrainStatus, Execution, ExecutionService,
+    ExecutionStatus, FirstEventObserver, GovernanceWork, Options,
 };
 
 use std::{error::Error, fmt};

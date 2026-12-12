@@ -199,7 +199,7 @@ with open(os.environ['CALL_LOG'], 'a') as output:
             self.assertEqual(set(calls), set(expected))
             self.assertEqual(len(recorded), len(expected))
             for path, args in calls.items():
-                if Path(path).name in ('verify_gateway_diagnostics.py', 'verify_key_export.py', 'verify_model_profiles_import.py'):
+                if Path(path).name in ('verify_gateway_diagnostics.py', 'verify_key_export.py', 'verify_model_profiles_import.py', 'verify_upgrade.py'):
                     self.assertEqual(args, [])
                 else:
                     self.assertEqual(args[:2], ['--binary', str(binary)])

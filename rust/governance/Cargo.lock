@@ -115,6 +115,7 @@ dependencies = [
 name = "codexone-config"
 version = "0.1.0"
 dependencies = [
+ "codexone-wire",
  "hex",
  "idna",
  "indexmap",

@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [账号池、诊断和维护](pool-insights/proposal.md) · [任务](pool-insights/tasks.md)
+
 - [首次输出延迟与性能对比](output-latency/proposal.md) · [任务](output-latency/tasks.md)
 
 - [额度重置选路](quota-routing/proposal.md) · [任务](quota-routing/tasks.md)
@@ -65,7 +67,6 @@
 - [session-routing-metadata](session-routing-metadata/proposal.md) · [任务](session-routing-metadata/tasks.md)
 
 - [overload-pacing](overload-pacing/proposal.md) · [任务](overload-pacing/tasks.md)
-- [usage-analytics](usage-analytics/proposal.md) · [任务](usage-analytics/tasks.md)
 - [key-self-service](key-self-service/proposal.md) · [任务](key-self-service/tasks.md)
 
 ## 相关文档

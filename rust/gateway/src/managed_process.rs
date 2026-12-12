@@ -452,6 +452,14 @@ fn durable_pool_and_governance() {
         )
         .unwrap();
     let first: Value = serde_json::from_str(&first).unwrap();
+    assert!(first["metrics"]["preparationMilliseconds"].is_number());
+    assert!(first["metrics"]["queueMilliseconds"].is_number());
+    assert!(first["metrics"]["connectMilliseconds"].is_number());
+    assert_eq!(first["metrics"]["connectionReused"], false);
+    let sources: Vec<(String, String)> = db.prepare("SELECT json_extract(admission_json,'$.client.kind'),json_extract(admission_json,'$.client.transport') FROM attempts ORDER BY rowid").unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(sources[0], ("non_codex".into(), "http".into()));
+    assert_eq!(sources[3].1, "images");
     assert!(first["firstTokenMilliseconds"].is_number());
     assert_eq!(
         first["firstTokenMilliseconds"],
@@ -662,6 +670,7 @@ fn launch_with_stderr(root: &Path, upstream: Option<u16>, stderr: Stdio) -> (Gat
             "CODEXONE_MANAGED_TEST_PORT",
             upstream.unwrap_or(0).to_string(),
         )
+        .env("CODEXONE_LOCAL_CONTROL", root.join("control"))
         .env("CODEXONE_DATA_DIRECTORY", root.join("state"))
         .env("CODEXONE_DATA_PORT", "0")
         .env("CODEXONE_ADMIN_PORT", "0")
@@ -2072,6 +2081,79 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let mut update = update;
     update["resetReasoningSettings"] = true.into();
     assert_eq!(manage("PUT", "/api/models/profile", Some(update)).0, 200);
+    let control = |op| crate::local_control::send(&root.join("control"), op).unwrap();
+    assert!(!control(b'?').paused());
+    assert!(control(b'+').host_paused);
+    assert_eq!(request(data, "GET", "/health/ready", None, None).0, 503);
+    assert!(!control(b'-').paused());
+    let maintenance = "/api/runtime/maintenance";
+    assert_eq!(request(admin, "GET", maintenance, None, None).0, 401);
+    assert_eq!(manage("GET", maintenance, None).1["schemaVersion"], 19);
+    assert_eq!(
+        manage(
+            "PUT",
+            maintenance,
+            Some(json!({"enabled":true,"unknown":true}))
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        manage("PUT", maintenance, Some(json!({"enabled":true}))).1["drain"]["adminPaused"],
+        true
+    );
+    assert_eq!(request(data, "GET", "/health/ready", None, None).0, 503);
+    assert_eq!(request(data, "GET", "/health/live", None, None).0, 200);
+    let (status, blocked) = request(
+        data,
+        "POST",
+        "/v1/responses",
+        Some(key),
+        Some(json!({"model":"synth-text","input":"synthetic"})),
+    );
+    assert_eq!(status, 503, "{blocked}");
+    assert_eq!(blocked["error"]["code"], "maintenance_required");
+    assert_eq!(manage("GET", maintenance, None).1["drain"]["pending"], 0);
+    assert_eq!(
+        manage("PUT", maintenance, Some(json!({"enabled":false}))).1["drain"]["adminPaused"],
+        false
+    );
+    assert_eq!(request(data, "GET", "/health/ready", None, None).0, 200);
+    let routing = "/api/models/routing";
+    let policy = json!({"revision":3,"strategy":"priority","priority":["account-b","account-a"]});
+    let mut invalid = policy.clone();
+    invalid["priority"] = json!(["account-a", "account-a"]);
+    assert_eq!(manage("PUT", routing, Some(invalid)).0, 400);
+    let (status, configured) = manage("PUT", routing, Some(policy.clone()));
+    assert_eq!(status, 200, "{configured}");
+    assert_eq!(configured["routing"]["effective"], "priority");
+    assert_eq!(configured["active"][1]["account"], "account-a");
+    assert!(configured["observations"]["account-a"]["models"].is_array());
+    assert_eq!(manage("PUT", routing, Some(policy)).0, 409);
+    let preview = "/api/models/preview";
+    let input = json!({"revision":4,"key":issued["key"]["id"],"model":"synth-text","kind":"text"});
+    assert_eq!(
+        request(admin, "POST", preview, None, Some(input.clone())).0,
+        403
+    );
+    let (status, decision) = manage("POST", preview, Some(input.clone()));
+    assert_eq!(status, 200, "{decision}");
+    assert_eq!(decision["selected"], "account-a", "{decision}");
+    assert_eq!(decision["candidates"][1]["reason"], "disabled");
+    let mut unknown = input.clone();
+    unknown["key"] = "unknown".into();
+    assert_eq!(
+        manage("POST", preview, Some(unknown)).1["reason"],
+        "key_denied"
+    );
+    let read = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(
+        read.query_row("SELECT COUNT(*) FROM attempts", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(read);
     let (status, catalog) = request(
         data,
         "GET",
@@ -2109,7 +2191,12 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         launch_with_stderr(root, Some(port), stderr.reopen().unwrap().into());
     let (status, stored) = request(admin, "GET", "/api/models", Some(ADMIN), None);
     assert_eq!(status, 200, "{stored}");
-    assert_eq!(stored["revision"], 3);
+    assert_eq!(stored["revision"], 4);
+    assert_eq!(
+        stored["routing"]["priority"],
+        json!(["account-b", "account-a"])
+    );
+    assert_eq!(stored["observations"], json!({}));
     assert_eq!(stored["active"][0]["inputMicrosPerMillion"], 1_000_000);
     assert_eq!(stored["active"][1]["contextWindow"], 65_536);
     assert_eq!(stored["candidateRevision"], Value::Null);
@@ -2120,7 +2207,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
             "/api/models/reasoning",
             Some(ADMIN),
             Some(json!({
-                "revision": 3, "model": "synth-text", "allowedReasoningEfforts": ["high"],
+                "revision": 4, "model": "synth-text", "allowedReasoningEfforts": ["high"],
                 "defaultReasoningEffort": "high",
             }))
         )
@@ -2544,6 +2631,20 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     );
     assert_ne!(rows[0].2, rows[1].2);
     assert_eq!(rows[1].2, rows[2].2);
+    let connections: Vec<(String,bool,Option<i64>)> = database.prepare("SELECT json_extract(admission_json,'$.client.transport'),json_extract(outcome_json,'$.metrics.connectionReused'),json_extract(outcome_json,'$.metrics.connectMilliseconds') FROM attempts ORDER BY rowid").unwrap()
+        .query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).unwrap().collect::<Result<_,_>>().unwrap();
+    assert_eq!(
+        connections
+            .iter()
+            .map(|(t, r, d)| (t.as_str(), *r, d.is_some()))
+            .collect::<Vec<_>>(),
+        [
+            ("websocket", false, true),
+            ("websocket", true, false),
+            ("bridge", false, true),
+            ("websocket", true, false)
+        ]
+    );
     let measured: i64 = database.query_row("SELECT COUNT(*) FROM attempts WHERE
         json_extract(outcome_json,'$.firstTokenMilliseconds') <= json_extract(outcome_json,'$.firstTextMilliseconds')",
         [],|r| r.get(0)).unwrap();

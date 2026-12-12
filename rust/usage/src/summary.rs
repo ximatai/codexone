@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 use serde_json::{Value, json};
 
 use crate::{
     BusinessDay, DAY, Result,
+    aggregate::{Group, Sample},
     history::required_enum,
     query::{FAILURES, MODES, Query, safe_metadata},
-    sql::{PRICE, Predicate, bounded, metric, metric_columns, metrics, rows},
+    sql::{
+        PRICE, PRICE_INCOMPLETE, Predicate, TEXT_CACHE, TEXT_INPUT, bounded, metric, metrics, rows,
+    },
 };
 
 pub(crate) fn options(
@@ -48,68 +51,58 @@ pub(crate) fn options(
     }))
 }
 
+#[derive(Default)]
+struct DayTotals {
+    totals: Group,
+    failures: BTreeMap<String, i64>,
+    unknown: BTreeMap<String, i64>,
+}
+
 pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) -> Result<Value> {
     let offset = day.seconds();
-    let day_start = "((created_at_epoch+?1)/86400*86400-?1)";
-    let predicate = Predicate::usage(query, false, true, now);
-    let source = format!("
-        FROM (
-          SELECT created_at_epoch,key_id,admission_json,outcome_json,usage_json,1 record_count,
-            state='unknown' OR closed_unknown_at_epoch IS NOT NULL usage_unknown FROM attempts
-          UNION ALL
-          SELECT day_epoch-?1,key_id,json_object('model',NULLIF(model,''),'mode',mode),
-            json_object('kind',NULLIF(outcome,''),'failure',NULLIF(failure,'')),
-            json_object('inputTokens',input_tokens,'outputTokens',output_tokens,'cachedTokens',cached_tokens,
+    let detail = Predicate::usage(query, false, true, now);
+    // Archive keys are UTC midnight labels, not instants. Map the requested
+    // business days to those labels before reading the indexed archive range.
+    let mut archive = Predicate::default();
+    archive.bind("day_epoch>=?", query.start + offset);
+    archive.bind("day_epoch<?", query.end + offset);
+    if let Some(key) = &query.key {
+        archive.bind("key_id=?", key.clone());
+    }
+    if let Some(model) = &query.model {
+        archive.bind("model=?", model.clone());
+    }
+    let mut statement = db.prepare(&format!("
+        SELECT usage_json,outcome_json,created_at_epoch,
+               state='unknown' OR closed_unknown_at_epoch IS NOT NULL,1
+        FROM attempts WHERE {}
+        UNION ALL
+        SELECT json_object('inputTokens',input_tokens,'outputTokens',output_tokens,'cachedTokens',cached_tokens,
               'images',images,'estimatedMicros',estimated_micros,'imageInputTokens',image_input_tokens,
               'imageOutputTokens',image_output_tokens,'imageInputTextTokens',image_input_text_tokens,
               'imageInputImageTokens',image_input_image_tokens,'svgInputTokens',svg_input_tokens,
               'svgOutputTokens',svg_output_tokens,'svgReasoningTokens',svg_reasoning_tokens,
-              'priceCompleteness',CASE WHEN price_unknown=0 THEN 'complete' ELSE 'partial' END),
-            requests,usage_unknown FROM usage_daily
-        ) WHERE {}", predicate.sql());
-    let mut values = vec![offset.into()];
-    values.extend(predicate.values);
-    let mut daily: BTreeMap<i64, Value> = rows(db, &format!(
-        "SELECT {day_start},SUM(record_count),
-         COALESCE(SUM(CASE WHEN json_extract(outcome_json,'$.kind')='succeeded' THEN record_count ELSE 0 END),0),
-         COALESCE(SUM(CASE WHEN json_extract(outcome_json,'$.kind')='failed' THEN record_count ELSE 0 END),0),
-         COALESCE(SUM(CASE WHEN json_extract(outcome_json,'$.kind')='cancelled' THEN record_count ELSE 0 END),0),
-         {} {source} GROUP BY 1", metric_columns(true)), &values, |row| {
-        let at: i64 = row.get(0)?;
-        Ok((at, json!({
-            "atUnixSeconds": at, "requests": row.get::<_, i64>(1)?, "succeeded": row.get::<_, i64>(2)?,
-            "failed": row.get::<_, i64>(3)?, "cancelled": row.get::<_, i64>(4)?, "metrics": metrics(Some(row), 5)?,
-            "failures": {}, "unknownReasons": {}, "usageUnknown": 0, "recordedRejections": 0,
-        })))
-    })?.into_iter().collect();
-    for (at, reason, count, unknown) in rows(
-        db,
-        &format!(
-            "SELECT {day_start},json_extract(outcome_json,'$.failure'),SUM(record_count),
-         COALESCE(SUM(CASE WHEN usage_unknown THEN record_count ELSE 0 END),0)
-         {source} GROUP BY 1,2"
-        ),
-        &values,
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        },
-    )? {
-        if let Some(bucket) = daily.get_mut(&at) {
-            if let Some(reason) = reason.as_ref() {
-                bucket["failures"][reason] = json!(count);
-            }
-            if unknown > 0 {
-                let reason = reason.as_deref().unwrap_or("unspecified");
-                let reasons = &mut bucket["unknownReasons"];
-                reasons[reason] = json!(reasons[reason].as_i64().unwrap_or(0) + unknown);
-                bucket["usageUnknown"] =
-                    json!(bucket["usageUnknown"].as_i64().unwrap_or(0) + unknown);
-            }
+              'completeness',completeness,'priceCompleteness',CASE WHEN price_unknown=0 THEN 'complete' ELSE 'partial' END),
+            json_object('kind',NULLIF(outcome,''),'failure',NULLIF(failure,'')),
+            day_epoch-?,usage_unknown,requests
+        FROM usage_daily WHERE {}",detail.sql(),archive.sql()))?;
+    let mut values = detail.values;
+    values.push(offset.into());
+    values.extend(archive.values);
+    let mut daily = BTreeMap::<i64, DayTotals>::new();
+    let mut cursor = statement.query(params_from_iter(&values))?;
+    while let Some(row) = cursor.next()? {
+        let at = day.start(row.get(2)?);
+        let bucket = daily.entry(at).or_default();
+        let sample = Sample::read(row)?;
+        let requests = row.get(4)?;
+        bucket.totals.record_totals(at, &sample, requests)?;
+        if let Some(reason) = sample.outcome.failure {
+            *bucket.failures.entry(reason.to_owned()).or_default() += requests;
+        }
+        if row.get::<_, bool>(3)? {
+            let reason = sample.outcome.failure.unwrap_or("unspecified");
+            *bucket.unknown.entry(reason.to_owned()).or_default() += requests;
         }
     }
     let rejected = Predicate::usage(query, true, true, now);
@@ -120,17 +113,25 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
         "SELECT ((at_epoch+?1)/86400*86400-?1),COUNT(*) FROM request_diagnostics WHERE {sql} GROUP BY 1"),
         &values, |row| Ok((row.get(0)?, row.get(1)?)))?.into_iter().collect();
     let empty = metrics(None, 0)?;
-    let buckets: Vec<_> = (query.start..query.end).step_by(DAY as usize).map(|at| {
-        let mut value = daily.remove(&at).unwrap_or_else(|| json!({
-            "atUnixSeconds": at, "requests": 0, "succeeded": 0, "failed": 0,
-            "cancelled": 0, "failures": {}, "unknownReasons": {}, "usageUnknown": 0, "metrics": empty,
-        }));
-        value["recordedRejections"] = json!(rejections.get(&at).copied().unwrap_or(0));
-        value
-    }).collect();
+    let buckets: Vec<_> = (query.start..query.end)
+        .step_by(DAY as usize)
+        .map(|at| {
+            let bucket = daily.remove(&at).unwrap_or_default();
+            let totals = bucket.totals;
+            json!({
+                "atUnixSeconds": at, "requests": totals.requests, "succeeded": totals.succeeded,
+                "failed": totals.failed, "cancelled": totals.cancelled,
+                "metrics": if totals.requests==0 {empty.clone()} else {totals.metrics()},
+                "failures": bucket.failures, "unknownReasons": bucket.unknown,
+                "usageUnknown": bucket.unknown.values().sum::<i64>(),
+                "recordedRejections": rejections.get(&at).copied().unwrap_or(0)
+            })
+        })
+        .collect();
     Ok(json!({
         "businessDay": day.document(), "timezone": day.timezone(),
         "days": (query.end - query.start) / DAY, "buckets": buckets,
+        "lastDayFirstToken":crate::performance::latest_tokens(db,query,now)?,
     }))
 }
 
@@ -225,60 +226,100 @@ pub(crate) fn keys(
     let start = day.start(now);
     let end = start + DAY;
     let token_usages = key_token_usages(db, start, day)?;
-    let today = "a.created_at_epoch>=?1 AND a.created_at_epoch<?2";
-    let outcome = "json_extract(a.outcome_json,'$.kind')";
-    let active = "COALESCE(json_extract(a.usage_json,'$.nativeImages'),0)!=1";
-    let lifetime_rollup = "(SELECT MAX(last_used_epoch) FROM usage_daily d WHERE d.key_id=k.id)";
-    let document = rows(db, &format!("
-        SELECT k.id,json_extract(k.metadata_json,'$.principal'), json_extract(k.metadata_json,'$.displayName'),
+    // Aggregate the time range first. Joining every retained row to its key
+    // before the date checks makes a one-day overview scale with all history.
+    let query = format!("
+        WITH today AS (
+          SELECT key_id,COUNT(*) admitted,
+            COUNT(*) FILTER (WHERE json_extract(outcome_json,'$.kind')='failed') failed,
+            COUNT(*) FILTER (WHERE json_extract(outcome_json,'$.kind')='succeeded') succeeded,
+            COUNT(*) FILTER (WHERE json_extract(outcome_json,'$.kind')='cancelled') cancelled,
+            COUNT(*) FILTER (WHERE state!='settled') pending,
+            COUNT(*) FILTER (WHERE state='intent') active,
+            SUM({PRICE}) estimated,
+            COUNT({PRICE}) FILTER (WHERE {PRICE_INCOMPLETE}=0) priced,
+            SUM({TEXT_INPUT}) input,SUM({TEXT_CACHE}) cached,
+            COUNT(*) FILTER (WHERE usage_json IS NULL OR json_extract(usage_json,'$.nativeImages')=1
+                OR json_extract(usage_json,'$.completeness')!='complete') missing,
+            SUM(json_extract(usage_json,'$.images')) images,
+            MIN(created_at_epoch) first, MAX(created_at_epoch) last
+          FROM attempts INDEXED BY attempts_created
+          WHERE created_at_epoch>=?1 AND created_at_epoch<?2 GROUP BY key_id
+        )
+        SELECT k.id,json_extract(k.metadata_json,'$.principal'),json_extract(k.metadata_json,'$.displayName'),
           json_extract(k.metadata_json,'$.enabled'),
-          COUNT(CASE WHEN {today} THEN 1 END),
-          COUNT(CASE WHEN {today} AND {outcome}='failed' THEN 1 END),
-          COUNT(CASE WHEN {today} AND {outcome}='succeeded' THEN 1 END),
-          COUNT(CASE WHEN {today} AND {outcome}='cancelled' THEN 1 END),
-          COUNT(CASE WHEN {today} AND a.state!='settled' THEN 1 END),
-          COUNT(CASE WHEN {today} AND a.state='intent' THEN 1 END),
-          SUM(CASE WHEN {today} THEN {PRICE} END),
-          COUNT(CASE WHEN {today} AND COALESCE(json_extract(a.usage_json,'$.priceCompleteness'),
-            json_extract(a.usage_json,'$.completeness'),'unavailable')='complete' THEN {PRICE} END),
-          SUM(CASE WHEN {today} AND {active} THEN json_extract(a.usage_json,'$.inputTokens') END),
-          SUM(CASE WHEN {today} AND {active} THEN json_extract(a.usage_json,'$.cachedTokens') END),
-          COUNT(CASE WHEN {today} AND (a.usage_json IS NULL OR json_extract(a.usage_json,'$.nativeImages')=1
-             OR json_extract(a.usage_json,'$.completeness')!='complete') THEN 1 END),
-          SUM(CASE WHEN {today} THEN json_extract(a.usage_json,'$.images') END),
-          MIN(CASE WHEN {today} THEN a.created_at_epoch END),MAX(CASE WHEN {today} THEN a.created_at_epoch END),
-          CASE WHEN MAX(a.created_at_epoch) IS NULL THEN {lifetime_rollup}
-            WHEN {lifetime_rollup} IS NULL THEN MAX(a.created_at_epoch)
-            ELSE MAX(MAX(a.created_at_epoch),{lifetime_rollup}) END,
-          json_extract(k.metadata_json,'$.revision'),COALESCE(json_extract(k.metadata_json,'$.fastMode'),0)
-        FROM managed_keys k LEFT JOIN attempts a ON a.key_id=k.id
+          COALESCE(t.admitted,0),COALESCE(t.failed,0),COALESCE(t.succeeded,0),COALESCE(t.cancelled,0),
+          COALESCE(t.pending,0),COALESCE(t.active,0),t.estimated,COALESCE(t.priced,0),
+          t.input,t.cached,COALESCE(t.missing,0),t.images,t.first,t.last,
+          (SELECT MAX(last_used_epoch) FROM usage_daily d WHERE d.key_id=k.id),
+          json_extract(k.metadata_json,'$.revision'),COALESCE(json_extract(k.metadata_json,'$.fastMode'),0),
+          EXISTS(SELECT 1 FROM attempts a WHERE a.key_id=k.id)
+        FROM managed_keys k LEFT JOIN today t ON t.key_id=k.id
         WHERE ?3 OR json_extract(k.metadata_json,'$.archivedAtUnixSeconds') IS NULL
-        GROUP BY k.id ORDER BY k.id LIMIT 257"), &[start.into(), end.into(), i64::from(include_archived).into()], |row| {
-        let id: String = row.get(0)?;
-        let token = token_usages.get(&id);
-        let admitted = row.get::<_, i64>(4)?;
-        let estimated = metric(row, 10)?;
-        let complete_prices = row.get::<_, i64>(11)?;
-        Ok(json!({
-            "keyID": id, "principal": row.get::<_, Option<String>>(1)?, "displayName": row.get::<_, Option<String>>(2)?,
-            "enabled": row.get::<_, bool>(3)?, "admitted": admitted, "failed": row.get::<_, i64>(5)?,
-            "succeeded": row.get::<_, i64>(6)?, "cancelled": row.get::<_, i64>(7)?,
-            "pending": row.get::<_, i64>(8)?, "inFlight": row.get::<_, i64>(9)?,
-            "tokens": token.and_then(|v| v["tokens"].as_str()).unwrap_or("0"),
-            "tokenBreakdown": token.map(|v| v["breakdown"].clone()).unwrap_or_else(|| json!({"input": null, "output": null})),
-            "tokenUsageIncomplete": token.and_then(|v| v["incomplete"].as_bool()).unwrap_or(false),
-            "estimatedMicros": estimated, "priceUsageIncomplete": estimated.as_ref().map(|_| complete_prices < admitted),
-            "inputTokens": metric(row, 12)?, "cachedTokens": metric(row, 13)?,
-            "cacheUsageIncomplete": row.get::<_, i64>(14)? > 0, "images": metric(row, 15)?,
-            "firstUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(16)?,
-            "lastUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(17)?,
-            "lastUsedAtUnixSeconds": row.get::<_, Option<i64>>(18)?,
-            "revision": row.get::<_, Option<i64>>(19)?, "fastMode": row.get::<_, bool>(20)?,
-        }))
-    })?;
+        ORDER BY k.id LIMIT 257");
+    let usage = rows(
+        db,
+        &query,
+        &[start.into(), end.into(), i64::from(include_archived).into()],
+        |row| {
+            let id: String = row.get(0)?;
+            let token = token_usages.get(&id);
+            let admitted = row.get::<_, i64>(4)?;
+            let estimated = metric(row, 10)?;
+            let complete_prices = row.get::<_, i64>(11)?;
+            let document = json!({
+                "keyID": id, "principal": row.get::<_, Option<String>>(1)?, "displayName": row.get::<_, Option<String>>(2)?,
+                "enabled": row.get::<_, bool>(3)?, "admitted": admitted, "failed": row.get::<_, i64>(5)?,
+                "succeeded": row.get::<_, i64>(6)?, "cancelled": row.get::<_, i64>(7)?,
+                "pending": row.get::<_, i64>(8)?, "inFlight": row.get::<_, i64>(9)?,
+                "tokens": token.and_then(|v| v["tokens"].as_str()).unwrap_or("0"),
+                "tokenBreakdown": token.map(|v| v["breakdown"].clone()).unwrap_or_else(|| json!({"input": null, "output": null})),
+                "tokenUsageIncomplete": token.and_then(|v| v["incomplete"].as_bool()).unwrap_or(false),
+                "estimatedMicros": estimated, "priceUsageIncomplete": estimated.as_ref().map(|_| complete_prices < admitted),
+                "inputTokens": metric(row, 12)?, "cachedTokens": metric(row, 13)?,
+                "cacheUsageIncomplete": row.get::<_, i64>(14)? > 0, "images": metric(row, 15)?,
+                "firstUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(16)?,
+                "lastUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(17)?,
+                "revision": row.get::<_, Option<i64>>(19)?, "fastMode": row.get::<_, bool>(20)?,
+            });
+            let with_attempts = row.get::<_, bool>(21)?.then_some(id);
+            Ok((with_attempts, row.get::<_, Option<i64>>(18)?, document))
+        },
+    )?;
+    let mut usage = bounded(usage, 256)?;
+    // Visit the time/key covering index once, newest first. Skip never-used
+    // keys and stop as soon as every retained last use is known. Keep the
+    // later of this timestamp and the archive, including out-of-day activity.
+    let mut pending: HashMap<_, _> = usage
+        .iter_mut()
+        .filter_map(|(id, last, _)| Some((id.as_deref()?, last)))
+        .collect();
+    let mut latest = db.prepare(
+        "SELECT key_id,created_at_epoch FROM attempts WHERE created_at_epoch IS NOT NULL
+         ORDER BY created_at_epoch DESC",
+    )?;
+    let mut cursor = latest.query([])?;
+    while !pending.is_empty()
+        && let Some(row) = cursor.next()?
+    {
+        let id = row
+            .get_ref(0)?
+            .as_str()
+            .map_err(|_| crate::Error::Unavailable)?;
+        if let Some(last) = pending.remove(id) {
+            *last = (*last).max(Some(row.get(1)?));
+        }
+    }
+    let document: Vec<_> = usage
+        .into_iter()
+        .map(|(_, last, mut doc)| {
+            doc["lastUsedAtUnixSeconds"] = json!(last);
+            doc
+        })
+        .collect();
     Ok(json!({
         "startUnixSeconds": start, "endUnixSeconds": end, "businessDay": day.document(),
-        "timezone": day.timezone(), "keys": bounded(document, 256)?,
+        "timezone": day.timezone(), "keys": document,
     }))
 }
 
@@ -292,10 +333,7 @@ pub(crate) fn headroom(
     let mut capacities = Vec::new();
     if context.daily_requests.is_some() || context.daily_budget_micros.is_some() {
         let (requests, estimated) = db.query_row(
-            "SELECT COUNT(*),SUM(CASE WHEN json_extract(usage_json,'$.nativeImages')=1
-              AND json_extract(usage_json,'$.imageInputTokens') IS NULL AND json_extract(usage_json,'$.imageOutputTokens') IS NULL
-              THEN NULL ELSE json_extract(usage_json,'$.estimatedMicros') END)
-              FROM attempts WHERE created_at_epoch>=? AND created_at_epoch<?",
+            &format!("SELECT COUNT(*),SUM({PRICE}) FROM attempts WHERE created_at_epoch>=? AND created_at_epoch<?"),
             params![start, start + DAY], |row| Ok((metric(row, 0)?, metric(row, 1)?)),
         )?;
         for (name, current, limit) in [
@@ -325,7 +363,7 @@ pub(crate) fn headroom(
             "peak24Hours": current.max(row.get(2)?), "limit": 16, "blocking": true}))
     })?, 64)?;
     let unknown: i64 = db.query_row(
-        "SELECT COUNT(*) FROM attempts WHERE state='unknown' AND created_at_epoch<?",
+        "SELECT COUNT(*) FROM attempts INDEXED BY attempts_unknown_since WHERE state='unknown' AND created_at_epoch<?",
         [now],
         |row| row.get(0),
     )?;

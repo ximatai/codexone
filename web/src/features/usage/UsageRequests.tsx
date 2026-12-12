@@ -1,3 +1,4 @@
+import { clientLabel, transports } from "./diagnosis";
 import { usePrivacyMask } from "../../shared/privacy-mask";
 import { KeyName } from "../../shared/KeyName";
 import { Button, Text } from "@mantine/core";
@@ -63,6 +64,16 @@ export function UsageRequests({
                   }
                 </span>
                 <small>{row.model ?? "模型未记录"}</small>
+              </>
+            ),
+          },
+          {
+            id: "client",
+            title: "客户端 / 传输",
+            render: (row) => (
+              <>
+                <span>{clientLabel(row)}</span>
+                <small>{row.transport ? transports[row.transport] : "—"}</small>
               </>
             ),
           },

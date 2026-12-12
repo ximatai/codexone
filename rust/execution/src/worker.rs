@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use codexone_account_pool::{Health, PacingWaiters};
 use codexone_storage::{Database, bearer_digest};
@@ -122,12 +122,38 @@ pub enum GovernanceWork {
     Critical,
 }
 
+/// Independent pause owners. A restart clears both. Neither can release the other's hold.
+#[derive(Clone, Copy, Debug)]
+pub enum DrainOwner {
+    Admin,
+    Host,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrainStatus {
+    pub admin_paused: bool,
+    pub host_paused: bool,
+    pub pending: usize,
+}
+impl DrainStatus {
+    pub fn paused(self) -> bool {
+        self.admin_paused || self.host_paused
+    }
+}
+
 struct Gate {
+    admin_paused: bool,
+    host_paused: bool,
     sender: Option<SyncSender<Job>>,
     status: watch::Sender<ExecutionStatus>,
 }
 
 impl Gate {
+    fn paused(&self) -> bool {
+        self.admin_paused || self.host_paused
+    }
+
     fn status(&self) -> ExecutionStatus {
         *self.status.borrow()
     }
@@ -378,6 +404,8 @@ impl ExecutionService {
             },
             pool_enabled: matches!(options.identity, IdentitySource::Pool),
             gate: Mutex::new(Gate {
+                admin_paused: false,
+                host_paused: false,
                 sender: Some(sender),
                 status: watch::Sender::new(ExecutionStatus::Accepting),
             }),
@@ -386,7 +414,7 @@ impl ExecutionService {
             pacing: PacingWaiters::default(),
             capacity: capacity as u32,
             done: done_rx,
-            active: Mutex::new(HashMap::with_capacity(capacity as usize)),
+            active: Mutex::new(HashMap::with_capacity(capacity)),
             activity_revision: watch::channel(0).0,
             live_output: Mutex::new(VecDeque::new()),
             connections: Mutex::new(HashMap::new()),
@@ -419,6 +447,48 @@ impl ExecutionService {
 
     pub fn status(&self) -> ExecutionStatus {
         self.inner.gate().status()
+    }
+
+    pub fn paused(&self) -> bool {
+        self.inner.gate().paused()
+    }
+
+    /// Count finalization tickets until settlement, plus control requests which
+    /// use a cancellation registration but never own a ledger ticket.
+    pub fn drain_status(&self) -> DrainStatus {
+        let (admin_paused, host_paused) = {
+            let gate = self.inner.gate();
+            (gate.admin_paused, gate.host_paused)
+        };
+        let controls = self
+            .inner
+            .active()
+            .values()
+            .filter(|v| v.first_event.is_none())
+            .count();
+        DrainStatus {
+            admin_paused,
+            host_paused,
+            pending: self.outstanding() + controls,
+        }
+    }
+
+    /// Order the barrier with both intent commits and control registrations.
+    /// An already accepted command remains in effect if its caller disconnects.
+    pub async fn set_drain(&self, owner: DrainOwner, enabled: bool) -> Result<DrainStatus> {
+        let service = self.clone();
+        self.regular_command(true, false, true, false, move |_| {
+            {
+                let mut gate = service.inner.gate();
+                match owner {
+                    DrainOwner::Admin => gate.admin_paused = enabled,
+                    DrainOwner::Host => gate.host_paused = enabled,
+                }
+            }
+            service.inner.notify_activity();
+            Ok(service.drain_status())
+        })
+        .await
     }
 
     /// Optional work uses a read-only pressure sample outside the bounded writer queue.
@@ -571,8 +641,20 @@ impl ExecutionService {
         opening_attempt: bool,
         body: impl FnOnce(&mut Writer) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.regular_command(opening_attempt, !opening_attempt, false, false, body)
-            .await
+        let inner = self.inner.clone();
+        self.regular_command(
+            opening_attempt,
+            !opening_attempt,
+            false,
+            false,
+            move |writer| {
+                if opening_attempt && inner.gate().paused() {
+                    return Err(Error::MaintenanceRequired);
+                }
+                body(writer)
+            },
+        )
+        .await
     }
 
     async fn regular_command<T: Send + 'static>(
@@ -768,6 +850,23 @@ impl ExecutionService {
         self.submit_single_admission(ticket, move |tx, options, now_micros| {
             let now = now_micros.div_euclid(1_000_000);
             admission::admit_static(tx, options.day_offset, authorized, now)
+        })
+        .await
+    }
+
+    /// Inspect local dispatch state in one read transaction without reserving a ticket.
+    pub async fn route_preview(
+        &self,
+        input: RoutePreview,
+    ) -> Result<codexone_account_pool::Preview> {
+        if !self.inner.pool_enabled {
+            return Err(Error::Unauthorized);
+        }
+        self.command(true, move |writer| {
+            let now = writer.now_micros()?;
+            writer.reserve.check_admission()?;
+            let tx = writer.db.connection().unchecked_transaction()?;
+            admission::preview(&tx, &writer.health, writer.options.day_offset, &input, now)
         })
         .await
     }
@@ -980,12 +1079,16 @@ impl ExecutionService {
         if !self.inner.pool_enabled {
             return Err(Error::Unauthorized);
         }
+        let mut preparation = Duration::ZERO;
+        let mut queued = Duration::ZERO;
         loop {
             let ticket = self.admission_ticket()?;
+            let preparing = Instant::now();
             let PreparedPool {
                 routing,
                 candidates,
             } = prepare().await?;
+            preparation += preparing.elapsed();
             if candidates.len() > 64 {
                 return Err(Error::InvalidCommand);
             }
@@ -994,6 +1097,7 @@ impl ExecutionService {
                 .map(|(dispatch, _)| dispatch.clone())
                 .collect();
             let request = request.clone();
+            let waiting = Instant::now();
             let admission = self
                 .submit_admission(ticket, move |tx, options, health, now_micros| {
                     admission::admit_pool(
@@ -1008,7 +1112,9 @@ impl ExecutionService {
                 })
                 .await?;
             match admission {
-                ControlFlow::Continue(execution) => {
+                ControlFlow::Continue(mut execution) => {
+                    execution.metrics.preparation_milliseconds = Some(duration_ms(preparation));
+                    execution.metrics.queue_milliseconds += duration_ms(queued);
                     let owner = &execution.admission().owner;
                     let (_, payload) = candidates
                         .into_iter()
@@ -1021,13 +1127,18 @@ impl ExecutionService {
                 ControlFlow::Break(delay) => {
                     drop(candidates);
                     self.inner.pacing.wait(delay).await?;
+                    queued += waiting.elapsed();
                 }
             }
         }
     }
 
     fn admission_ticket(&self) -> Result<OwnedSemaphorePermit> {
-        match self.status() {
+        let gate = self.inner.gate();
+        if gate.paused() {
+            return Err(Error::MaintenanceRequired);
+        }
+        match gate.status() {
             ExecutionStatus::Accepting => {}
             ExecutionStatus::Failed => return Err(Error::StorageUnavailable),
             _ => return Err(Error::Closed),
@@ -1068,7 +1179,9 @@ impl ExecutionService {
         + 'static,
     ) -> Result<ControlFlow<Duration, Execution>> {
         let service = self.clone();
+        let enqueued = Instant::now();
         self.command(true, move |writer| {
+            let queue_milliseconds = duration_ms(enqueued.elapsed());
             writer.reserve.check_admission()?;
             let tx = writer.db.begin_immediate()?;
             let now_micros = (writer.options.clock)();
@@ -1098,6 +1211,10 @@ impl ExecutionService {
             // If the admission future is cancelled after commit, dropping the undelivered
             // lease transfers finalization to the worker just like any other cancellation.
             Ok(ControlFlow::Continue(Execution {
+                metrics: ExecutionMetrics {
+                    queue_milliseconds,
+                    ..Default::default()
+                },
                 service,
                 admission,
                 ticket: Some(ticket),
@@ -1227,7 +1344,12 @@ impl Drop for ControlAccount {
     }
 }
 
+fn duration_ms(duration: Duration) -> i64 {
+    duration.as_millis().min(i64::MAX as u128) as i64
+}
+
 pub struct Execution {
+    metrics: ExecutionMetrics,
     service: ExecutionService,
     admission: Admission,
     ticket: Option<OwnedSemaphorePermit>,
@@ -1238,6 +1360,18 @@ pub struct Execution {
 }
 
 impl Execution {
+    /// An established socket was reused iff there was no setup for this turn.
+    pub fn note_connection(&mut self, setup: Option<Duration>) {
+        self.metrics.connection_reused = Some(setup.is_none());
+        self.metrics.connect_milliseconds = setup.map(duration_ms);
+    }
+
+    pub fn note_http_fallback(&mut self) {
+        self.metrics.http_fallback = true;
+        self.metrics.connection_reused = None;
+        self.metrics.connect_milliseconds = None;
+    }
+
     pub fn admission(&self) -> &Admission {
         &self.admission
     }
@@ -1445,11 +1579,19 @@ impl Execution {
                 let mut updated = Outcome::new(Some(failure), at);
                 if let Some(previous) = outcome {
                     updated.first_event_milliseconds = previous.first_event_milliseconds;
+                    updated.first_token_milliseconds = previous.first_token_milliseconds;
+                    updated.first_text_milliseconds = previous.first_text_milliseconds;
                     updated.total_milliseconds = previous.total_milliseconds;
                     updated.actual_service_tier = previous.actual_service_tier;
                 }
                 outcome = Some(updated);
             }
+        }
+        if self.admission.client.is_some()
+            && let Some(result) = &mut outcome
+        {
+            self.metrics.dispatch_started = self.dispatched;
+            result.metrics = Some(std::mem::take(&mut self.metrics));
         }
         let attempt_for_job = attempt.clone();
         let queued = self.service.inner.enqueue(

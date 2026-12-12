@@ -1,6 +1,8 @@
 //! Read-only management usage reports for the v19 ledger.
 
+mod aggregate;
 mod attention;
+mod breakdown;
 mod clients;
 pub use clients::{DataClient, DataClients};
 mod history;
@@ -147,6 +149,7 @@ pub struct Usage {
 enum Endpoint {
     History,
     Performance,
+    Breakdown,
     Daily,
     InFlight,
     Options,
@@ -159,6 +162,7 @@ impl Endpoint {
     fn at(path: &str) -> Option<Self> {
         Some(match path.trim_end_matches('/') {
             "/api/usage" => Self::History,
+            "/api/usage/breakdown" => Self::Breakdown,
             "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
             "/api/usage/in-flight" => Self::InFlight,
@@ -217,6 +221,13 @@ impl Usage {
                 let query = Query::parse(raw)?;
                 self.reader
                     .read(move |db| history::report(db, &query, day, now))
+                    .await
+            }
+            Endpoint::Breakdown => {
+                let (query, by) = Query::parse_parameters(raw, true)?;
+                let by = by.ok_or(Error::Invalid)?;
+                self.reader
+                    .read(move |db| breakdown::report(db, &query, now, &by))
                     .await
             }
             Endpoint::Performance => {

@@ -5,14 +5,14 @@ use crate::{DAY, Error, Result, query::Query};
 
 pub const TEXT_INPUT: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.inputTokens') END";
 pub const TEXT_OUTPUT: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.outputTokens') END";
-const TEXT_CACHE: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.cachedTokens') END";
+pub const TEXT_CACHE: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.cachedTokens') END";
 pub const PRICE: &str = "CASE WHEN json_extract(usage_json,'$.priceCompleteness')='unavailable' THEN NULL
     WHEN json_extract(usage_json,'$.nativeImages')=1 AND json_extract(usage_json,'$.imageInputTokens') IS NULL
     AND json_extract(usage_json,'$.imageOutputTokens') IS NULL AND json_extract(usage_json,'$.svgInputTokens') IS NULL
     AND json_extract(usage_json,'$.svgOutputTokens') IS NULL THEN NULL ELSE json_extract(usage_json,'$.estimatedMicros') END";
 pub const PRICE_INCOMPLETE: &str = "CASE WHEN COALESCE(json_extract(usage_json,'$.priceCompleteness'),json_extract(usage_json,'$.completeness'),'unavailable')='complete' THEN 0 ELSE 1 END";
 
-const METRIC_KEYS: [&str; 12] = [
+pub(crate) const METRIC_KEYS: [&str; 12] = [
     "inputTokens",
     "outputTokens",
     "cachedTokens",
@@ -145,8 +145,12 @@ impl Predicate {
                 query.end,
             );
         }
+        // Both key IDs and their parameters are TEXT. SQLite's unary + keeps
+        // the comparison but rules out the key/window index, which would visit
+        // the key's entire history even for a single page of one hour. Let the
+        // planner choose between the time and active-state indexes instead.
         for (value, admitted, rejected) in [
-            (&query.key, "key_id=?", "key_id=?"),
+            (&query.key, "+key_id=?", "key_id=?"),
             (
                 &query.model,
                 "json_extract(admission_json,'$.model')=?",
@@ -170,6 +174,34 @@ impl Predicate {
         ] {
             if let Some(value) = value {
                 p.bind(if diagnostic { rejected } else { admitted }, value.clone());
+            }
+        }
+        // Pre-admission diagnostics have no trustworthy account or transport metadata.
+        for (value, term) in [
+            (
+                &query.client,
+                "json_extract(admission_json,'$.client.kind')=?",
+            ),
+            (
+                &query.client_version,
+                "json_extract(admission_json,'$.client.version')=?",
+            ),
+            (&query.account, "identity=?"),
+            (
+                &query.transport,
+                "json_extract(admission_json,'$.client.transport')=?",
+            ),
+            (
+                &query.fault,
+                "COALESCE(json_extract(outcome_json,'$.fault'),json_extract(outcome_json,'$.failure'))=?",
+            ),
+        ] {
+            if let Some(value) = value {
+                if diagnostic {
+                    p.terms.push("0");
+                    break;
+                }
+                p.bind(term, value.clone());
             }
         }
         if diagnostic {

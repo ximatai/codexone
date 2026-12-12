@@ -8,11 +8,13 @@ CodexOne 是用 Rust 编写的个人自托管网关。把自己的 ChatGPT/Codex
 
 - **管理账号和设备。** 在管理台授权自己的订阅账号、查看剩余额度，为每枚 Key 配置可用模型、视觉输入、图片生成和并发上限。
 - **接入 Codex CLI 和 Desktop。** 网关支持 Responses HTTP/SSE 和 WebSocket，能转发工具调用、图片生成和参考图编辑。上游可能已执行的请求不会自动重放。[客户端兼容范围](docs/reference/compatibility.md)
-- **看清用量。** 按设备查看请求数、成功与失败、token 用量和估算费用。费用按本地配置的模型费率计算；缺失用量会标记为未知。
+- **调度账号池。** 选择均衡、最早重置优先或主备策略。用某个 Key 和模型模拟新请求，查看哪些账号可选、哪些需要等待。
+- **查看用量与性能。** 按客户端、账号和模型比较请求量、首 Token 延迟和输出速率，查看失败原因。费用按本地配置的模型费率估算，缺失用量标记为未知。
+- **维护网关。** 从管理台暂停新请求，查看在途执行和最近备份校验。标准 Compose 安装可用[维护工具](docs/guide/backup-upgrade.md)切换兼容镜像。
 
 ## 管理界面
 
-以下截图由当前管理台使用合成数据渲染。首页能看到今天哪些设备在使用网关，以及订阅额度何时重置。
+以下截图来自开发分支，使用合成数据。首页汇总今天的成功率、首 Token P95 和设备用量，也能查看订阅额度何时重置。安装正式版时，请以该版本的[发布说明](CHANGELOG.md)为准。
 
 ![服务概览，展示各设备今日请求、用量占比与订阅额度](docs/assets/overview.png)
 
@@ -22,10 +24,10 @@ CodexOne 是用 Rust 编写的个人自托管网关。把自己的 ChatGPT/Codex
 
 ## 安装
 
-正式镜像面向 **Linux amd64**。服务器需要 Docker Engine、Compose v2、Python 3 和本地磁盘。使用发布页中同一版本的源码包和镜像，源码包提供安装脚本，无需编译 Rust。以下以正式版 v1.26.61 为例。
+正式镜像面向 **Linux amd64**。服务器需要 Docker Engine、Compose v2、Python 3 和本地磁盘。使用发布页中同一版本的源码包和镜像，源码包提供安装脚本，无需编译 Rust。以下以正式版 v1.26.64 为例。
 
 ```sh
-VERSION=1.26.61
+VERSION=1.26.64
 RELEASE="https://github.com/ximatai/codexone/releases/download/v$VERSION"
 curl -fLO "$RELEASE/codexone-$VERSION-source.tar.gz"
 curl -fLO "$RELEASE/SHA256SUMS"

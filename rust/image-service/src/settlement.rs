@@ -72,6 +72,10 @@ pub(crate) fn outcome(
         });
     let millis = |at: Instant| at.saturating_duration_since(started).as_millis() as i64;
     let mut outcome = Outcome::new(failure, now);
+    outcome.fault = error.and_then(|error| {
+        let (code, kind) = error.provider_codes();
+        codexone_execution::Fault::provider(error.code, code, kind)
+    });
     outcome.first_event_milliseconds = evidence.first_event_at.map(millis);
     outcome.total_milliseconds = Some(millis(Instant::now()));
     outcome.actual_service_tier = evidence.actual_service_tier.clone();

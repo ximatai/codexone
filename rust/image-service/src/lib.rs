@@ -326,6 +326,9 @@ impl<'a> ImageService<'a> {
         };
         match result {
             Ok(exchange) => {
+                if let Some(duration) = exchange.connect_duration() {
+                    execution.note_connection(Some(duration));
+                }
                 session.exchange = Some(exchange);
                 Ok(session)
             }

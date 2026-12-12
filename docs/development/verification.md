@@ -8,7 +8,7 @@
 python3 scripts/check_docs.py
 ```
 
-检查稳定文档入口、本地文件链接及变更任务结构，不锁定业务目录或某个活动提案名。检查时跳过 node_modules 和构建产物。不检查 Markdown anchor、远端 URL、协议语义或代码。通过只代表基础文档结构有效。
+检查稳定文档入口、本地文件链接和变更任务结构。Git 工作区检查已跟踪文件和未被忽略的新文件，公开文档不能链接到被忽略的本机文件。空目录不算活动提案。无 Git 的源码包按实际文件检查。检查时跳过 node_modules 和构建产物。不检查 Markdown anchor、远端 URL、协议语义或代码。通过只代表基础文档结构有效。
 
 ## 按业务风险选择验证
 
@@ -52,7 +52,7 @@ Rust 按 Cargo crate 运行单元和集成测试，网关还包含托管进程�
 
 前端使用 Vitest + Testing Library 测状态/校验和重试，Playwright 测真实浏览器的桌面/移动流程；浏览器测试可拦截合成 API。`scripts/verify.sh` 组合边界、格式、构建、各层测试；支持只验证后端或前端；浏览器项目区分配套 Chromium 与本机 Chrome，新建临时上下文，避免依赖用户浏览数据。设置 `PW_TEST_CONNECT_WS_ENDPOINT` 时 Playwright 与 `web/scripts` 的实际界面脚本改为连接外部浏览器（`web/scripts/browser-server.mjs` 启动），供无法启动 Chrome 的 macOS 沙箱贡献者使用。依赖安装、浏览器准备和运行命令见贡献指南，CI 使用锁文件，测试默认不读账号/外部上游。
 
-默认客户端候选出口通过verify.sh的显式--client入口提供固定客户端路径及版本，缺少客户端或版本不符必须失败；不能以普通后端CI通过代替。脚本新建私有CODEX_HOME/空工作区、loopback合成身份及实际trial_provider序列化，分别验证默认内置目录/显式受信目录、文本三轮/工具往返/压缩续接与三种传输；断言客户端完成、实际传输无回退、上游次数与持久账本。默认路径通过--require-lite要求实际覆盖Lite工具包（可在WS预热中出现）。仅未支持web_search显式关闭，压缩场景显式降低阈值；不读取个人登录或修改个人配置。这是固定CLI合成兼容证据，不能替代Desktop UI或真实提供者。
+默认客户端候选出口通过verify.sh的显式--client入口提供固定客户端路径及版本，缺少客户端或版本不符必须失败；不能以普通后端CI通过代替。脚本新建私有CODEX_HOME/空工作区、loopback合成身份及实际trial_provider序列化，分别验证默认内置目录/显式受信目录、文本三轮/工具往返/压缩续接与三种传输；断言客户端完成、实际传输无回退、上游次数与持久账本。普通文本三轮还检查持久化的 `exec` 分类、点分数字版本和 HTTP、桥接、原生 WS 入口是否与实际客户端一致。默认路径通过--require-lite要求实际覆盖Lite工具包（可在WS预热中出现）。仅未支持web_search显式关闭，压缩场景显式降低阈值；不读取个人登录或修改个人配置。这是固定CLI合成兼容证据，不能替代Desktop UI或真实提供者。
 
 另可显式选择 `--transport fallback --scenario tools`，在客户端开启 WS、合成网关仅提供 HTTP 的条件下核对同一工具轮的两次生成均走 HTTP，并核对真实写入次数及结算。另有 `--transport session-fallback --catalog default --scenario text`。本地测试入口对 WS 握手返回 426，固定客户端通过同一个 App Server 线程发三轮，断言首次 HTTP 成功后没有额外 WS 握手，并逐轮核对发往上游的有序用户和助手历史、客户端收到的助手回复、上游调用次数和每笔结算的用量。两项均不验证跨进程恢复后的传输策略。
 
@@ -89,6 +89,24 @@ npm --prefix web run test:e2e -- admin-live-real --workers=1 --grep @visual
 ```
 
 `scripts/verify_tls_proxy.py` 使用临时 CA、独立 Nginx prefix/端口及合成管理身份，实际验证管理 WSS 快照、退出登录关闭、精确 Host/Origin/路径/认证和监听面隔离。它只在临时代理删除 live upgrade 路径来验证旧模板仍可提供 HTTPS 管理，再恢复配置；分别以 30/60 秒 read idle 维持同一条连接越过窗口，响应心跳并验证双向控制帧。期间有 freshness 消息，不能声称只靠 ping 保活。`--browser` 另运行 Chrome 直连 HTTPS 的登录、实时连接、Key 创建/禁用/刷新及退出；只允许该临时证书的 SPKI，不改系统信任或绕过 Host/Origin。全部为合成接口检查，不代表已部署代理或真实提供者验收。
+
+## 大窗口用量核对
+
+用优化构建执行 `python3 scripts/test_usage_window.py --binary "$BINARY" --rows 100000`。默认 20,000 条，可选 10,001 至 100,000 条。脚本启动回环管理面和合成上游，在独立临时 v19 账本中按真实请求结构生成测试数据，批量写入后执行检查点，避免把 WAL 压力当成慢查询。它核对区间全量、61 个客户端版本的分组与合并、筛选、最近 10,000 条性能样本的 P95，以及按导出上限读取的 100 页顺序。不会连接已有安装。
+
+另可用 `python3 scripts/test_usage_history.py --binary "$BINARY"` 检查长期明细。脚本在独立临时库中分批生成同一 Key 分布在 84 天内的 100 万条精简记录。建议运行前为临时目录留出 3 GiB 可用空间。它核对 1、7、31 天的汇总、首事件 P95、分组、分页和单日 Key 用量，再向本机合成上游发送请求，确认首页同时更新日趋势和 Key 数据。
+
+单次输出包含 HTTP 状态与墙钟耗时。遇到 429 时先核对本机负载、存储压力和读取预算。对照优化结果时使用相同数据量与平台，不把本机数字当作线上容量承诺。
+
+## 本机 Compose 升级演练
+
+`python3 scripts/verify_upgrade.py` 在合成 Docker 边界上检查失败处理。要实测 v1.26.64 到带排空接口的兼容版本，先在本机备好已核验的两个 Linux amd64 镜像。`PREVIOUS` 使用旧版的 GHCR 摘要引用或不可变本地镜像 ID，`CANDIDATE_ID` 使用带有效版本与提交元数据的本地镜像 ID。两个镜像都需要 schema v19。
+
+```sh
+python3 scripts/test_compose_upgrade.py --previous "$PREVIOUS" --image "$CANDIDATE_ID"
+```
+
+演练要求本地 Unix socket Docker Engine 与 Compose。脚本为每个实例独立初始化安装目录，临时模板使用 `network_mode: none`，通过容器内回环访问健康和管理接口。先核对空池拒绝升级前检查，再用合成身份验证旧版停流确认、备份自检、切换、已有暂停保护、排空与同卷回退。随后只更改候选容器的内部数据端口，确认候选实例已经运行且预期端口的就绪检查失败。工具应排空该实例，切回原镜像，恢复原清单，保留 Key 和上一次成功切换记录，并以非零状态报告升级失败。演练结束时只清理本次创建的 Compose 项目与核对过归属的卷。宿主网络、原生平台和真实订阅另行验证。
 
 ## 独立镜像内存测量
 
@@ -139,7 +157,7 @@ python3 scripts/check_ci.py
 
 分片清单在 `scripts/backend_shards.json`，按实测耗时分配；`verify.sh` 保留完整调用顺序，自检要求其中每个脚本恰好归属一个分片。新增后端检查时两处一起更新。
 
-前端使用含浏览器/系统库的官方 Playwright Noble 镜像，不在每次运行时 apt/download 浏览器；镜像 tag 必须与 package-lock 中的 Playwright 版本一致，并固定 registry digest。e2e 用严格端口的 Vite preview 服务生产 dist；完整入口只构建一次，单独跑 e2e 前须 build，见[贡献指南](../../CONTRIBUTING.md)。
+前端使用含浏览器/系统库的官方 Playwright Noble 镜像，不在每次运行时 apt/download 浏览器；镜像 tag 必须与 package-lock 中的 Playwright 版本一致，并固定 registry digest。Playwright 用严格端口的 Vite preview 提供生产构建，并关闭预览服务的开发代理。合成页面由测试拦截接口请求，真实网关用例直连独立的临时网关。完整入口只构建一次，单独跑 e2e 前须 build，见[贡献指南](../../CONTRIBUTING.md)。
 
 Dependabot 每周检查 Actions、npm 和 Docker 更新。Playwright npm 更新 PR 需维护者从 MCR 核验对应 tag 的 digest，同时更新 Verify 的镜像 tag/digest；`check_ci.py` 拦截版本偏离。Rust 工具链更新需同步 Dockerfile、Verify 和开发容器；TLS harness 的 runtime pin 同步 Dockerfile runtime，Release 缓存随 Dockerfile/workflow 的组合 hash 失效；Actions 更新不能替代容器 pin 的维护。所有更新仍须通过相关验证。
 

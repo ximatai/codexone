@@ -76,6 +76,7 @@ fn response(id: &str) -> ObjectBinding {
 
 fn request(attempt: &str, previous_response_id: Option<&str>) -> StaticAdmissionRequest {
     StaticAdmissionRequest {
+        client: None,
         attempt: attempt.into(),
         request_id: Some(format!("request-{attempt}")),
         model: "synthetic-text".into(),

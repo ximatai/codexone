@@ -41,6 +41,11 @@ impl ImageError {
         }
     }
 
+    pub fn provider_codes(&self) -> (Option<&str>, Option<&str>) {
+        let field = |key: &str| self.provider_error.as_ref()?.get(key)?.as_str();
+        (field("code"), field("type"))
+    }
+
     pub(crate) fn input(status: u16, code: &'static str) -> Self {
         Self::new(status, code, ExecutionOutcome::NotDispatched)
     }

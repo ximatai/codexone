@@ -28,6 +28,10 @@ pub struct BackupObservation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_success_unix_seconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verification_unix_seconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verification_succeeded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_failure_unix_seconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<BackupFailure>,
@@ -89,6 +93,13 @@ impl BackupStatus {
 
     fn cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn verification(&self, succeeded: bool) {
+        self.update(|status| {
+            status.last_verification_unix_seconds = now().ok();
+            status.last_verification_succeeded = Some(succeeded);
+        });
     }
 
     fn failure(&self, failure: BackupFailure) {
@@ -189,12 +200,16 @@ impl OnlineBackup {
                     status.skipped_pressure = Some(skipped);
                 });
             } else {
-                self.status.failure(match error {
+                let failure = match error {
                     Error::Database(DatabaseError::StoragePressure) => {
                         BackupFailure::InsufficientSpace
                     }
                     _ => phase,
-                });
+                };
+                if failure == BackupFailure::VerificationFailed {
+                    self.status.verification(false);
+                }
+                self.status.failure(failure);
             }
             if !self.status.cancelled() {
                 let _ = self.refresh_inventory();
@@ -236,6 +251,8 @@ impl OnlineBackup {
         let manifest =
             snapshot::verify_backup_checked(&partial, self.protection.as_deref(), check)?;
         check.run()?;
+        self.status.verification(true);
+        *phase = BackupFailure::SnapshotFailed;
         fs::rename(&partial, self.root.join(name))?;
         files::sync_directory(&self.root)?;
         self.status.update(|status| {
@@ -422,6 +439,13 @@ mod tests {
             status.observation().last_failure,
             Some(BackupFailure::RetentionFailed)
         );
+        assert_eq!(status.observation().last_verification_succeeded, Some(true));
+        assert!(
+            status
+                .observation()
+                .last_verification_unix_seconds
+                .is_some()
+        );
         assert_eq!(status.observation().retained_count, RETAINED_BUNDLES + 1);
         assert!(oldest.is_dir());
         drop(inspecting);
@@ -447,6 +471,8 @@ mod tests {
         assert_eq!(document["enabled"], true);
         assert_eq!(document["retainedCount"], RETAINED_BUNDLES);
         assert_eq!(document["skippedPressure"], "degraded");
+        assert!(document.get("lastVerificationSucceeded").is_none());
+        assert!(document.get("lastVerificationUnixSeconds").is_none());
         assert!(document.get("lastFailure").is_none());
         assert!(partial.is_dir());
 

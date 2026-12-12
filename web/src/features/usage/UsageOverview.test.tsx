@@ -17,6 +17,7 @@ vi.mock("./api", async (original) => ({
   ...(await original<typeof api>()),
   fetchUsage: vi.fn(),
   fetchPerformance: vi.fn(),
+  fetchBreakdown: vi.fn().mockResolvedValue([]),
   fetchUsageOptions: vi.fn(),
 }));
 afterEach(() => {
@@ -31,9 +32,9 @@ function setup() {
   });
   vi.mocked(api.fetchUsage).mockResolvedValue(api.parseUsage(reportFixture()));
 }
-it("preserves lower-bound evidence and the applied filter on failed reads, then supports retry and cursor navigation", async () => {
+it("preserves lower-bound evidence and unresolved lifetime usage in the summary", async () => {
   setup();
-  const view = render(
+  render(
     <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,
   );
   expect(await screen.findAllByText("≥ 10,000,000,000,000,001")).toHaveLength(
@@ -44,6 +45,18 @@ it("preserves lower-bound evidence and the applied filter on failed reads, then 
   expect(
     screen.getByText(/待核对占用（预估）（不受其他筛选影响）/),
   ).toHaveTextContent("3 待核对");
+});
+it("keeps the last successful page and applied filters on failure, then retries from page one", async () => {
+  setup();
+  render(
+    <UsageOverview
+      view="records"
+      selection={null}
+      paused={false}
+      onUnauthorized={vi.fn()}
+    />,
+  );
+  await screen.findByText("第 1 页");
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   await screen.findByText("第 2 页");
   expect(api.fetchUsage).toHaveBeenLastCalledWith(
@@ -65,13 +78,13 @@ it("preserves lower-bound evidence and the applied filter on failed reads, then 
   expect(appliedFilters).toHaveTextContent("全部 Key · 上次成功快照");
   expect(appliedFilters).not.toHaveTextContent("beta");
   expect(appliedFilters).not.toHaveTextContent("压缩");
+  expect(screen.getByText("第 2 页")).toBeVisible();
   expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
   fireEvent.click(screen.getByText("查询用量"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(appliedFilters).toHaveTextContent("beta");
   expect(screen.getByText("第 1 页")).toBeVisible();
   expect(appliedFilters).toHaveTextContent("压缩");
-  view.unmount();
 });
 it("aborts stale ownership on Key selection, pause and unmount, and clears private data on unauthorized", async () => {
   setup();
@@ -579,6 +592,7 @@ function EchoingOverview({
   useEffect(() => setShown(view), [view]);
   return (
     <UsageOverview
+      view="records"
       initialFilters={shown.filters}
       requestedPage={shown.page}
       selection={null}
@@ -717,9 +731,13 @@ it("loads comparisons on demand for the report window and masks account names", 
     totalMedian: null,
     rateSamples: 0,
     rateMedian: null,
+    generationSamples: 0,
+    generationMedian: null,
   };
   vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
     truncated: false,
+    intervalSeconds: 3600,
+    trend: [],
     overall: group,
     models: { count: 1, rows: [{ ...group, name: "comparison-model" }] },
     accounts: { count: 1, rows: [{ ...group, name: "accttest" }] },
@@ -729,7 +747,7 @@ it("loads comparisons on demand for the report window and masks account names", 
       <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />
     </PrivacyMask.Provider>,
   );
-  const control = await screen.findByText("模型与账号性能对比");
+  const control = await screen.findByText("性能分析");
   expect(api.fetchPerformance).not.toHaveBeenCalled();
   fireEvent.click(control);
   await screen.findByText("comparison-model");
@@ -755,6 +773,8 @@ it("explains an empty performance selection", async () => {
   const empty = { count: 0, rows: [] };
   vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
     truncated: false,
+    intervalSeconds: 3600,
+    trend: [],
     overall: {
       name: null,
       requests: 0,
@@ -768,6 +788,8 @@ it("explains an empty performance selection", async () => {
       totalMedian: null,
       rateSamples: 0,
       rateMedian: null,
+      generationSamples: 0,
+      generationMedian: null,
     },
     models: empty,
     accounts: empty,
@@ -775,6 +797,6 @@ it("explains an empty performance selection", async () => {
   render(
     <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,
   );
-  fireEvent.click(await screen.findByText("模型与账号性能对比"));
+  fireEvent.click(await screen.findByText("性能分析"));
   expect(await screen.findByText(/没有已结束的对话生成请求/)).toBeVisible();
 });

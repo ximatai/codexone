@@ -2,6 +2,8 @@
 """Check project documentation structure without network or runtime dependencies."""
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import unquote
@@ -37,25 +39,40 @@ EXCLUDED_DIRECTORIES = {
 }
 
 
-def markdown_files():
+def project_files():
+    # Include public drafts, even before staging. Never open ignored local
+    # notes, and keep checking tracked files that match a local ignore rule.
+    if (ROOT / '.git').exists() and shutil.which('git'):
+        names = subprocess.check_output(
+            ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT)
+        for name in names.split(b'\0'):
+            if not name:
+                continue
+            rel = Path(os.fsdecode(name))
+            if EXCLUDED_DIRECTORIES.isdisjoint(rel.parts[:-1]) and (ROOT / rel).is_file():
+                yield ROOT / rel
+        return
+    # Exported source trees have no Git metadata.
     for directory, subdirs, names in os.walk(ROOT):
-        subdirs[:] = sorted(name for name in subdirs
-                            if name not in EXCLUDED_DIRECTORIES)
-        for name in sorted(names):
-            if name.endswith('.md'):
-                yield Path(directory) / name
+        subdirs[:] = [name for name in subdirs if name not in EXCLUDED_DIRECTORIES]
+        for name in names:
+            path = Path(directory) / name
+            if path.is_file():
+                yield path
 
 
+files = set(project_files())
+folders = {ROOT / parent for path in files for parent in path.relative_to(ROOT).parents}
 errors = []
 for name in REQUIRED:
-    if not (ROOT / name).is_file():
+    if (ROOT / name) not in files:
         errors.append(f'Missing required file: {name}')
 for name in ('overview.png', 'keys.png'):
     asset = ROOT / 'docs/assets' / name
-    if asset.is_file() and asset.stat().st_size > 400_000:
+    if asset in files and asset.stat().st_size > 400_000:
         errors.append(f'Documentation screenshot exceeds 400 KB: {name}')
 checked = 0
-for path in markdown_files():
+for path in sorted(p for p in files if p.suffix == '.md'):
     rel = path.relative_to(ROOT)
     text = path.read_text(encoding='utf-8')
     if not text.strip() or not text.endswith('\n'):
@@ -85,20 +102,17 @@ for path in markdown_files():
         except ValueError:
             errors.append(f'Link escapes repository in {rel}: {target}')
             continue
-        if not resolved.exists():
+        if resolved not in files and resolved not in folders:
             errors.append(f'Broken local file link in {rel}: {target}')
 
 changes = ROOT / 'docs/changes'
-if changes.exists():
-    for change in changes.iterdir():
-        if not change.is_dir():
-            continue
-        for name in ('proposal.md', 'tasks.md'):
-            if not (change / name).is_file():
-                errors.append(f'Missing change artifact: {change.name}/{name}')
-        task_path = change / 'tasks.md'
-        if task_path.exists() and not re.search(r'^- \[[ x]\] ', task_path.read_text(), re.M):
-            errors.append(f'No task checkboxes: {change.name}')
+for change in sorted(folder for folder in folders if folder.parent == changes):
+    for name in ('proposal.md', 'tasks.md'):
+        if (change / name) not in files:
+            errors.append(f'Missing change artifact: {change.name}/{name}')
+    task_path = change / 'tasks.md'
+    if task_path in files and not re.search(r'^- \[[ x]\] ', task_path.read_text(), re.M):
+        errors.append(f'No task checkboxes: {change.name}')
 if errors:
     print('\n'.join(errors), file=sys.stderr)
     sys.exit(1)

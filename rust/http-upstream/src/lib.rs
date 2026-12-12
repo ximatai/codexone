@@ -272,6 +272,7 @@ impl HttpUpstream {
 
         let progress = Progress::new(&options);
         progress.upload_progress();
+        let connecting = Instant::now();
         let io = tokio::select! {
             biased;
             _ = options.cancellation.cancelled() => return Err(Error::Cancelled),
@@ -292,6 +293,7 @@ impl HttpUpstream {
         let upload = UploadOwner::new(body);
         let request = Request::from_parts(parts, upload.wire_body(progress.clone()));
         Ok(Prepared {
+            connect_duration: connecting.elapsed(),
             sender,
             connection,
             request,
@@ -307,6 +309,7 @@ impl HttpUpstream {
 type Connection = http1::Connection<TokioIo<Box<dyn connect::Io>>, WireBody>;
 
 struct Prepared {
+    connect_duration: Duration,
     sender: http1::SendRequest<WireBody>,
     connection: Connection,
     request: Request<WireBody>,
@@ -326,6 +329,7 @@ impl Prepared {
     ) {
         let Self {
             mut sender,
+            connect_duration,
             connection,
             request,
             options,
@@ -369,6 +373,7 @@ impl Prepared {
                 upload.stop();
             }
             Ok(ResponseBody {
+                connect_duration,
                 status: parts.status,
                 headers: parts.headers,
                 body,
@@ -402,6 +407,7 @@ pub struct Response {
 }
 
 struct ResponseBody {
+    connect_duration: Duration,
     status: StatusCode,
     headers: HeaderMap,
     body: Incoming,
@@ -420,6 +426,11 @@ impl fmt::Debug for Response {
 }
 
 impl Response {
+    /// Elapsed dial, proxy and handshake time, excluding upload and response wait.
+    pub fn connect_duration(&self) -> Duration {
+        self.inner.connect_duration
+    }
+
     pub fn status(&self) -> StatusCode {
         self.inner.status
     }

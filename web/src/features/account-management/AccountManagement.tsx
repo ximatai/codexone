@@ -10,7 +10,8 @@ import {
 } from "../../shared/account-presentation";
 import { EmptyState, ErrorState, LoadingState } from "../../shared/ui/States";
 import { useState } from "react";
-import { useSearchParams } from "react-router";
+import { PoolConsole } from "./PoolConsole";
+import { Link, useSearchParams } from "react-router";
 import { localTime } from "../../shared/presentation";
 import {
   Tabs,
@@ -152,6 +153,9 @@ export function AccountManagement({
                 返回账号列表
               </Button>
             </Alert>
+          )}
+          {state.configured && state.accounts.length > 0 && (
+            <PoolConsole accounts={state.accounts} blocked={blocked} />
           )}
           {!state.readAt && state.error ? null : !state.configured ? (
             <Paper withBorder p="xl">
@@ -664,6 +668,37 @@ function AccountDetailPanels({
                 {headroom.isError ? " · 读取失败，保留已有快照" : ""}
               </Text>
             </Paper>
+            <Group gap="xs">
+              <Button
+                component={Link}
+                variant="light"
+                size="xs"
+                to={"/usage?account=" + encodeURIComponent(account.id)}
+              >
+                近期用量
+              </Button>
+              <Button
+                component={Link}
+                variant="default"
+                size="xs"
+                to={
+                  "/usage?view=performance&account=" +
+                  encodeURIComponent(account.id)
+                }
+              >
+                近期性能
+              </Button>
+              <Button
+                component={Link}
+                variant="default"
+                size="xs"
+                to={
+                  "/usage?view=faults&account=" + encodeURIComponent(account.id)
+                }
+              >
+                异常记录
+              </Button>
+            </Group>
             <AccountObservability
               key={account.id}
               account={account}

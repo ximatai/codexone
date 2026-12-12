@@ -186,6 +186,10 @@ impl<'a> ImageExchange<'a> {
         self.upstream.as_ref().map(Response::headers)
     }
 
+    pub fn connect_duration(&self) -> Option<std::time::Duration> {
+        self.upstream.as_ref().map(Response::connect_duration)
+    }
+
     pub fn upstream_status(&self) -> Option<u16> {
         self.upstream
             .as_ref()

@@ -69,7 +69,7 @@ fn selection(candidates: &[Candidate]) -> Selection<'_> {
         connection: None,
         required: None,
         preferred: None,
-        reset_rank: None,
+        policy: Default::default(),
     }
 }
 

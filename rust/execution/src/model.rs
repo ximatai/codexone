@@ -280,6 +280,7 @@ impl AdmissionRequest {
         } = self;
         (
             ManagedAdmissionRequest {
+                client: None,
                 attempt,
                 request_id,
                 key,
@@ -336,9 +337,59 @@ impl PrimingAdmission {
     }
 }
 
+/// Only coarse client facts from the original request cross the storage boundary.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Cli,
+    Exec,
+    Desktop,
+    Vscode,
+    Sdk,
+    OtherCodex,
+    NonCodex,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Http,
+    Websocket,
+    Bridge,
+    Images,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RequestClient {
+    kind: ClientKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    transport: Transport,
+}
+
+impl RequestClient {
+    pub fn new(kind: ClientKind, version: Option<&str>, transport: Transport) -> Self {
+        let version = version
+            .filter(|s| {
+                kind != ClientKind::NonCodex
+                    && s.len() <= 32
+                    && s.contains('.')
+                    && s.split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map(str::to_owned);
+        Self {
+            kind,
+            version,
+            transport,
+        }
+    }
+}
+
 /// Trusted operation classification shared by managed admission paths.
 #[derive(Clone, Debug)]
 pub struct ManagedAdmissionRequest {
+    pub client: Option<RequestClient>,
     pub attempt: String,
     pub request_id: Option<String>,
     pub key: AuthenticatedKey,
@@ -359,6 +410,7 @@ pub struct ManagedAdmissionRequest {
 #[derive(Clone, Debug, Default)]
 pub struct PoolRouting {
     pub prefer_soonest_reset: bool,
+    pub priority: Vec<String>,
     /// Directory snapshot used to validate and price this turn.
     pub catalog_revision: Option<i64>,
     /// Verified owner of the current upstream connection.
@@ -367,6 +419,15 @@ pub struct PoolRouting {
     pub required: Option<crate::AccountIdentity>,
     /// Soft preference from history or session affinity.
     pub preferred: Option<crate::AccountIdentity>,
+}
+
+/// Administrative, fresh-request forecast. No bearer, body or continuity inputs.
+pub struct RoutePreview {
+    pub key_id: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub requirements: Requirements,
+    pub routing: PoolRouting,
 }
 
 /// Credential-dependent transport work stays outside the SQLite worker.
@@ -396,7 +457,8 @@ impl ManagedAdmissionRequest {
             ],
         )?;
         if self.reasoning_context.as_ref().is_some_and(|context| {
-            context.len() > 9 || context.iter().any(|effort| !valid_string(effort, 32))
+            context.len() > codexone_wire::reasoning::EFFORTS.len()
+                || context.iter().any(|effort| !valid_string(effort, 32))
         }) || !valid_model(&self.model)
             || self
                 .requirements
@@ -474,6 +536,8 @@ pub(crate) fn validate_operation(
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Admission {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<RequestClient>,
     pub attempt: String,
     pub owner: Owner,
     pub window: String,
@@ -668,9 +732,68 @@ pub enum OutcomeKind {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    QuotaExhausted,
+    Overloaded,
+    ModelUnavailable,
+    ConnectionFailed,
+}
+
+impl Fault {
+    /// Refine existing failure classes only from matching, explicit provider codes.
+    pub fn provider(classification: &str, code: Option<&str>, kind: Option<&str>) -> Option<Self> {
+        match classification {
+            "upstream_rate_limited"
+                if [code, kind].into_iter().any(|v| {
+                    matches!(
+                        v,
+                        Some(
+                            "usage_limit_reached"
+                                | "insufficient_quota"
+                                | "subscription_sharing_usage_limit_exceeded"
+                        )
+                    )
+                }) =>
+            {
+                Some(Self::QuotaExhausted)
+            }
+            "upstream_unavailable" if code == Some("server_is_overloaded") => {
+                Some(Self::Overloaded)
+            }
+            "upstream_rejected" | "upstream_compact_rejected"
+                if code == Some("model_not_found") =>
+            {
+                Some(Self::ModelUnavailable)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Milliseconds accumulated across preparation passes. No transport handles.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionMetrics {
+    pub queue_milliseconds: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preparation_milliseconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_milliseconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_reused: Option<bool>,
+    pub dispatch_started: bool,
+    pub http_fallback: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<ExecutionMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<Fault>,
     pub kind: OutcomeKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
@@ -694,6 +817,8 @@ pub struct Outcome {
 impl Outcome {
     pub fn new(failure: Option<Failure>, at_unix_seconds: i64) -> Self {
         Self {
+            metrics: None,
+            fault: None,
             kind: match failure {
                 None => OutcomeKind::Succeeded,
                 Some(Failure::ClientCancelled) => OutcomeKind::Cancelled,

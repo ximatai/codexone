@@ -22,6 +22,7 @@ pub struct ManagementUsage {
     reader: Reader,
     pub usage: Usage,
     execution: ExecutionService,
+    system: crate::system::System,
     defaults: Box<dyn Fn() -> BTreeMap<String, String> + Send + Sync>,
     output_horizon: Option<i64>,
     protocol_extensions: Box<dyn Fn() -> ProtocolExtensions + Send + Sync>,
@@ -75,6 +76,7 @@ impl ManagementUsage {
             .map(|persisted| persisted.max(observed));
         let mut management = Self {
             usage: Usage::new(reader.clone(), day),
+            system: crate::system::System::new(),
             reader,
             execution,
             defaults: Box::new(BTreeMap::new),
@@ -113,12 +115,17 @@ impl ManagementUsage {
     }
 
     pub fn matches(method: &Method, path: &str) -> bool {
-        Usage::matches(method, path) || (method == Method::GET && path == "/api/runtime/storage")
+        crate::system::System::matches(method, path)
+            || Usage::matches(method, path)
+            || (method == Method::GET && path == "/api/runtime/storage")
     }
 
     pub async fn route(&self, request: &Request<Bytes>) -> Response<Bytes> {
         let path = request.uri().path().trim_end_matches('/');
         let now = unix_now();
+        if crate::system::System::matches(request.method(), path) {
+            return self.system.route(request, &self.execution).await;
+        }
         if path == "/api/runtime/storage" {
             let storage = self.storage_with_resources(self.storage(now).await, now);
             return Response::builder()

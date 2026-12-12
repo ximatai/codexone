@@ -1,3 +1,12 @@
+import {
+  clientLabel,
+  diagnostic,
+  faults,
+  outputRate,
+  stage,
+  suggestion,
+  transports,
+} from "./diagnosis";
 import { serviceTierLabel } from "../../shared/service-tier";
 import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
 import { KeyName } from "../../shared/KeyName";
@@ -7,6 +16,7 @@ import {
 } from "../../shared/account-presentation";
 import {
   ActionIcon,
+  Button,
   Code,
   Drawer,
   Group,
@@ -47,6 +57,7 @@ const incompleteReasons = {
 };
 const routingReasons: Readonly<Record<string, string>> = {
   bound: "延续已绑定的账号",
+  priority: "按主备顺序选择首个可用账号",
   affinity: "优先沿用会话账号",
   only_ready: "仅此账号可用",
   least_active: "在途请求最少",
@@ -108,6 +119,27 @@ export function UsageDetail({
               基本信息
             </Title>
             <dl className={styles.detailGrid}>
+              <dt>客户端</dt>
+              <dd>{clientLabel(detail)}</dd>
+              <dt>传输方式</dt>
+              <dd>
+                {detail.transport ? transports[detail.transport] : "未记录"}
+                {detail.httpFallback ? " · 已回退到 HTTP" : ""}
+              </dd>
+              <dt>处理阶段</dt>
+              <dd>{stage(detail)}</dd>
+              {detail.fault && (
+                <>
+                  <dt>故障细分</dt>
+                  <dd>{faults[detail.fault]}</dd>
+                </>
+              )}
+              {detail.cooldownSeconds != null && (
+                <>
+                  <dt>上游冷却提示</dt>
+                  <dd>{detail.cooldownSeconds} 秒</dd>
+                </>
+              )}
               <dt>请求 ID</dt>
               <dd>
                 <Group gap="xs" wrap="nowrap">
@@ -199,6 +231,12 @@ export function UsageDetail({
                 </Group>
               ))}
             </dl>
+            {detail.failure && (
+              <Text size="sm" my="xs">
+                {suggestion(detail.fault ?? detail.failure)}
+              </Text>
+            )}
+            {!masked && <CopyDiagnostic row={detail} key={detail.id} />}
             {!masked && (
               <details className={styles.keyIdentifiers} key={detail.keyID}>
                 <summary>Key 标识</summary>
@@ -222,6 +260,18 @@ export function UsageDetail({
               性能表现
             </Title>
             <dl className={styles.detailGrid}>
+              <dt>排队</dt>
+              <dd>{duration(detail.queueMilliseconds)}</dd>
+              <dt>账号准备</dt>
+              <dd>{duration(detail.preparationMilliseconds)}</dd>
+              <dt>上游连接</dt>
+              <dd>
+                {detail.connectionReused
+                  ? "复用已有连接"
+                  : detail.connectionReused === false
+                    ? "新建 · " + duration(detail.connectMilliseconds)
+                    : "未记录"}
+              </dd>
               <dt>首事件耗时</dt>
               <dd>{duration(detail.firstEventMilliseconds)}</dd>
               <dt>首 Token 耗时</dt>
@@ -230,9 +280,14 @@ export function UsageDetail({
               <dd>{duration(detail.firstTextMilliseconds)}</dd>
               <dt>总耗时</dt>
               <dd>{duration(detail.totalMilliseconds)}</dd>
+              <dt>端到端速率</dt>
+              <dd>{rateLabel(outputRate(detail))}</dd>
+              <dt>估算生成速率</dt>
+              <dd>{rateLabel(outputRate(detail, true))}</dd>
             </dl>
             <Text size="xs" c="dimmed">
-              从准入后开始计时。首 Token
+              排队、准备与连接为分段观测，可能已计入总耗时。生成速率用输出 Token
+              除以首 Token 到结束的时长。首 Token
               计入推理、工具参数等非空增量，首段正文只计输出文字。未观察到的时间显示为不可用。
             </Text>
           </Paper>
@@ -299,6 +354,35 @@ export function UsageDetail({
         </Stack>
       )}
     </Drawer>
+  );
+}
+
+function rateLabel(value: number | null) {
+  return value == null ? "不可用" : value + " Token/s";
+}
+function CopyDiagnostic({ row }: { row: UsageReport["rows"][number] }) {
+  const [message, setMessage] = useState("");
+  return (
+    <Group gap="xs" mt="sm">
+      <Button
+        size="xs"
+        variant="light"
+        leftSection={<IconCopy size={14} />}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(diagnostic(row));
+            setMessage("诊断信息已复制。");
+          } catch {
+            setMessage("无法访问剪贴板。");
+          }
+        }}
+      >
+        复制脱敏诊断
+      </Button>
+      <Text size="xs" c="dimmed" aria-live="polite">
+        {message || "不含名称、标识、正文或凭证。"}
+      </Text>
+    </Group>
   );
 }
 

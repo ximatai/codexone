@@ -2,6 +2,7 @@
 """Independent literal protocol shapes over HTTP/JSON/SSE and bridge/native WS; no live accounts."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -211,7 +212,7 @@ def call(port, route, request, token=TOKEN):
 
 
 def rows(root):
-    with sqlite3.connect(root / 'state/core.sqlite') as db:
+    with closing(sqlite3.connect(root / 'state/core.sqlite')) as db:
         return [(s, json.loads(o)['kind'] if o else None, json.loads(u) if u else None)
                 for s, o, u in db.execute('SELECT state,outcome_json,usage_json FROM attempts ORDER BY rowid')]
 
@@ -224,7 +225,7 @@ STRICT_ECHO = {'ok', 'details-empty', 'sparse-stream', 'large-echo', 'usage-meta
 
 
 def outcomes(root):
-    with sqlite3.connect(root / 'state/core.sqlite') as db:
+    with closing(sqlite3.connect(root / 'state/core.sqlite')) as db:
         return [json.loads(row[0]) if row[0] else None
                 for row in db.execute('SELECT outcome_json FROM attempts ORDER BY rowid')]
 
@@ -246,17 +247,16 @@ def main():
     thread = threading.Thread(target=provider.serve_forever)
     thread.start()
     try:
-        with tempfile.TemporaryDirectory(prefix='codexone-text-contract-') as temporary:
-            for transport in ((args.transport,) if args.transport else ('http', 'websocket')):
-                transport_start = provider.calls
-                for mode in selected_cases:
-                    if transport == 'websocket' and mode == 'sparse-stream':
-                        continue  # Preserve native WS's existing stronger created/turn barrier.
-                    if transport == 'http' and mode == 'event-oversized':
-                        continue  # Frame limits are exercised on WS; byte-wise SSE decoding is slow in debug.
-                    provider.mode = mode
-                    root = Path(temporary) / (transport + '-' + mode)
-                    root.mkdir(mode=0o700)
+        for transport in ((args.transport,) if args.transport else ('http', 'websocket')):
+            transport_start = provider.calls
+            for mode in selected_cases:
+                if transport == 'websocket' and mode == 'sparse-stream':
+                    continue  # Preserve native WS's existing stronger created/turn barrier.
+                if transport == 'http' and mode == 'event-oversized':
+                    continue  # Frame limits are exercised on WS; byte-wise SSE decoding is slow in debug.
+                provider.mode = mode
+                with tempfile.TemporaryDirectory(prefix='codexone-text-contract-') as temporary:
+                    root = Path(temporary)
                     config = root / 'identity.json'
                     config.write_text(json.dumps(dict(principal='synthetic-contract', keyID='synthetic-key',
                         keySHA256=hashlib.sha256(TOKEN.encode()).hexdigest(), namespace='synthetic-contract',
@@ -366,7 +366,7 @@ def main():
                                        and u['inputTokens'] == 5 and u['outputTokens'] == 3 for s, _, u in records), records
                             assert all(k == ('failed' if mode in INCOMPLETE_REASONS else 'succeeded')
                                        for _, k, _ in records), (transport, mode, records, outcomes(root))
-                        with sqlite3.connect(root / 'state/core.sqlite') as db:
+                        with closing(sqlite3.connect(root / 'state/core.sqlite')) as db:
                             assert db.execute('SELECT count(*) FROM bindings WHERE raw_id IN (?,?)',
                                               ('synthetic-metadata-only-id', 'synthetic-foreign-response')).fetchone()[0] == 0
                         assert b'synthetic private upstream reason' not in logs
@@ -378,8 +378,8 @@ def main():
                         raise
                     finally:
                         stop(process)
-                print(f'PASS: {transport} {provider.calls - transport_start} independent literal JSON/SSE/native executions, full-window continuation, '
-                      'forwarded provider metadata variations, response identity, durable usage/unknown and no replay or private logs', flush=True)
+            print(f'PASS: {transport} {provider.calls - transport_start} independent literal JSON/SSE/native executions, full-window continuation, '
+                  'forwarded provider metadata variations, response identity, durable usage/unknown and no replay or private logs', flush=True)
     finally:
         provider.shutdown()
         provider.server_close()

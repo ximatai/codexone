@@ -20,6 +20,11 @@ const KeyManagement = lazy(() =>
     default: module.KeyManagement,
   })),
 );
+const SystemMaintenance = lazy(() =>
+  import("./features/system-status/SystemMaintenance").then((module) => ({
+    default: module.SystemMaintenance,
+  })),
+);
 const AdminOverview = lazy(() =>
   import("./features/system-status/AdminOverview").then((module) => ({
     default: module.AdminOverview,
@@ -94,6 +99,7 @@ function Workspace() {
                 <Route path="/models" element={<ModelDirectory />} />
                 <Route path="/keys" element={<KeyManagement />} />
                 <Route path="/accounts" element={<AccountManagement />} />
+                <Route path="/system" element={<SystemMaintenance />} />
                 <Route path="/usage" element={<UsagePage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

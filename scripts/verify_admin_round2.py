@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from verify_admin import document, request
+from verify_keys import LIMITS
 from verify_managed_fixture import AUTH, authorize, listening, oauth_provider, prepare, start_gateway
 from verify_process import environment, release
 from verify_protocol import current_schema_version
@@ -17,6 +18,35 @@ from verify_protocol import current_schema_version
 def port_line(process, pattern):
     port, _ = listening(process, pattern)
     return port
+
+
+def verify_routing(port, account_id, directory, database):
+    """Drive real directory writes, then check the preview leaves the ledger unchanged."""
+    assert directory['routing']['strategy'] == 'inherit'
+    assert 'synthetic-nova' in directory['observations'][account_id]['models']
+    change = dict(revision=directory['revision'], strategy='priority', priority=[account_id])
+    path = '/api/models/routing'
+    assert request(port, 'PUT', path, change)[0] == 403
+    assert request(port, 'PUT', path, dict(change, priority=[account_id, account_id]), **AUTH)[0] == 400
+    result = document(request(port, 'PUT', path, change, **AUTH))
+    assert result['routing']['priority'] == [account_id]
+    assert result['routing']['effective'] == 'priority'
+    assert request(port, 'PUT', path, change, **AUTH)[0] == 409
+
+    key = document(request(port, 'POST', '/api/keys', dict(principal='synthetic-preview',
+        models=['synthetic-text'], limits=LIMITS), **AUTH), 201)['key']
+    preview = '/api/models/preview'
+    spec = dict(key=key['id'], revision=result['revision'], model='synthetic-text', kind='text')
+    assert request(port, 'POST', preview, spec)[0] == 403
+    assert request(port, 'POST', preview, dict(spec, revision=change['revision']), **AUTH)[0] == 409
+    forecast = document(request(port, 'POST', preview, spec, **AUTH))
+    assert forecast['selected'] == account_id and forecast['reason'] == 'only_ready', forecast
+    assert [item['id'] for item in forecast['candidates']] == [account_id]
+    denied = document(request(port, 'POST', preview, dict(spec, model='synthetic-nova', effort='high'), **AUTH))
+    assert denied['selected'] is None and denied['reason'] == 'key_denied', denied
+    with sqlite3.connect(database) as db:
+        assert db.execute('SELECT COUNT(*) FROM attempts').fetchone() == (0,)
+    return result['routing']
 
 
 def verify_accounts(probe, binary):
@@ -147,6 +177,7 @@ def verify_accounts(probe, binary):
                     dict(enable, revision=retired_again['revision'], candidateRevision=refreshed['candidateRevision'],
                          allowedReasoningEfforts=['high'], defaultReasoningEffort=None), **auth))
                 assert reenabled['active'][1]['configuredReasoningEfforts'] == ['high']
+                policy = verify_routing(port, account['id'], reenabled, database)
                 assert restored['active'][1]['visionInput'] is True
                 assert account['credentialUpdatedAtUnixSeconds'] == updated
                 assert account['accessExpiresAtUnixSeconds'] == expires
@@ -160,6 +191,10 @@ def verify_accounts(probe, binary):
             process, port = start()
             try:
                 account = document(request(port, 'GET', '/api/accounts', **auth))['accounts'][0]
+                after_restart = document(request(port, 'GET', '/api/models', **auth))
+                assert after_restart['routing'] == policy
+                assert after_restart['observations'] == {}
+                print('PASS: routing revision, account observation, policy-bound no-dispatch preview and restart')
                 assert account['credentialUpdatedAtUnixSeconds'] is None
                 assert account['accessExpiresAtUnixSeconds'] == expires
             finally:

@@ -154,3 +154,117 @@ pub fn provider(headers: &HeaderMap, include_model: bool) -> HeaderMap {
     }
     result
 }
+
+/// Classification is evidence only. Never use it to grant capabilities, or infer
+/// the client from fingerprint headers synthesized for a provider.
+pub(crate) fn request_client(
+    headers: &HeaderMap,
+    transport: codexone_execution::Transport,
+) -> codexone_execution::RequestClient {
+    use codexone_execution::{ClientKind as Kind, RequestClient};
+    fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+        let mut fields = headers.get_all(name).iter();
+        let Some(first) = fields.next() else {
+            return Some("");
+        };
+        let value = first.to_str().ok()?;
+        (fields.next().is_none() && value.len() <= 512 && !hop_by_hop(headers, name))
+            .then_some(value)
+    }
+    fn identify(name: &str) -> Option<Kind> {
+        Some(match name {
+            "codex_cli_rs" | "codex-tui" => Kind::Cli,
+            "codex_exec" => Kind::Exec,
+            "codex_sdk_ts" => Kind::Sdk,
+            "codex_vscode" => Kind::Vscode,
+            "codex_chatgpt_desktop" | "Codex Desktop" => Kind::Desktop,
+            "Codex" => Kind::OtherCodex,
+            _ => return None,
+        })
+    }
+    let unknown = || RequestClient::new(Kind::NonCodex, None, transport);
+    let (Some(agent), Some(origin)) =
+        (single(headers, "user-agent"), single(headers, "originator"))
+    else {
+        return unknown();
+    };
+    if !is_native(headers) {
+        return unknown();
+    }
+    let (name, version) = match agent.split_once('/') {
+        Some((name, rest)) if identify(name).is_some() => {
+            (name, rest.split_ascii_whitespace().next())
+        }
+        _ => (agent, None),
+    };
+    let kind = identify(origin)
+        .or_else(|| identify(name))
+        .unwrap_or(Kind::OtherCodex);
+    RequestClient::new(kind, version, transport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codexone_execution::Transport;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn client_tags_are_bounded_and_not_copied_from_forwarded_headers() {
+        for (agent, kind) in [
+            ("codex_cli_rs", "cli"),
+            ("codex-tui", "cli"),
+            ("codex_exec", "exec"),
+            ("codex_sdk_ts", "sdk"),
+            ("codex_vscode", "vscode"),
+            ("Codex Desktop", "desktop"),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(
+                "user-agent",
+                format!("{agent}/0.177.3 (synthetic)").parse().unwrap(),
+            );
+            assert_eq!(
+                to_value(request_client(&h, Transport::Http)).unwrap(),
+                json!({"kind":kind,"version":"0.177.3","transport":"http"})
+            );
+        }
+        let mut h = HeaderMap::new();
+        for agent in [
+            "codex_cli_rs/a.b",
+            "codex_cli_rs/1..2",
+            "codex_cli_rs/1.2-dev",
+            "other/1.2",
+            "codex_cli_rs/123456789012345678901234567890123.4",
+        ] {
+            h.insert("user-agent", agent.parse().unwrap());
+            assert!(
+                to_value(request_client(&h, Transport::Bridge))
+                    .unwrap()
+                    .get("version")
+                    .is_none()
+            );
+        }
+        h.insert(
+            "user-agent",
+            format!("codex_cli_rs/0.1 {}", "x".repeat(500))
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            to_value(request_client(&h, Transport::Images)).unwrap()["kind"],
+            "non_codex"
+        );
+        h.insert("user-agent", "codex_cli_rs/1.2".parse().unwrap());
+        h.insert("originator", "codex_chatgpt_desktop".parse().unwrap());
+        assert_eq!(
+            to_value(request_client(&h, Transport::Websocket)).unwrap()["kind"],
+            "desktop"
+        );
+        h.append("user-agent", "codex_exec/1.0".parse().unwrap());
+        assert_eq!(
+            to_value(request_client(&h, Transport::Http)).unwrap()["kind"],
+            "non_codex"
+        );
+    }
+}

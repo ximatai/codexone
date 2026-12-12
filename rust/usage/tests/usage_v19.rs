@@ -252,6 +252,96 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
 }
 
 #[tokio::test]
+async fn daily_capacity_counts_the_same_known_prices_as_history_and_keys() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    // Legacy native records may have no renderer tokens but a priced SVG author.
+    fixture.db.connection().execute(
+        "UPDATE attempts SET usage_json=json_set(usage_json,'$.svgInputTokens',3,'$.estimatedMicros',7) WHERE id='image'",
+        [],
+    ).unwrap();
+    let history = get(
+        &usage,
+        &format!("/api/usage?start={START}&end={}", START + DAY),
+    )
+    .await;
+    let price = &history["totals"]["metrics"]["estimatedMicros"];
+    // 11 complete + 5 partial + 7 SVG. The unavailable estimate of 99 is excluded.
+    assert_eq!(price, "23");
+    let daily = get(&usage, "/api/usage/daily?days=1").await;
+    assert_eq!(&daily["buckets"][0]["metrics"]["estimatedMicros"], price);
+    let keys = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    assert_eq!(&keys["keys"][0]["estimatedMicros"], price);
+    let context = Arc::new(Context {
+        daily_budget_micros: Some(100),
+        ..Context::default()
+    });
+    let (status, headroom) = fetch(&usage, "/api/usage/headroom", context).await;
+    assert_eq!(status, StatusCode::OK);
+    let capacity = headroom["capacities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "daily_estimated_micros")
+        .unwrap();
+    assert_eq!(&capacity["current"], price);
+}
+
+#[tokio::test]
+async fn daily_merges_retained_attempts_and_archive_counts_without_scaling_charges() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    fixture.db.connection().execute(
+        "INSERT INTO usage_daily(day_epoch,key_id,model,mode,outcome,failure,completeness,usage_unknown,
+                requests,last_used_epoch,input_tokens,svg_output_tokens,estimated_micros,price_unknown) VALUES
+                (?1,'key','model','generation','failed','indeterminate','partial',1,12,?2,27,6,9,2),
+                (?1,'key','else','generation','failed','indeterminate','partial',1,23,?2,90,7,35,1),
+                (?1,'archived','model','generation','failed','indeterminate','partial',1,42,?2,30,8,24,1)",
+        params![UTC,START+11],
+    ).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let daily = get(&usage, "/api/usage/daily?days=1&key=key&model=model").await;
+    let bucket = &daily["buckets"][0];
+    assert_eq!(bucket["requests"], 18);
+    assert_eq!(bucket["failed"], 13);
+    assert_eq!(bucket["usageUnknown"], 14);
+    assert_eq!(bucket["failures"]["indeterminate"], 13);
+    assert_eq!(bucket["unknownReasons"]["indeterminate"], 13);
+    assert_eq!(bucket["metrics"]["inputTokens"], "59");
+    assert_eq!(bucket["metrics"]["svgOutputTokens"], "6");
+    assert_eq!(bucket["metrics"]["estimatedMicros"], "25");
+    assert_eq!(bucket["metrics"]["priceCompleteness"], "partial");
+}
+
+#[tokio::test]
+async fn last_use_survives_archival_and_empty_days_without_inventing_activity() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    db.execute("UPDATE attempts SET created_at_epoch=?1 WHERE key_id='key' AND created_at_epoch IS NOT NULL",
+        [START-100]).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let all = get(&usage, "/api/usage/keys").await;
+    let never = &all["keys"][0];
+    assert_eq!(never["keyID"], "archived");
+    assert!(never["lastUsedAtUnixSeconds"].is_null());
+    let rolled = &all["keys"][1];
+    assert_eq!(rolled["admitted"], 0);
+    assert_eq!(rolled["failed"], 0);
+    assert!(rolled["estimatedMicros"].is_null());
+    assert!(rolled["firstUsedTodayAtUnixSeconds"].is_null());
+    assert!(rolled["lastUsedTodayAtUnixSeconds"].is_null());
+    assert_eq!(rolled["lastUsedAtUnixSeconds"], START - 10);
+    db.execute("DELETE FROM attempts", []).unwrap();
+    let archived_only = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    assert_eq!(
+        archived_only["keys"][0]["lastUsedAtUnixSeconds"],
+        START - 10
+    );
+}
+
+#[tokio::test]
 async fn summaries_include_rollups_and_publish_live_sections_with_freshness() {
     let fixture = Fixture::new();
     fixture.seed();
@@ -668,8 +758,161 @@ async fn performance_bounds_latest_attempts_before_ranking_groups() {
     assert_eq!(report["overall"]["requests"], 10000);
     assert_eq!(report["overall"]["succeeded"], 10000);
     assert!(report["overall"]["tokenP95"].is_null());
+    let daily = get(
+        &usage,
+        &format!("/api/usage/daily?days=1&end={}", START + DAY),
+    )
+    .await;
+    assert_eq!(daily["lastDayFirstToken"]["truncated"], true);
+    assert_eq!(daily["lastDayFirstToken"]["samples"], 0);
+    assert!(daily["lastDayFirstToken"]["p95Milliseconds"].is_null());
     assert_eq!(report["accounts"]["count"], 65);
     assert_eq!(report["accounts"]["rows"].as_array().unwrap().len(), 64);
     assert_eq!(report["accounts"]["rows"][0]["requests"], 154);
     assert_eq!(report["models"]["rows"][0]["requests"], 10000);
+    let all = get(
+        &usage,
+        &format!("{}&by=account", path.replace("performance", "breakdown")),
+    )
+    .await;
+    let rows = all["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 51);
+    assert_eq!(rows[50]["other"], true);
+    assert_eq!(rows[50]["groups"], 15);
+    assert_eq!(
+        rows.iter()
+            .map(|g| g["requests"].as_u64().unwrap())
+            .sum::<u64>(),
+        10001
+    );
+    assert_eq!(
+        rows.iter()
+            .map(|g| g["failed"].as_u64().unwrap())
+            .sum::<u64>(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn client_and_fault_dimensions_follow_history_filters_without_imputing_old_records() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    db.execute("UPDATE attempts SET admission_json=json_set(admission_json,'$.client',json_object('kind','desktop','version','1.2.3','transport','bridge')),
+        outcome_json=json_set(outcome_json,'$.metrics',json_object('queueMilliseconds',0,'connectionReused',0,'dispatchStarted',1)) WHERE id='complete'",[]).unwrap();
+    db.execute("UPDATE attempts SET outcome_json=json_set(outcome_json,'$.fault','quota_exhausted','$.failure','rate_limited') WHERE id='closed'",[]).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let span = format!("start={START}&end={}", START + DAY);
+    let groups = get(&usage, &format!("/api/usage/breakdown?{span}&by=client")).await;
+    let rows = groups["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0]["name"].is_null());
+    assert_eq!(rows[0]["requests"], 5);
+    assert_eq!(rows[1]["name"], "desktop");
+    assert_eq!(
+        rows.iter()
+            .map(|g| g["metrics"]["inputTokens"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap())
+            .sum::<u64>(),
+        32
+    );
+    let filtered = get(
+        &usage,
+        &format!(
+            "/api/usage?{span}&client=desktop&transport=bridge&clientVersion=1.2.3&account=account"
+        ),
+    )
+    .await;
+    let detail = get(
+        &usage,
+        &format!("/api/usage?{span}&client=desktop&pageOnly=true"),
+    )
+    .await;
+    assert_eq!(detail["rows"], filtered["rows"]);
+    assert!(detail.get("totals").is_none());
+    assert_eq!(filtered["totals"]["admitted"], 1);
+    assert_eq!(filtered["totals"]["recordedRejections"], 0);
+    let row = &filtered["rows"][0];
+    assert_eq!(row["clientVersion"], "1.2.3");
+    assert_eq!(row["queueMilliseconds"], 0);
+    assert_eq!(row["connectionReused"], false);
+    let faults = get(
+        &usage,
+        &format!("/api/usage/breakdown?{span}&by=fault&fault=quota_exhausted"),
+    )
+    .await;
+    assert_eq!(faults["rows"][0]["name"], "quota_exhausted");
+    assert_eq!(faults["rows"][0]["requests"], 1);
+    for tail in [
+        "&by=unknown",
+        "&by=model&rejectedOnly=true",
+        "&by=key&clientVersion=x",
+        "&by=key&transport=bad",
+        "&by=key&client=bad",
+        "",
+    ] {
+        assert_eq!(
+            fetch(
+                &usage,
+                &format!("/api/usage/breakdown?{span}{tail}"),
+                Arc::new(Context::default())
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[tokio::test]
+async fn breakdown_ranks_late_groups_and_keeps_unrecorded_rows_out_of_the_tail() {
+    let fixture = Fixture::new();
+    // The most common version appears only after the bounded map fills. A
+    // separate missing label must not take a slot from the 50 named groups.
+    fixture.db.connection().execute(
+        "WITH RECURSIVE series(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM series WHERE i<268)
+         INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,
+            reserved,state,admission_json,created_at_epoch,usage_json,outcome_json)
+         SELECT 'record-'||i,'synthetic','key-'||i,'ns','account','window','policy','pricing',0,'settled',
+            CASE WHEN i=0 THEN '{}' ELSE json_object('client',json_object('version','1.'||min(i,260))) END,
+            ?1+i,json_object('inputTokens',1,'estimatedMicros',3,'completeness','complete'),
+            json_object('kind','succeeded') FROM series",
+        [START],
+    ).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let window = format!("start={START}&end={}", START + DAY);
+    let history = get(&usage, &format!("/api/usage?{window}")).await;
+    assert!(history["keyTokens"].is_null());
+    let report = get(
+        &usage,
+        &format!("/api/usage/breakdown?{window}&by=clientVersion"),
+    )
+    .await;
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 52);
+    assert_eq!(rows[0]["name"], "1.260");
+    assert_eq!(rows[0]["requests"], 9);
+    assert_eq!(rows[1]["name"], Value::Null);
+    assert_eq!(rows[1]["other"], false);
+    assert_eq!(rows[1]["requests"], 1);
+    assert_eq!(rows[51]["other"], true);
+    assert_eq!(rows[51]["groups"], 210);
+    assert_eq!(rows[51]["metrics"]["estimatedMicros"], "630");
+    let total: i64 = rows
+        .iter()
+        .map(|row| {
+            row["metrics"]["estimatedMicros"]
+                .as_str()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(
+        history["totals"]["metrics"]["estimatedMicros"],
+        total.to_string()
+    );
 }

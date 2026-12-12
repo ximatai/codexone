@@ -1,12 +1,19 @@
-use std::collections::BTreeMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+};
 
 use rusqlite::{Connection, Row, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
 
 use crate::{
-    BusinessDay, Result,
-    query::{Cursor, FAILURES, INCOMPLETE, MODES, OUTCOMES, Query, STATES, rejection_stage},
-    sql::{Predicate, TEXT_INPUT, TEXT_OUTPUT, metric, metric_columns, metrics, rows, scalar},
+    BusinessDay, Error, Result,
+    aggregate::{Group, Hour, Sample, Tokens},
+    query::{
+        CLIENTS, Cursor, FAILURES, FAULTS, INCOMPLETE, MODES, OUTCOMES, Query, STATES, TRANSPORTS,
+        rejection_stage, valid_version,
+    },
+    sql::{Predicate, metric, metric_columns, metrics, rows, scalar},
 };
 
 type Counts = BTreeMap<String, i64>;
@@ -14,21 +21,22 @@ type Counts = BTreeMap<String, i64>;
 pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64) -> Result<Value> {
     let admitted = Predicate::usage(query, false, true, now);
     let rejected = Predicate::usage(query, true, true, now);
+    if query.page_only {
+        let (records, next_cursor) = page(db, query, &admitted, &rejected)?;
+        return Ok(json!({"rows":records,"nextCursor":next_cursor}));
+    }
     let historical = Predicate::usage(query, false, false, now);
     let a = admitted.sql();
     let r = rejected.sql();
+    // Each arm can use its v19 partial index even with no time filter.
     let lifetime = db.query_row(
-        &format!(
-            "SELECT COALESCE(SUM(state='intent'),0),COALESCE(SUM(state='unknown'),0),
-            COALESCE(SUM(CASE WHEN state!='settled' THEN MAX(reserved,estimated) ELSE 0 END),0)
-            FROM attempts {}",
-            if query.key.is_some() {
-                "WHERE key_id=?"
-            } else {
-                ""
-            }
-        ),
-        params_from_iter(query.key.iter()),
+        "SELECT COALESCE(SUM(state='intent'),0), COALESCE(SUM(state='unknown'),0),
+                COALESCE(SUM(exposure),0) FROM (
+            SELECT state,MAX(reserved,estimated) AS exposure FROM attempts
+             WHERE state='intent' AND (?1 IS NULL OR key_id=?1)
+            UNION ALL SELECT state,MAX(reserved,estimated) FROM attempts
+             WHERE state='unknown' AND (?1 IS NULL OR key_id=?1))",
+        [&query.key],
         |row| {
             Ok(json!({
                 "keyID": query.key, "inFlight": row.get::<_, i64>(0)?,
@@ -50,51 +58,74 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
         &format!("SELECT COUNT(*) FROM request_diagnostics WHERE {r}"),
         &rejected.values,
     )?;
-    let unknown: Counts = rows(db, &format!(
-        "SELECT COALESCE(json_extract(outcome_json,'$.failure'),'unspecified'),COUNT(*)
-         FROM attempts WHERE {a} AND (state='unknown' OR closed_unknown_at_epoch IS NOT NULL) GROUP BY 1"
-    ), &admitted.values, |row| Ok((row.get(0)?, row.get(1)?)))?.into_iter().collect();
-    let first_event = "json_extract(outcome_json,'$.firstEventMilliseconds')";
-    let (mut totals, sample_count) = db.query_row(&format!(
-        "SELECT COUNT(*),COALESCE(SUM(state='intent'),0),COALESCE(SUM(state='unknown'),0),
-            COALESCE(SUM(json_extract(usage_json,'$.completeness')='complete'),0),
-            COALESCE(SUM(json_extract(usage_json,'$.completeness')='partial' AND state!='settled'),0),
-            COALESCE(SUM(usage_json IS NULL OR (state='settled' AND json_extract(usage_json,'$.completeness')='partial')),0),
-            COALESCE(SUM(json_extract(outcome_json,'$.kind')='failed'),0),
-            COALESCE(SUM(json_extract(outcome_json,'$.kind')='cancelled'),0),
-            COALESCE(SUM(CASE WHEN state!='settled' THEN MAX(reserved,estimated) ELSE 0 END),0),
-            {},AVG({first_event}),AVG(json_extract(outcome_json,'$.totalMilliseconds')),COUNT({first_event})
-            FROM attempts WHERE {a}", metric_columns(true)), params_from_iter(&admitted.values), |row| {
-        Ok((json!({
-            "admitted": row.get::<_, i64>(0)?, "recordedRejections": rejection_count,
-            "inFlight": row.get::<_, i64>(1)?, "unknown": row.get::<_, i64>(2)?,
-            "complete": row.get::<_, i64>(3)?, "partial": row.get::<_, i64>(4)?,
-            "unavailable": row.get::<_, i64>(5)?, "failed": row.get::<_, i64>(6)?,
-            "cancelled": row.get::<_, i64>(7)?, "unresolvedExposureMicros": metric(row, 8)?,
-            "metrics": metrics(Some(row), 9)?, "historicalWithoutTime": historical_count,
-            "usageUnknown": unknown.values().sum::<i64>(), "unknownReasons": unknown,
-            "averageFirstEventMilliseconds": row.get::<_, Option<f64>>(22)?,
-            "averageTotalMilliseconds": row.get::<_, Option<f64>>(23)?,
-        }), row.get::<_, i64>(24)?))
-    })?;
-    let p95 = if sample_count == 0 {
-        None
-    } else {
-        let mut values = admitted.values.clone();
-        values.push(((sample_count * 95 + 99) / 100 - 1).into());
-        Some(scalar(
-            db,
-            &format!(
-                "SELECT {first_event} FROM attempts WHERE {a} AND {first_event} IS NOT NULL
-            ORDER BY {first_event} LIMIT 1 OFFSET ?"
-            ),
-            &values,
-        )?)
-    };
-    totals["p95FirstEventMilliseconds"] = json!(p95);
-    let activity: BTreeMap<i64, (i64, i64)> = rows(db, &format!(
-        "SELECT created_at_epoch/3600*3600,COUNT(*),SUM(state!='settled') FROM attempts WHERE {a} GROUP BY 1"
-    ), &admitted.values, |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?.into_iter().collect();
+    // One pass over the filtered window. Only the hourly buckets, at most 256
+    // key summaries and bounded timing values survive a call to Rows::next().
+    let mut activity = BTreeMap::<i64, Hour>::new();
+    let mut keys =
+        (query.key.is_none() && !query.rejected_only).then(BTreeMap::<String, Tokens>::new);
+    let mut all = Group::default();
+    let mut unknown = Counts::new();
+    let (mut in_flight, mut outstanding, mut partial, mut unavailable) =
+        (0_i64, 0_i64, 0_i64, 0_i64);
+    let mut exposure = 0_i64;
+    let mut events = EventTimes::default();
+    let mut total = Average::default();
+    let mut statement = db.prepare(&format!(
+        "SELECT usage_json, outcome_json, created_at_epoch, key_id, state,
+         MAX(reserved,estimated), closed_unknown_at_epoch IS NOT NULL FROM attempts WHERE {a}"
+    ))?;
+    let mut cursor = statement.query(params_from_iter(&admitted.values))?;
+    while let Some(row) = cursor.next()? {
+        let sample = Sample::read(row)?;
+        let at: i64 = row.get(2)?;
+        let state = row.get_ref(4)?.as_str().map_err(|_| Error::Unavailable)?;
+        let settled = state == "settled";
+        all.record(at, &sample)?;
+        in_flight += i64::from(state == "intent");
+        outstanding += i64::from(state == "unknown");
+        if !settled {
+            exposure = exposure
+                .checked_add(row.get(5)?)
+                .ok_or(Error::Unavailable)?;
+        }
+        if state == "unknown" || row.get::<_, bool>(6)? {
+            let reason = sample.outcome.failure.unwrap_or("unspecified");
+            *unknown.entry(reason.to_owned()).or_default() += 1;
+        }
+        let is_partial = sample.completeness == Some("partial");
+        partial += i64::from(is_partial && !settled);
+        unavailable += i64::from(!sample.recorded || (settled && is_partial));
+        events.record(sample.outcome.first_event_milliseconds);
+        total.record(sample.outcome.total_milliseconds);
+        activity
+            .entry(at / 3600 * 3600)
+            .or_default()
+            .record(&sample, settled)?;
+        if let Some(map) = keys.as_mut() {
+            let name = row.get_ref(3)?.as_str().map_err(|_| Error::Unavailable)?;
+            if let Some(key) = map.get_mut(name) {
+                key.record(&sample)?;
+            } else if map.len() < 256 {
+                map.entry(name.to_owned()).or_default().record(&sample)?;
+            } else {
+                keys = None;
+            }
+        }
+    }
+    let key_tokens = keys.map(|map| {
+        map.into_iter()
+            .map(|(id, tokens)| tokens.document(id))
+            .collect::<Vec<_>>()
+    });
+    let totals = json!({
+        "admitted": all.requests, "recordedRejections": rejection_count,
+        "inFlight": in_flight, "unknown": outstanding, "complete":all.requests - all.incomplete,
+        "partial":partial, "unavailable":unavailable, "failed":all.failed, "cancelled":all.cancelled,
+        "unresolvedExposureMicros":exposure.to_string(), "metrics":all.metrics(),
+        "historicalWithoutTime":historical_count, "usageUnknown":unknown.values().sum::<i64>(),
+        "unknownReasons":unknown, "averageFirstEventMilliseconds":events.average.value(),
+        "averageTotalMilliseconds":total.value(), "p95FirstEventMilliseconds":events.p95(db,&admitted)?,
+    });
     let refusals: BTreeMap<i64, i64> = rows(
         db,
         &format!(
@@ -108,9 +139,13 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     let buckets: Vec<_> = (query.start..query.end)
         .step_by(3600)
         .map(|at| {
-            let (admitted, unresolved) = activity.get(&at).copied().unwrap_or_default();
-            json!({"atUnixSeconds": at, "admitted": admitted, "unresolved": unresolved,
-               "recordedRejections": refusals.get(&at).copied().unwrap_or_default()})
+            let mut item = activity
+                .remove(&at)
+                .map(Hour::document)
+                .unwrap_or_else(|| json!({"admitted":0,"unresolved":0}));
+            item["atUnixSeconds"] = json!(at);
+            item["recordedRejections"] = json!(refusals.get(&at).copied().unwrap_or_default());
+            item
         })
         .collect();
 
@@ -134,26 +169,6 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     } else {
         Vec::new()
     };
-    let key_tokens = if query.key.is_none() && !query.rejected_only {
-        let keys = rows(
-            db,
-            &format!(
-                "SELECT key_id,SUM({TEXT_INPUT}),SUM({TEXT_OUTPUT}),
-            MAX(COALESCE(json_extract(usage_json,'$.completeness'),'unavailable')!='complete')
-            FROM attempts WHERE {a} GROUP BY key_id ORDER BY key_id LIMIT 257"
-            ),
-            &admitted.values,
-            |row| {
-                Ok(
-                    json!({"keyID": row.get::<_, String>(0)?, "inputTokens": metric(row, 1)?,
-                "outputTokens": metric(row, 2)?, "incomplete": row.get::<_, bool>(3)?}),
-                )
-            },
-        )?;
-        (keys.len() <= 256).then_some(keys)
-    } else {
-        None
-    };
     Ok(json!({
         "startUnixSeconds": query.start, "endUnixSeconds": query.end,
         "businessDay": day.document(), "timezone": day.timezone(),
@@ -164,12 +179,84 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     }))
 }
 
+#[derive(Default)]
+struct Average {
+    sum: i128,
+    count: i64,
+}
+impl Average {
+    fn record(&mut self, v: Option<i64>) {
+        if let Some(ms) = v {
+            self.count += 1;
+            self.sum += i128::from(ms);
+        }
+    }
+    fn value(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum as f64 / self.count as f64)
+    }
+}
+
+#[derive(Default)]
+struct EventTimes {
+    average: Average,
+    largest: BinaryHeap<Reverse<i64>>,
+}
+
+impl EventTimes {
+    // The nearest-rank P95 is floor(n/20) positions from the largest value.
+    // Keep only the largest one MiB, including ties. A window can contain
+    // more than two million observations before SQLite needs to sort it.
+    const LIMIT: usize = 131_072;
+
+    fn record(&mut self, event: Option<i64>) {
+        self.average.record(event);
+        let Some(ms) = event else { return };
+        if self.largest.len() < Self::LIMIT {
+            self.largest.push(Reverse(ms));
+        } else if let Some(mut smallest) = self.largest.peek_mut()
+            && ms > smallest.0
+        {
+            *smallest = Reverse(ms);
+        }
+    }
+
+    fn p95(self, db: &Connection, filter: &Predicate) -> Result<Option<i64>> {
+        let count = self.average.count;
+        if count == 0 {
+            return Ok(None);
+        }
+        let from_top = count / 20;
+        if from_top < self.largest.len() as i64 {
+            let mut largest = self.largest.into_vec();
+            return Ok(Some(largest.select_nth_unstable(from_top as usize).1.0));
+        }
+        let mut values = filter.values.clone();
+        values.push((count - 1 - from_top).into());
+        scalar(db, &format!(
+            "SELECT json_extract(outcome_json,'$.firstEventMilliseconds') AS first_event
+             FROM attempts WHERE {} AND first_event IS NOT NULL ORDER BY first_event LIMIT 1 OFFSET ?",
+            filter.sql()
+        ), &values).map(Some)
+    }
+}
+
 fn page(
     db: &Connection,
     query: &Query,
     admitted: &Predicate,
     rejected: &Predicate,
 ) -> Result<(Vec<Value>, Option<String>)> {
+    // Bound both sources before extracting dozens of JSON fields or joining Key labels.
+    // The prefixed cursor preserves deterministic ordering across sources sharing a second.
+    let count = query.limit + 1;
+    let (older_admissions, older_rejections) = if query.cursor.is_some() {
+        (
+            "AND (created_at_epoch,'a:'||id)<(?,?)",
+            "AND (at_epoch,'r:'||request_id)<(?,?)",
+        )
+    } else {
+        ("", "")
+    };
     let mut sql = format!(
         "SELECT h.*,COALESCE(json_extract(k.metadata_json,'$.principal'),CASE WHEN h.mode='priming' THEN 'internal:quota-priming' END),
           json_extract(k.metadata_json,'$.displayName') FROM (
@@ -184,25 +271,31 @@ fn page(
           json_extract(outcome_json,'$.actualServiceTier'),COALESCE(json_extract(admission_json,'$.requestMetadataRecorded'),0),
           json_extract(usage_json,'$.svgAuthorModel'),json_extract(usage_json,'$.usageMissingReasons'),
           json_extract(outcome_json,'$.upstreamIncompleteReason'),NULL,json_extract(admission_json,'$.routingReason'),
-          json_extract(outcome_json,'$.firstTokenMilliseconds'),json_extract(outcome_json,'$.firstTextMilliseconds')
-         FROM attempts WHERE {}
+          json_extract(outcome_json,'$.firstTokenMilliseconds'),json_extract(outcome_json,'$.firstTextMilliseconds'),
+          json_extract(admission_json,'$.client.kind'),json_extract(admission_json,'$.client.version'),
+          json_extract(admission_json,'$.client.transport'),json_extract(outcome_json,'$.fault'),
+          json_extract(outcome_json,'$.metrics.queueMilliseconds'),json_extract(outcome_json,'$.metrics.preparationMilliseconds'),
+          json_extract(outcome_json,'$.metrics.connectMilliseconds'),json_extract(outcome_json,'$.metrics.connectionReused'),
+          json_extract(outcome_json,'$.metrics.dispatchStarted'),json_extract(outcome_json,'$.metrics.httpFallback'),
+          json_extract(outcome_json,'$.cooldownSeconds')
+         FROM (SELECT * FROM attempts WHERE {} {older_admissions}
+               ORDER BY created_at_epoch DESC,id DESC LIMIT {count})
         UNION ALL
         SELECT 'rejected','r:'||request_id,request_id,at_epoch,key_id,model,mode,NULL,request_id,NULL,'failed',failure,NULL,
           NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
-          reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL
-         FROM request_diagnostics WHERE {}) h
+          reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL,
+          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+         FROM (SELECT * FROM request_diagnostics WHERE {} {older_rejections}
+               ORDER BY at_epoch DESC,request_id DESC LIMIT {count})) h
         LEFT JOIN managed_keys k ON k.id=h.key_id",
         metric_columns(false), admitted.sql(), rejected.sql(),
     );
-    let mut values: Vec<SqlValue> = admitted
-        .values
-        .iter()
-        .chain(&rejected.values)
-        .cloned()
-        .collect();
-    if let Some(cursor) = &query.cursor {
-        sql.push_str(" WHERE (at_epoch,cursor_id)<(?,?)");
-        values.extend([cursor.at.into(), cursor.id.clone().into()]);
+    let mut values: Vec<SqlValue> = Vec::new();
+    for predicate in [admitted, rejected] {
+        values.extend_from_slice(&predicate.values);
+        if let Some(cursor) = &query.cursor {
+            values.extend([cursor.at.into(), cursor.id.clone().into()]);
+        }
     }
     sql.push_str(" ORDER BY at_epoch DESC,cursor_id DESC LIMIT ?");
     values.push((query.limit as i64 + 1).into());
@@ -257,10 +350,18 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         "svgAuthorModel": text(32)?, "usageMissingReasons": missing,
         "upstreamIncompleteReason": text(34)?.filter(|value| INCOMPLETE.contains(&value.as_str())),
         "rejectionStage": reason.as_deref().and_then(rejection_stage), "rejectionReason": reason,
-        "principal": text(39)?, "displayName": text(40)?,
+        "principal": text(50)?, "displayName": text(51)?,
+        "clientKind": optional_enum(row,39,CLIENTS)?,
+        "clientVersion": text(40)?.filter(|s|valid_version(s)),
+        "transport": optional_enum(row,41,TRANSPORTS)?,
+        "fault": optional_enum(row,42,FAULTS)?,
+        "queueMilliseconds": count(43)?, "preparationMilliseconds": count(44)?,
+        "connectMilliseconds": count(45)?, "connectionReused": row.get::<_,Option<bool>>(46)?,
+        "dispatchStarted": row.get::<_,Option<bool>>(47)?, "httpFallback": row.get::<_,Option<bool>>(48)?,
+        "cooldownSeconds": count(49)?,
         "firstTokenMilliseconds": count(37)?, "firstTextMilliseconds": count(38)?,
         "routingReason": text(36)?.filter(|reason| matches!(reason.as_str(),
-            "bound" | "affinity" | "only_ready" | "least_active" | "balanced" |
+            "bound" | "affinity" | "only_ready" | "priority" | "least_active" | "balanced" |
             "quota_fallback" | "available_quota" | "soonest_reset")),
     });
     Ok((value, cursor))
@@ -280,4 +381,58 @@ fn optional_enum(row: &Row<'_>, index: usize, valid: &[&str]) -> rusqlite::Resul
         return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_event_tail_preserves_late_peaks_ties_and_nearest_rank() {
+        // No attempts table. These windows must use only the bounded heap.
+        let db = Connection::open_in_memory().unwrap();
+        for n in [19, 20, 21, EventTimes::LIMIT + 40_000] {
+            let mut times = EventTimes::default();
+            let mut all = Vec::new();
+            for i in 0..n {
+                let ms = if i < n / 2 { 3 } else { (i / 4) as i64 };
+                all.push(ms);
+                times.record(Some(ms));
+                times.record(None);
+            }
+            assert!(times.largest.len() <= EventTimes::LIMIT);
+            all.sort_unstable();
+            let rank = (95 * n).div_ceil(100) - 1;
+            assert_eq!(
+                times.p95(&db, &Predicate::default()).unwrap(),
+                Some(all[rank])
+            );
+        }
+    }
+
+    #[test]
+    fn first_event_p95_never_truncates_the_filtered_window() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE attempts(key_id TEXT, outcome_json TEXT);
+             INSERT INTO attempts VALUES
+                ('key',json_object('firstEventMilliseconds',3)),
+                ('key',json_object('firstEventMilliseconds',9)),
+                ('key',NULL), ('other',json_object('firstEventMilliseconds',50));",
+        )
+        .unwrap();
+        let mut filter = Predicate::default();
+        filter.bind("key_id=?", "key".to_string());
+        for spill in [false, true] {
+            let mut samples = EventTimes::default();
+            for ms in [Some(3), None, Some(9)] {
+                samples.record(ms);
+            }
+            if spill {
+                // Simulate an observation beyond the in-memory budget.
+                samples.largest.clear();
+            }
+            assert_eq!(samples.p95(&db, &filter).unwrap(), Some(9));
+        }
+    }
 }

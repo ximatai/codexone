@@ -2,6 +2,7 @@
 
 mod decimal;
 mod json;
+pub mod reasoning;
 mod sse;
 
 pub use decimal::Decimal;

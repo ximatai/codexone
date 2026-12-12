@@ -21,6 +21,9 @@ use uuid::Uuid;
 
 use crate::managed::GovernanceWriter;
 
+mod routing;
+use routing::{Routing, Strategy};
+
 const DIRECTORY_BYTES: usize = 4 * 1024 * 1024;
 const DISCOVERY_TTL: i64 = 900;
 
@@ -32,6 +35,8 @@ pub struct Snapshot {
     retired: Vec<Model>,
     #[serde(default)]
     account_for_model: HashMap<String, String>,
+    #[serde(default)]
+    routing: Routing,
 }
 
 impl Snapshot {
@@ -40,7 +45,8 @@ impl Snapshot {
     }
 
     fn validate(&self, images: Option<&ImageConfiguration>) -> Result<()> {
-        if !valid_models(&self.active)
+        if !self.routing.valid()
+            || !valid_models(&self.active)
             || (!self.retired.is_empty() && !valid_models(&self.retired))
             || images.is_some_and(|images| !images.is_valid(&self.active))
         {
@@ -73,9 +79,18 @@ impl Discovery {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedModels {
+    revision: i64,
+    observed_at: i64,
+    models: Vec<String>,
+}
+
 struct State {
     snapshot: Arc<Snapshot>,
     discovery: Option<Discovery>,
+    capabilities: HashMap<String, ObservedModels>,
 }
 
 pub struct Directory {
@@ -85,6 +100,7 @@ pub struct Directory {
     images: Option<ImageConfiguration>,
     fingerprint: ClientFingerprint,
     refreshing: Semaphore,
+    inherited: Strategy,
 }
 
 impl Directory {
@@ -92,6 +108,7 @@ impl Directory {
         writer: GovernanceWriter,
         runtime: IdentityRuntime<GovernanceWriter>,
         config: &ResponsesConfiguration,
+        prefer_reset: bool,
     ) -> Result<Self> {
         let stored = writer.run(Work::Read, |db, _, _| {
             let row = db.connection().query_row(
@@ -113,6 +130,7 @@ impl Directory {
             active: config.models.clone(),
             retired: Vec::new(),
             account_for_model: HashMap::new(),
+            routing: Routing::default(),
         });
         snapshot
             .validate(config.image_generation.as_ref())
@@ -123,10 +141,16 @@ impl Directory {
             state: Arc::new(Mutex::new(State {
                 snapshot: Arc::new(snapshot),
                 discovery: None,
+                capabilities: HashMap::new(),
             })),
             images: config.image_generation.clone(),
             fingerprint: config.client_fingerprint.clone(),
             refreshing: Semaphore::new(1),
+            inherited: if prefer_reset {
+                Strategy::SoonestReset
+            } else {
+                Strategy::Balanced
+            },
         })
     }
 
@@ -172,8 +196,8 @@ impl Directory {
                 return Err(Error::InvalidCommand);
             }
             match route {
-                Endpoint::Read => Ok(()),
-                Endpoint::Refresh(id) => self.refresh(id).await,
+                Endpoint::Read => {},
+                Endpoint::Refresh(id) => self.refresh(id).await?,
                 _ => {
                     let content_type = crate::headers::values(request.headers(), "content-type");
                     if !matches!(content_type.as_slice(), [value] if value.to_ascii_lowercase().starts_with("application/json"))
@@ -183,12 +207,14 @@ impl Directory {
                     let body = JsonValue::decode(request.body()).map_err(|_| Error::InvalidCommand)?;
                     let body = serde_json::from_slice::<Value>(&body.encode(false)).map_err(|_| Error::InvalidCommand)?;
                     let fields = body.as_object().ok_or(Error::InvalidCommand)?;
-                    self.change(route, fields).await
+                    if matches!(route,Endpoint::Preview){return self.preview(fields).await;}
+                    self.change(route, fields).await?
                 }
             }
+            Ok(self.document())
         }.await;
         let mut response = match result {
-            Ok(()) => governance::admin_response(StatusCode::OK, &self.document()),
+            Ok(document) => governance::admin_response(StatusCode::OK, &document),
             Err(Error::AuthorizationUnavailable) => governance::admin_failure(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "observation_unavailable",
@@ -227,7 +253,7 @@ impl Directory {
         }) {
             return Err(Error::AuthorizationUnavailable);
         }
-        let entries = entries
+        let entries: Vec<_> = entries
             .iter()
             .filter(|entry| {
                 entry
@@ -236,11 +262,37 @@ impl Directory {
             })
             .cloned()
             .collect();
-        self.state.lock().unwrap().discovery = Some(Discovery {
+        let fetched_at = crate::unix_time();
+        let mut state = self.state.lock().unwrap();
+        state
+            .capabilities
+            .retain(|_, entry| (0..DISCOVERY_TTL).contains(&(fetched_at - entry.observed_at)));
+        if state.capabilities.len() >= 64
+            && !state.capabilities.contains_key(id)
+            && let Some(oldest) = state
+                .capabilities
+                .iter()
+                .min_by_key(|(_, entry)| entry.observed_at)
+                .map(|(id, _)| id.clone())
+        {
+            state.capabilities.remove(&oldest);
+        }
+        state.capabilities.insert(
+            id.into(),
+            ObservedModels {
+                revision: account_revision,
+                observed_at: fetched_at,
+                models: entries
+                    .iter()
+                    .filter_map(|v| v["slug"].as_str().map(str::to_owned))
+                    .collect(),
+            },
+        );
+        state.discovery = Some(Discovery {
             account: id.into(),
             account_revision,
             revision: Uuid::new_v4().to_string().to_ascii_uppercase(),
-            fetched_at: crate::unix_time(),
+            fetched_at,
             entries,
         });
         Ok(())
@@ -255,6 +307,7 @@ impl Directory {
             .iter()
             .map(|model| {
                 let mut row = metadata(model, "enabled", None, false);
+                row["account"] = json!(snapshot.model_owner(&model.id));
                 row["inputMicrosPerMillion"] = json!(model.input_micros_per_million);
                 row["outputMicrosPerMillion"] = json!(model.output_micros_per_million);
                 if let Some(update) =
@@ -323,7 +376,16 @@ impl Directory {
                 Some(metadata(&model, state, None, false))
             })
             .collect();
+        let now = crate::unix_time();
+        let observations: HashMap<_, _> = state
+            .capabilities
+            .iter()
+            .filter(|(_, entry)| (0..DISCOVERY_TTL).contains(&(now - entry.observed_at)))
+            .collect();
         json!({
+            "routing":{"strategy":snapshot.routing.strategy,"priority":snapshot.routing.priority,
+                "inherited":self.inherited,"effective":snapshot.routing.effective(self.inherited)},
+            "observations":observations,"observationTtlSeconds":DISCOVERY_TTL,
             "revision": snapshot.revision, "active": active, "retired": retired, "candidates": candidates,
             "imageModels": self.image_models(), "account": discovery.map(|entry| &entry.account),
             "candidateRevision": discovery.map(|entry| &entry.revision), "fetchedAt": discovery.map(|entry| entry.fetched_at),
@@ -336,11 +398,14 @@ impl Directory {
             .and_then(Value::as_i64)
             .filter(|revision| (0..i64::MAX).contains(revision))
             .ok_or(Error::InvalidCommand)?;
-        let id = body
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|id| (1..=128).contains(&id.len()))
-            .ok_or(Error::InvalidCommand)?;
+        let id = if matches!(route, Endpoint::Routing) {
+            ""
+        } else {
+            body.get("model")
+                .and_then(Value::as_str)
+                .filter(|id| (1..=128).contains(&id.len()))
+                .ok_or(Error::InvalidCommand)?
+        };
         let (next, expected_account) = {
             let state = self.state.lock().unwrap();
             if state.snapshot.revision != expected {
@@ -353,6 +418,9 @@ impl Directory {
             let discovery = state.discovery.as_ref();
             let mut account = None;
             match route {
+                Endpoint::Routing => {
+                    next.routing = Routing::parse(body)?;
+                }
                 Endpoint::Change => {
                     account = change_enabled(&mut next, index, id, body, discovery, now)?
                 }
@@ -426,6 +494,7 @@ impl Directory {
             (next, account)
         };
         let images = self.image_models();
+        let routing_change = matches!(route, Endpoint::Routing);
         let state = self.state.clone();
         self.writer.run(Work::Optional, move |db, _, _| {
             let serialized = serde_json::to_string(&next).map_err(|_| Error::Unavailable)?;
@@ -442,6 +511,13 @@ impl Directory {
                 )?;
                 if !current { return Err(Error::Conflict); }
             }
+            if routing_change {
+                for id in &next.routing.priority {
+                    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)",[id],|row|row.get::<_,bool>(0))?{
+                        return Err(Error::UnknownAccount);
+                    }
+                }
+            }
             store(&tx, &next, &serialized, &images)?;
             // The publication belongs to the accepted writer command. A cancelled admin
             // response cannot leave the running directory behind durable state.
@@ -456,6 +532,8 @@ impl Directory {
 #[derive(Clone, Copy)]
 enum Endpoint<'a> {
     Read,
+    Routing,
+    Preview,
     Change,
     Rates,
     Reasoning,
@@ -468,6 +546,8 @@ impl<'a> Endpoint<'a> {
         Some(match (request.method(), request.uri().path()) {
             (&Method::GET, "/api/models") => Self::Read,
             (&Method::PUT, "/api/models") => Self::Change,
+            (&Method::PUT, "/api/models/routing") => Self::Routing,
+            (&Method::POST, "/api/models/preview") => Self::Preview,
             (&Method::PUT, "/api/models/rates") => Self::Rates,
             (&Method::PUT, "/api/models/reasoning") => Self::Reasoning,
             (&Method::PUT, "/api/models/profile") => Self::Profile,

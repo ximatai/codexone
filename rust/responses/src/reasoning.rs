@@ -1,16 +1,6 @@
 use crate::{BindingKind, JsonValue, Mode, ProtocolError, Request, text};
 
-const EFFORTS: [&str; 9] = [
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "persistent",
-];
+use codexone_wire::reasoning::{EFFORTS, policy_effort};
 
 const DENIED: ProtocolError = ProtocolError::new(403, "reasoning_effort_not_allowed");
 const CONTEXT_UNAVAILABLE: ProtocolError =
@@ -41,11 +31,10 @@ impl ReasoningContext {
     fn include(&mut self, value: &str) -> Result<&'static str, ProtocolError> {
         // Codex resolves Persistent before sending both baseline and update items.
         // Never infer Ultra from a concrete effort or grant its fallback implicitly.
-        let policy = match value {
-            "disabled" => "persistent",
-            "persistent" => return Err(DENIED),
-            other => other,
-        };
+        if value == "persistent" {
+            return Err(DENIED);
+        }
+        let policy = policy_effort(value);
         let index = effort_index(policy).ok_or(DENIED)?;
         self.seen |= 1 << index;
         Ok(EFFORTS[index])
