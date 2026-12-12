@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 use serde_json::{Value, json};
 
 use crate::{
     BusinessDay, DAY, Result,
+    aggregate::{Group, Sample},
     history::required_enum,
     query::{FAILURES, MODES, Query, safe_metadata},
-    sql::{PRICE, Predicate, bounded, metric, metric_columns, metrics, rows},
+    sql::{PRICE, Predicate, bounded, metric, metrics, rows},
 };
 
 pub(crate) fn options(
@@ -48,68 +49,58 @@ pub(crate) fn options(
     }))
 }
 
+#[derive(Default)]
+struct DayTotals {
+    totals: Group,
+    failures: BTreeMap<String, i64>,
+    unknown: BTreeMap<String, i64>,
+}
+
 pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) -> Result<Value> {
     let offset = day.seconds();
-    let day_start = "((created_at_epoch+?1)/86400*86400-?1)";
-    let predicate = Predicate::usage(query, false, true, now);
-    let source = format!("
-        FROM (
-          SELECT created_at_epoch,key_id,admission_json,outcome_json,usage_json,1 record_count,
-            state='unknown' OR closed_unknown_at_epoch IS NOT NULL usage_unknown FROM attempts
-          UNION ALL
-          SELECT day_epoch-?1,key_id,json_object('model',NULLIF(model,''),'mode',mode),
-            json_object('kind',NULLIF(outcome,''),'failure',NULLIF(failure,'')),
-            json_object('inputTokens',input_tokens,'outputTokens',output_tokens,'cachedTokens',cached_tokens,
+    let detail = Predicate::usage(query, false, true, now);
+    // Archive keys are UTC midnight labels, not instants. Map the requested
+    // business days to those labels before reading the indexed archive range.
+    let mut archive = Predicate::default();
+    archive.bind("day_epoch>=?", query.start + offset);
+    archive.bind("day_epoch<?", query.end + offset);
+    if let Some(key) = &query.key {
+        archive.bind("key_id=?", key.clone());
+    }
+    if let Some(model) = &query.model {
+        archive.bind("model=?", model.clone());
+    }
+    let mut statement = db.prepare(&format!("
+        SELECT usage_json,outcome_json,created_at_epoch,
+               state='unknown' OR closed_unknown_at_epoch IS NOT NULL,1
+        FROM attempts WHERE {}
+        UNION ALL
+        SELECT json_object('inputTokens',input_tokens,'outputTokens',output_tokens,'cachedTokens',cached_tokens,
               'images',images,'estimatedMicros',estimated_micros,'imageInputTokens',image_input_tokens,
               'imageOutputTokens',image_output_tokens,'imageInputTextTokens',image_input_text_tokens,
               'imageInputImageTokens',image_input_image_tokens,'svgInputTokens',svg_input_tokens,
               'svgOutputTokens',svg_output_tokens,'svgReasoningTokens',svg_reasoning_tokens,
-              'priceCompleteness',CASE WHEN price_unknown=0 THEN 'complete' ELSE 'partial' END),
-            requests,usage_unknown FROM usage_daily
-        ) WHERE {}", predicate.sql());
-    let mut values = vec![offset.into()];
-    values.extend(predicate.values);
-    let mut daily: BTreeMap<i64, Value> = rows(db, &format!(
-        "SELECT {day_start},SUM(record_count),
-         COALESCE(SUM(CASE WHEN json_extract(outcome_json,'$.kind')='succeeded' THEN record_count ELSE 0 END),0),
-         COALESCE(SUM(CASE WHEN json_extract(outcome_json,'$.kind')='failed' THEN record_count ELSE 0 END),0),
-         COALESCE(SUM(CASE WHEN json_extract(outcome_json,'$.kind')='cancelled' THEN record_count ELSE 0 END),0),
-         {} {source} GROUP BY 1", metric_columns(true)), &values, |row| {
-        let at: i64 = row.get(0)?;
-        Ok((at, json!({
-            "atUnixSeconds": at, "requests": row.get::<_, i64>(1)?, "succeeded": row.get::<_, i64>(2)?,
-            "failed": row.get::<_, i64>(3)?, "cancelled": row.get::<_, i64>(4)?, "metrics": metrics(Some(row), 5)?,
-            "failures": {}, "unknownReasons": {}, "usageUnknown": 0, "recordedRejections": 0,
-        })))
-    })?.into_iter().collect();
-    for (at, reason, count, unknown) in rows(
-        db,
-        &format!(
-            "SELECT {day_start},json_extract(outcome_json,'$.failure'),SUM(record_count),
-         COALESCE(SUM(CASE WHEN usage_unknown THEN record_count ELSE 0 END),0)
-         {source} GROUP BY 1,2"
-        ),
-        &values,
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        },
-    )? {
-        if let Some(bucket) = daily.get_mut(&at) {
-            if let Some(reason) = reason.as_ref() {
-                bucket["failures"][reason] = json!(count);
-            }
-            if unknown > 0 {
-                let reason = reason.as_deref().unwrap_or("unspecified");
-                let reasons = &mut bucket["unknownReasons"];
-                reasons[reason] = json!(reasons[reason].as_i64().unwrap_or(0) + unknown);
-                bucket["usageUnknown"] =
-                    json!(bucket["usageUnknown"].as_i64().unwrap_or(0) + unknown);
-            }
+              'completeness',completeness,'priceCompleteness',CASE WHEN price_unknown=0 THEN 'complete' ELSE 'partial' END),
+            json_object('kind',NULLIF(outcome,''),'failure',NULLIF(failure,'')),
+            day_epoch-?,usage_unknown,requests
+        FROM usage_daily WHERE {}",detail.sql(),archive.sql()))?;
+    let mut values = detail.values;
+    values.push(offset.into());
+    values.extend(archive.values);
+    let mut daily = BTreeMap::<i64, DayTotals>::new();
+    let mut cursor = statement.query(params_from_iter(&values))?;
+    while let Some(row) = cursor.next()? {
+        let at = day.start(row.get(2)?);
+        let bucket = daily.entry(at).or_default();
+        let sample = Sample::read(row)?;
+        let requests = row.get(4)?;
+        bucket.totals.record_totals(at, &sample, requests)?;
+        if let Some(reason) = sample.outcome.failure {
+            *bucket.failures.entry(reason.to_owned()).or_default() += requests;
+        }
+        if row.get::<_, bool>(3)? {
+            let reason = sample.outcome.failure.unwrap_or("unspecified");
+            *bucket.unknown.entry(reason.to_owned()).or_default() += requests;
         }
     }
     let rejected = Predicate::usage(query, true, true, now);
@@ -120,19 +111,25 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
         "SELECT ((at_epoch+?1)/86400*86400-?1),COUNT(*) FROM request_diagnostics WHERE {sql} GROUP BY 1"),
         &values, |row| Ok((row.get(0)?, row.get(1)?)))?.into_iter().collect();
     let empty = metrics(None, 0)?;
-    let buckets: Vec<_> = (query.start..query.end).step_by(DAY as usize).map(|at| {
-        let mut value = daily.remove(&at).unwrap_or_else(|| json!({
-            "atUnixSeconds": at, "requests": 0, "succeeded": 0, "failed": 0,
-            "cancelled": 0, "failures": {}, "unknownReasons": {}, "usageUnknown": 0, "metrics": empty,
-        }));
-        value["recordedRejections"] = json!(rejections.get(&at).copied().unwrap_or(0));
-        value
-    }).collect();
+    let buckets: Vec<_> = (query.start..query.end)
+        .step_by(DAY as usize)
+        .map(|at| {
+            let bucket = daily.remove(&at).unwrap_or_default();
+            let totals = bucket.totals;
+            json!({
+                "atUnixSeconds": at, "requests": totals.requests, "succeeded": totals.succeeded,
+                "failed": totals.failed, "cancelled": totals.cancelled,
+                "metrics": if totals.requests==0 {empty.clone()} else {totals.metrics()},
+                "failures": bucket.failures, "unknownReasons": bucket.unknown,
+                "usageUnknown": bucket.unknown.values().sum::<i64>(),
+                "recordedRejections": rejections.get(&at).copied().unwrap_or(0)
+            })
+        })
+        .collect();
     Ok(json!({
         "businessDay": day.document(), "timezone": day.timezone(),
         "days": (query.end - query.start) / DAY, "buckets": buckets,
         "lastDayFirstToken":crate::performance::latest_tokens(db,query,now)?,
-
     }))
 }
 

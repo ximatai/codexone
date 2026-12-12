@@ -119,15 +119,26 @@ pub(crate) struct Group {
 
 impl Group {
     pub fn record(&mut self, at: i64, sample: &Sample<'_>) -> Result<()> {
-        self.requests += 1;
+        self.record_totals(at, sample, 1)
+    }
+
+    /// Each archive row already stores summed metrics for a single outcome
+    /// and completeness class. Only its request counts need the weight.
+    pub fn record_totals(&mut self, at: i64, sample: &Sample<'_>, count: i64) -> Result<()> {
+        if count <= 0 {
+            return Err(Error::Unavailable);
+        }
+        self.requests = self.requests.checked_add(count).ok_or(Error::Unavailable)?;
         self.last = self.last.max(at);
         match sample.outcome.kind {
-            Some("succeeded") => self.succeeded += 1,
-            Some("failed") => self.failed += 1,
-            Some("cancelled") => self.cancelled += 1,
+            Some("succeeded") => self.succeeded += count,
+            Some("failed") => self.failed += count,
+            Some("cancelled") => self.cancelled += count,
             _ => {}
         }
-        self.incomplete += i64::from(sample.completeness != Some("complete"));
+        if sample.completeness != Some("complete") {
+            self.incomplete += count;
+        }
         self.price_incomplete |= sample.price_incomplete;
         for (sum, value) in self.values.iter_mut().zip(sample.values) {
             add(sum, value)?;

@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+};
 
 use rusqlite::{Connection, Row, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
@@ -196,34 +199,39 @@ impl Average {
 #[derive(Default)]
 struct EventTimes {
     average: Average,
-    values: Vec<i64>,
+    largest: BinaryHeap<Reverse<i64>>,
 }
 
 impl EventTimes {
-    // Keep up to one MiB of first-event observations. Larger windows still
-    // use exact nearest-rank selection in SQLite within the same read budget.
+    // The nearest-rank P95 is floor(n/20) positions from the largest value.
+    // Keep only the largest one MiB, including ties. A window can contain
+    // more than two million observations before SQLite needs to sort it.
     const LIMIT: usize = 131_072;
 
     fn record(&mut self, event: Option<i64>) {
         self.average.record(event);
-        if let Some(ms) = event
-            && self.values.len() < Self::LIMIT
+        let Some(ms) = event else { return };
+        if self.largest.len() < Self::LIMIT {
+            self.largest.push(Reverse(ms));
+        } else if let Some(mut smallest) = self.largest.peek_mut()
+            && ms > smallest.0
         {
-            self.values.push(ms);
+            *smallest = Reverse(ms);
         }
     }
 
-    fn p95(mut self, db: &Connection, filter: &Predicate) -> Result<Option<i64>> {
+    fn p95(self, db: &Connection, filter: &Predicate) -> Result<Option<i64>> {
         let count = self.average.count;
         if count == 0 {
             return Ok(None);
         }
-        let rank = (count * 95 + 99) / 100 - 1;
-        if self.values.len() as i64 == count {
-            return Ok(Some(*self.values.select_nth_unstable(rank as usize).1));
+        let from_top = count / 20;
+        if from_top < self.largest.len() as i64 {
+            let mut largest = self.largest.into_vec();
+            return Ok(Some(largest.select_nth_unstable(from_top as usize).1.0));
         }
         let mut values = filter.values.clone();
-        values.push(rank.into());
+        values.push((count - 1 - from_top).into());
         scalar(db, &format!(
             "SELECT json_extract(outcome_json,'$.firstEventMilliseconds') AS first_event
              FROM attempts WHERE {} AND first_event IS NOT NULL ORDER BY first_event LIMIT 1 OFFSET ?",
@@ -380,6 +388,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_event_tail_preserves_late_peaks_ties_and_nearest_rank() {
+        // No attempts table. These windows must use only the bounded heap.
+        let db = Connection::open_in_memory().unwrap();
+        for n in [19, 20, 21, EventTimes::LIMIT + 40_000] {
+            let mut times = EventTimes::default();
+            let mut all = Vec::new();
+            for i in 0..n {
+                let ms = if i < n / 2 { 3 } else { (i / 4) as i64 };
+                all.push(ms);
+                times.record(Some(ms));
+                times.record(None);
+            }
+            assert!(times.largest.len() <= EventTimes::LIMIT);
+            all.sort_unstable();
+            let rank = (95 * n).div_ceil(100) - 1;
+            assert_eq!(
+                times.p95(&db, &Predicate::default()).unwrap(),
+                Some(all[rank])
+            );
+        }
+    }
+
+    #[test]
     fn first_event_p95_never_truncates_the_filtered_window() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
@@ -399,7 +430,7 @@ mod tests {
             }
             if spill {
                 // Simulate an observation beyond the in-memory budget.
-                samples.values.pop();
+                samples.largest.clear();
             }
             assert_eq!(samples.p95(&db, &filter).unwrap(), Some(9));
         }

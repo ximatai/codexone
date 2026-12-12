@@ -289,6 +289,32 @@ async fn daily_capacity_counts_the_same_known_prices_as_history_and_keys() {
 }
 
 #[tokio::test]
+async fn daily_merges_retained_attempts_and_archive_counts_without_scaling_charges() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    fixture.db.connection().execute(
+        "INSERT INTO usage_daily(day_epoch,key_id,model,mode,outcome,failure,completeness,usage_unknown,
+                requests,last_used_epoch,input_tokens,svg_output_tokens,estimated_micros,price_unknown) VALUES
+                (?1,'key','model','generation','failed','indeterminate','partial',1,12,?2,27,6,9,2),
+                (?1,'key','else','generation','failed','indeterminate','partial',1,23,?2,90,7,35,1),
+                (?1,'archived','model','generation','failed','indeterminate','partial',1,42,?2,30,8,24,1)",
+        params![UTC,START+11],
+    ).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let daily = get(&usage, "/api/usage/daily?days=1&key=key&model=model").await;
+    let bucket = &daily["buckets"][0];
+    assert_eq!(bucket["requests"], 18);
+    assert_eq!(bucket["failed"], 13);
+    assert_eq!(bucket["usageUnknown"], 14);
+    assert_eq!(bucket["failures"]["indeterminate"], 13);
+    assert_eq!(bucket["unknownReasons"]["indeterminate"], 13);
+    assert_eq!(bucket["metrics"]["inputTokens"], "59");
+    assert_eq!(bucket["metrics"]["svgOutputTokens"], "6");
+    assert_eq!(bucket["metrics"]["estimatedMicros"], "25");
+    assert_eq!(bucket["metrics"]["priceCompleteness"], "partial");
+}
+
+#[tokio::test]
 async fn summaries_include_rollups_and_publish_live_sections_with_freshness() {
     let fixture = Fixture::new();
     fixture.seed();
