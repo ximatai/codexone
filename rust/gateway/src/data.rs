@@ -46,6 +46,14 @@ pub struct DataPlane {
     control: crate::control::Control,
 }
 
+/// Single admission context for both HTTP execution paths.
+struct HttpAdmission<'a> {
+    compact: bool,
+    authorization: Option<execution::AuthenticatedKey>,
+    static_authorization: Option<execution::StaticAuthorization>,
+    key_id: &'a str,
+}
+
 impl DataPlane {
     pub fn new(
         config: SingleIdentity,
@@ -332,10 +340,12 @@ impl DataPlane {
                 execution,
                 request_id,
                 pending,
-                compact,
-                authorization,
-                static_authorization,
-                &key_id,
+                HttpAdmission {
+                    compact,
+                    authorization,
+                    static_authorization,
+                    key_id: &key_id,
+                },
                 &mut rejection,
             )
             .await;
@@ -360,12 +370,15 @@ impl DataPlane {
         execution: &execution::ExecutionService,
         request_id: &str,
         pending: FlushDeliveries,
-        compact: bool,
-        authorization: Option<execution::AuthenticatedKey>,
-        static_authorization: Option<execution::StaticAuthorization>,
-        key_id: &str,
+        context: HttpAdmission<'_>,
         rejection: &mut crate::diagnostics::Rejection,
     ) -> Result<Reply, ResponseError> {
+        let HttpAdmission {
+            compact,
+            authorization,
+            static_authorization,
+            key_id,
+        } = context;
         let configuration = self.configuration();
         let (parts, incoming) = incoming.into_parts();
         let declared_length = incoming.size_hint().exact();
@@ -455,7 +468,7 @@ impl DataPlane {
             return Err(ProtocolError::new(400, "unsupported_execution_mode").into());
         }
         let began = Instant::now();
-        let (admission, usage, reasoning_context) = prepare_admission(
+        let (mut admission, usage, reasoning_context) = prepare_admission(
             configuration,
             models,
             &image_ids,
@@ -493,6 +506,14 @@ impl DataPlane {
             )?,
             None => None,
         };
+        admission.client = Some(headers::request_client(
+            &parts.headers,
+            if bridge.is_some() {
+                execution::Transport::Bridge
+            } else {
+                execution::Transport::Http
+            },
+        ));
         // Reject an invalid direct HTTP contract before reserving an execution.
         let mut request = Some(request);
         let direct_payload = if bridge.is_none() {
@@ -575,6 +596,7 @@ impl DataPlane {
                 ws::BridgeResult::Reply(reply) => return Ok(reply),
                 ws::BridgeResult::Fallback(admitted, permit) => {
                     lease = *admitted;
+                    lease.note_http_fallback();
                     (permit, true)
                 }
             }
@@ -806,6 +828,7 @@ pub(crate) fn prepare_admission(
     .validate(request, previous_reasoning)?;
     let images = configuration.image_generation.as_ref();
     let admission = execution::StaticAdmissionRequest {
+        client: None,
         attempt: Uuid::new_v4().hyphenated().to_string().to_ascii_uppercase(),
         request_id: Some(request_id.to_owned()),
         model: model.id.clone(),

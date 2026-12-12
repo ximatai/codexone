@@ -236,11 +236,12 @@ async fn exchange(
     let evidence_owner = attempt.clone();
     let evidence_headers = response_headers.clone();
     let connect = async {
+        let started = tokio::time::Instant::now();
         let (socket, upstream_headers) = connector
             .connect(&forwarded, &provider, deadline, &cancellation)
             .await?;
         *response_headers.lock().unwrap() = headers::provider(&upstream_headers, true);
-        if let Err(error) = attempt_ref.begin_dispatch().await {
+        if let Err(error) = attempt_ref.begin_dispatch(started.elapsed()).await {
             *local_error.lock().unwrap() = Some(error);
             return Err(websocket::ConnectFailure::Cancelled);
         }
@@ -343,6 +344,7 @@ async fn exchange(
                 BridgeFailure::BeforeSend(error) => match local_error.into_inner().unwrap() {
                     Some(local) => local.into(),
                     None => {
+                        attempt.connection_failed(&error);
                         if let websocket::ConnectFailure::Rejected(ref refusal) = error {
                             attempt.handshake_rejection(refusal);
                             provider = Some(refusal.clone());

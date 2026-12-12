@@ -26,6 +26,7 @@ pub struct Attempt {
 #[derive(Default)]
 pub(super) struct Evidence {
     processed: bool,
+    connect_failed: bool,
     first_event: Option<i64>,
     timing: response::OutputTiming,
     first_event_observer: Option<FirstEventObserver>,
@@ -68,6 +69,16 @@ impl Attempt {
 
     pub fn images(&self) -> bool {
         self.usage.image.is_some()
+    }
+
+    pub fn connection_failed(&self, error: &codexone_websocket::ConnectFailure) {
+        use codexone_websocket::ConnectFailure;
+        if matches!(
+            error,
+            ConnectFailure::TransportSetup(_) | ConnectFailure::TimedOut
+        ) {
+            self.evidence.lock().unwrap().connect_failed = true;
+        }
     }
 
     pub fn possible_processing(&self) {
@@ -150,21 +161,19 @@ impl Attempt {
         (lease, outcome)
     }
 
-    pub async fn begin_dispatch(&self) -> Result<(), ProtocolError> {
-        self.lease
-            .lock()
-            .await
-            .as_mut()
-            .expect("active execution")
+    pub async fn begin_dispatch(&self, setup: std::time::Duration) -> Result<(), ProtocolError> {
+        let mut guard = self.lease.lock().await;
+        let lease = guard.as_mut().expect("active execution");
+        lease.note_connection(Some(setup));
+        lease
             .begin_dispatch()
             .map_err(|error| ResponseError::from(error).protocol)
     }
 
-    pub fn dispatch(&mut self) -> Result<(), ProtocolError> {
-        self.lease
-            .get_mut()
-            .as_mut()
-            .expect("active execution")
+    pub fn dispatch(&mut self, setup: Option<std::time::Duration>) -> Result<(), ProtocolError> {
+        let lease = self.lease.get_mut().as_mut().expect("active execution");
+        lease.note_connection(setup);
+        lease
             .begin_dispatch()
             .map_err(|error| ResponseError::from(error).protocol)
     }
@@ -275,6 +284,11 @@ impl Evidence {
         let failure = failure
             .or_else(|| terminal_failure(self.terminal.as_ref().map(|(terminal, _)| *terminal)));
         let mut outcome = Outcome::new(failure, crate::unix_time());
+        outcome.fault = if self.connect_failed {
+            Some(codexone_execution::Fault::ConnectionFailed)
+        } else {
+            provider.and_then(response::provider_fault)
+        };
         outcome.total_milliseconds = Some(response::milliseconds(began));
         outcome.first_event_milliseconds = self.first_event;
         self.timing.record(&mut outcome);

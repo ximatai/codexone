@@ -17,17 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::{PrimingSettings, valid_id};
 
-const EFFORTS: &[&str] = &[
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "persistent",
-];
+use codexone_wire::reasoning::{EFFORTS, wire_effort};
 
 /// Current configured conversation-model capabilities, supplied by the gateway catalog.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,13 +37,7 @@ impl PrimingModel {
             .iter()
             .copied()
             .find(|effort| self.reasoning_efforts.iter().any(|e| e == effort))
-            .map(|effort| {
-                if effort == "persistent" {
-                    "disabled"
-                } else {
-                    effort
-                }
-            })
+            .map(wire_effort)
             .unwrap_or("low")
     }
 }

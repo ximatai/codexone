@@ -138,6 +138,7 @@ impl NativeImages {
             return Err(ProtocolError::new(403, "model_not_allowed").into());
         }
         let configuration = self.configuration();
+        let client = headers::request_client(&parts.headers, codexone_execution::Transport::Images);
         let client_metadata = headers::client(
             &parts.headers,
             &JsonValue::Null,
@@ -163,7 +164,7 @@ impl NativeImages {
                         cancellation: &cancellation,
                     },
                     |request| async {
-                        let dispatch = images.admit(&execution, &authorization, request, &client_metadata).await?;
+                        let dispatch = images.admit(&execution, &authorization, request, &client_metadata, client).await?;
                         if let Authorization::Managed(key) = &authorization {
                             let owner = &dispatch.execution.admission().owner;
                             selected = Some((key.id(), AccountIdentity {
@@ -271,8 +272,10 @@ impl NativeImages {
         authorization: &Authorization,
         request: ImageAdmission,
         headers: &HeaderMap,
+        client: codexone_execution::RequestClient,
     ) -> Result<ImageDispatch, ExecutionError> {
         let admission = StaticAdmissionRequest {
+            client: Some(client),
             requirements: request.requirements(),
             attempt: request.attempt,
             request_id: Some(request.request_id),

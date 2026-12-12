@@ -111,6 +111,7 @@ impl StaticImageTarget {
             .admit_static(
                 authorization,
                 StaticAdmissionRequest {
+                    client: None,
                     requirements: request.requirements(),
                     attempt: request.attempt,
                     request_id: Some(request.request_id),

@@ -46,7 +46,16 @@ pub struct Selection<'a> {
     /// Verified turn-state owner. It restricts selection without granting draining access.
     pub required: Option<&'a Identity>,
     pub preferred: Option<&'a Identity>,
-    pub reset_rank: Option<fn(&Connection, &str, i64) -> Option<ResetRank>>,
+    pub policy: RoutingPolicy<'a>,
+}
+
+type ReadRank = fn(&Connection, &str, i64) -> Option<ResetRank>;
+
+#[derive(Default, Clone, Copy)]
+pub struct RoutingPolicy<'a> {
+    /// Listed healthy primaries win in order. Unlisted backups balance normally.
+    pub priority: &'a [String],
+    pub reset_rank: Option<ReadRank>,
 }
 
 fn binding_owners(
@@ -273,14 +282,20 @@ fn rank<'a, E: From<Error>>(
         {
             continue;
         }
-        let availability = health.availability(tx, candidate, selection.model, now_micros)?;
-        if availability == Availability::Blocked {
+        let availability = health.availability(
+            tx,
+            identity,
+            candidate.credential_version,
+            selection.model,
+            now_micros,
+        )?;
+        if matches!(
+            availability,
+            Availability::Rejected | Availability::Cooling(_)
+        ) {
             continue;
         }
-        let active: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM attempts WHERE namespace=?1 AND identity=?2 AND state='intent'",
-            params![identity.namespace, identity.id], |row| row.get(0),
-        ).map_err(Error::from)?;
+        let active = active_count(tx, identity)?;
         if active >= ACCOUNT_CAPACITY {
             at_capacity = true;
             continue;
@@ -292,7 +307,7 @@ fn rank<'a, E: From<Error>>(
                 preferred_wait = Some(delay);
             }
         } else {
-            healthy.push((active, candidate));
+            healthy.push((active, identity, candidate));
         }
     }
     if let Some(wait) = preferred_wait {
@@ -312,61 +327,187 @@ fn rank<'a, E: From<Error>>(
     .into())
 }
 
+fn active_count(tx: &Transaction<'_>, identity: &Identity) -> Result<i64> {
+    Ok(tx.query_row(
+        "SELECT COUNT(*) FROM attempts WHERE namespace=?1 AND identity=?2 AND state='intent'",
+        params![identity.namespace, identity.id],
+        |row| row.get(0),
+    )?)
+}
+
 fn choose_ready<'a>(
     tx: &Transaction<'_>,
     selection: &Selection<'a>,
     affinity: Option<&Identity>,
     now: i64,
-    mut ready: Vec<(i64, &'a Candidate)>,
+    ready: Vec<(i64, &'a Identity, &'a Candidate)>,
 ) -> Ranked<'a> {
-    // An object, connection or turn-state pin has already excluded every other identity.
     if affinity.is_some() || selection.required.is_some() {
-        return Ranked::Account(ready[0].1, "bound");
+        return Ranked::Account(ready[0].2, "bound");
     }
-    if let Some((_, candidate)) = ready
+    if let Some((_, _, candidate)) = ready
         .iter()
-        .find(|(_, c)| selection.preferred == Some(&c.identity))
+        .find(|(_, id, _)| selection.preferred == Some(id))
     {
         return Ranked::Account(candidate, "affinity");
     }
-    if ready.len() == 1 {
-        return Ranked::Account(ready[0].1, "only_ready");
-    }
-    let least = ready.iter().map(|(active, _)| *active).min().unwrap();
-    ready.retain(|(active, _)| *active == least);
-    if ready.len() == 1 {
-        return Ranked::Account(ready[0].1, "least_active");
-    }
+    let (candidate, reason) = choose_fresh(tx, selection.policy, selection.seed, now, ready);
+    Ranked::Account(candidate, reason)
+}
 
-    // Only tied candidates need a quota read. Fall back as a group, never
-    // selectively penalize a single account for missing or stale observations.
-    let tie = |c: &'a Candidate| (route_tie(selection.seed, &c.identity), &c.identity.id);
+/// Both dispatch and the administrative forecast pass only eligible, ready identities.
+/// The payload is the prepared candidate for dispatch, or a row index for a forecast.
+fn choose_fresh<'a, T: Copy>(
+    tx: &Transaction<'_>,
+    policy: RoutingPolicy<'_>,
+    seed: &str,
+    now: i64,
+    mut ready: Vec<(i64, &'a Identity, T)>,
+) -> (T, &'static str) {
+    if ready.len() == 1 {
+        return (ready[0].2, "only_ready");
+    }
+    for id in policy.priority {
+        if let Some((_, _, value)) = ready.iter().find(|(_, identity, _)| &identity.id == id) {
+            return (*value, "priority");
+        }
+    }
+    let least = ready.iter().map(|(active, _, _)| *active).min().unwrap();
+    ready.retain(|(active, _, _)| *active == least);
+    if ready.len() == 1 {
+        return (ready[0].2, "least_active");
+    }
+    let tie = |identity: &'a Identity| (route_tie(seed, identity), &identity.id);
     let baseline = |reason| {
-        let (_, candidate) = ready.iter().min_by_key(|(_, c)| tie(c)).unwrap();
-        Ranked::Account(candidate, reason)
+        let (_, _, value) = ready.iter().min_by_key(|(_, id, _)| tie(id)).unwrap();
+        (*value, reason)
     };
-    let Some(read) = selection.reset_rank else {
+    let Some(read) = policy.reset_rank else {
         return baseline("balanced");
     };
+    // One stale or absent observation degrades the entire tie to balanced routing.
     let scores: Option<Vec<_>> = ready
         .iter()
-        .map(|(_, c)| read(tx, &c.identity.id, now).map(|rank| (rank, *c)))
+        .map(|(_, id, value)| read(tx, &id.id, now).map(|rank| (rank, *id, *value)))
         .collect();
     let Some(scores) = scores else {
         return baseline("quota_fallback");
     };
-    let (best, candidate) = scores
+    let (best, _, value) = scores
         .iter()
-        .min_by_key(|(rank, c)| (*rank, tie(c)))
+        .min_by_key(|(rank, id, _)| (*rank, tie(id)))
         .unwrap();
-    let reason = if scores.iter().all(|(rank, _)| rank == best) {
+    let reason = if scores.iter().all(|(rank, _, _)| rank == best) {
         "balanced"
-    } else if scores.iter().any(|(rank, _)| *rank == ResetRank::Exhausted) {
+    } else if scores
+        .iter()
+        .any(|(rank, _, _)| *rank == ResetRank::Exhausted)
+    {
         "available_quota"
     } else {
         "soonest_reset"
     };
-    Ranked::Account(candidate, reason)
+    (*value, reason)
+}
+
+#[derive(Debug)]
+pub struct Preview {
+    pub selected: Option<String>,
+    pub reason: &'static str,
+    pub candidates: Vec<PreviewCandidate>,
+}
+
+#[derive(Debug)]
+pub struct PreviewCandidate {
+    pub id: String,
+    pub active: i64,
+    pub reason: &'static str,
+    pub until: Option<i64>,
+}
+
+/// Evaluate a new request using only dispatch metadata. No credentials, no writes,
+/// no affinity lookups and no waits. A refresh may still change actual eligibility.
+pub fn preview<E: From<Error>>(
+    tx: &Transaction<'_>,
+    health: &Health,
+    model: &str,
+    policy: RoutingPolicy<'_>,
+    now_micros: i64,
+    allows_account: impl Fn(&str) -> std::result::Result<bool, E>,
+) -> std::result::Result<Preview, E> {
+    let now = unix_seconds(now_micros)?;
+    let mut statement=tx.prepare("SELECT id,namespace,mode,authorization,credential_version FROM accounts ORDER BY id LIMIT 65").map_err(Error::from)?;
+    let accounts = statement
+        .query_map([], |row| {
+            Ok((
+                Identity {
+                    id: row.get(0)?,
+                    namespace: row.get(1)?,
+                },
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(Error::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Error::from)?;
+    if accounts.len() > MAX_ACCOUNTS {
+        return Err(Error::StorageUnavailable.into());
+    }
+    let mut ready = Vec::new();
+    let mut candidates = Vec::new();
+    for (identity, mode, auth, version) in &accounts {
+        if !identity.valid() {
+            return Err(Error::StorageUnavailable.into());
+        }
+        let active = active_count(tx, identity)?;
+        let mut until = None;
+        let reason = if mode == "draining" {
+            "draining"
+        } else if mode != "enabled" {
+            "disabled"
+        } else if auth != "ready" {
+            "authorization"
+        } else if !allows_account(&identity.id)? {
+            "catalog"
+        } else {
+            match health.availability(tx, identity, *version, model, now_micros)? {
+                Availability::Rejected => "authorization",
+                Availability::Cooling(at) => {
+                    until = Some(at);
+                    "rate_limited"
+                }
+                _ if active >= ACCOUNT_CAPACITY => "capacity",
+                Availability::Pacing(delay) => {
+                    until = Some((now_micros + delay.as_micros() as i64 + 999999) / 1_000_000);
+                    "pacing"
+                }
+                Availability::Ready => {
+                    ready.push((active, identity, candidates.len()));
+                    "ready"
+                }
+            }
+        };
+        candidates.push(PreviewCandidate {
+            id: identity.id.clone(),
+            active,
+            reason,
+            until,
+        });
+    }
+    let (selected, reason) = if ready.is_empty() {
+        (None, "unavailable")
+    } else {
+        let (i, reason) = choose_fresh(tx, policy, "preview", now, ready);
+        candidates[i].reason = "selected";
+        (Some(candidates[i].id.clone()), reason)
+    };
+    Ok(Preview {
+        selected,
+        reason,
+        candidates,
+    })
 }
 
 fn current(tx: &Transaction<'_>, candidate: &Candidate, now: i64) -> Result<bool> {

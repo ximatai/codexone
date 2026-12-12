@@ -169,6 +169,7 @@ dependencies = [
 name = "codexone-config"
 version = "0.1.0"
 dependencies = [
+ "codexone-wire",
  "hex",
  "idna",
  "indexmap",
@@ -189,6 +190,7 @@ dependencies = [
  "codexone-governance",
  "codexone-identity-runtime",
  "codexone-storage",
+ "codexone-wire",
  "libc",
  "rusqlite",
  "serde",
@@ -363,6 +365,7 @@ dependencies = [
  "codexone-governance",
  "codexone-http-upstream",
  "codexone-identity-runtime",
+ "codexone-wire",
  "rusqlite",
  "serde",
  "serde_json",

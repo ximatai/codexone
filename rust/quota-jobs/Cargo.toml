@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+codexone-wire = { path = "../wire" }
 codexone-execution = { path = "../execution" }
 codexone-governance = { path = "../governance" }
 codexone-identity-runtime = { path = "../identity-runtime" }

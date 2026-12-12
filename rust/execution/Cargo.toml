@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+codexone-wire = { path = "../wire" }
 codexone-account-pool = { path = "../account-pool" }
 codexone-governance = { path = "../governance" }
 codexone-identity-runtime = { path = "../identity-runtime" }

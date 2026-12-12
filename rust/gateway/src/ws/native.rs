@@ -68,6 +68,7 @@ pub struct Session {
     forwarded: HeaderMap,
     protocol_extensions: Arc<ClientProtocolExtensions>,
     client: Client,
+    request_client: execution::RequestClient,
     first_attempt: OnceLock<String>,
     previous_turns: Mutex<HashMap<String, TurnSnapshot>>,
 }
@@ -120,6 +121,7 @@ impl Session {
             forwarded,
             protocol_extensions,
             client: Client::inspect(headers),
+            request_client: headers::request_client(headers, execution::Transport::Websocket),
             first_attempt: OnceLock::new(),
             previous_turns: Mutex::default(),
         })
@@ -230,6 +232,7 @@ impl NativeApplication for Session {
     }
 
     fn connect_failed(&self, attempt: &TurnAttempt, error: &ConnectFailure) {
+        attempt.inner.connection_failed(error);
         if let Some(id) = &attempt.inner.request_id {
             diagnostics::websocket_setup(id, error, attempt.inner.credential_version);
         }
@@ -279,8 +282,12 @@ impl NativeApplication for Session {
         )
     }
 
-    fn begin_dispatch(&self, attempt: &mut TurnAttempt) -> Result<(), ProtocolError> {
-        attempt.inner.dispatch()?;
+    fn begin_dispatch(
+        &self,
+        attempt: &mut TurnAttempt,
+        setup: Option<std::time::Duration>,
+    ) -> Result<(), ProtocolError> {
+        attempt.inner.dispatch(setup)?;
         if let Some(previous) = self
             .previous_turns
             .lock()
@@ -590,7 +597,7 @@ impl Session {
                 None
             }
         });
-        let (admission, usage, reasoning_context) = data::prepare_admission(
+        let (mut admission, usage, reasoning_context) = data::prepare_admission(
             config,
             models,
             &ids,
@@ -599,6 +606,7 @@ impl Session {
             input.key.as_ref(),
             previous_reasoning,
         )?;
+        admission.client = Some(self.request_client.clone());
         let admission_mode = input.protocol_request.mode;
         let (lease, provider) = match (&self.authorization, input.key) {
             (Authorization::Static(auth), _) => (

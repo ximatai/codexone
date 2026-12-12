@@ -1,6 +1,7 @@
 use std::{collections::HashMap, ops::ControlFlow, time::Duration};
 
 use codexone_account_pool::{self as pool, Candidate, Health, Reference, Selection};
+use codexone_wire::reasoning::{policy_effort, wire_effort};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Deserialize;
 
@@ -174,17 +175,25 @@ fn account_namespace(
     Ok(namespace)
 }
 
-fn reload_key(db: &Connection, expected: &AuthenticatedKey, now: i64) -> Result<Key> {
+fn load_key(db: &Connection, id: &str, now: i64) -> Result<Key> {
     let payload = db
         .query_row(
             "SELECT CASE WHEN length(CAST(metadata_json AS BLOB)) <= 65536 THEN metadata_json END
          FROM managed_keys WHERE id=?1",
-            [&expected.id],
+            [id],
             |row| row.get(0),
         )
         .optional()?
         .ok_or(Error::Unauthorized)?;
     let key = checked_key(payload, now)?;
+    if key.id != id {
+        return Err(Error::StorageUnavailable);
+    }
+    Ok(key)
+}
+
+fn reload_key(db: &Connection, expected: &AuthenticatedKey, now: i64) -> Result<Key> {
+    let key = load_key(db, &expected.id, now)?;
     if key.id != expected.id
         || key.revision != expected.revision
         || key.principal != expected.principal
@@ -192,15 +201,6 @@ fn reload_key(db: &Connection, expected: &AuthenticatedKey, now: i64) -> Result<
         return Err(Error::Unauthorized);
     }
     Ok(key)
-}
-
-// Context facts are already policy labels. Only the top-level admission
-// metadata retains the original wire value for history and diagnostics.
-fn policy_effort(wire: &str) -> &str {
-    match wire {
-        "disabled" => "persistent",
-        other => other,
-    }
 }
 
 fn key_authorizes(
@@ -211,12 +211,42 @@ fn key_authorizes(
     offset: i64,
 ) -> Result<()> {
     let key = reload_key(tx, &request.key, now)?;
+    check_policy(
+        tx,
+        key,
+        &PolicyRequest {
+            model: &request.model,
+            mode: request.mode,
+            requirements: &request.requirements,
+            reasoning_context: request.reasoning_context.as_deref(),
+            reasoning_effort: request.reasoning_effort.as_deref(),
+        },
+        day,
+        offset,
+    )
+}
+
+struct PolicyRequest<'a> {
+    model: &'a str,
+    mode: Mode,
+    requirements: &'a Requirements,
+    reasoning_context: Option<&'a [&'a str]>,
+    reasoning_effort: Option<&'a str>,
+}
+
+fn check_policy(
+    tx: &Transaction<'_>,
+    key: Key,
+    request: &PolicyRequest<'_>,
+    day: i64,
+    offset: i64,
+) -> Result<()> {
     let policy = key.policy;
     if request.requirements.route == Route::Conversation {
         if policy
             .models
             .0
-            .is_some_and(|models| !models.contains(&request.model))
+            .is_some_and(|models| !models.iter().any(|v| v == request.model))
             || (request.requirements.vision_input && !policy.vision_input)
         {
             return Err(Error::Unauthorized);
@@ -224,12 +254,12 @@ fn key_authorizes(
         if let Some(allowed) = policy
             .reasoning_efforts
             .as_ref()
-            .and_then(|efforts| efforts.get(&request.model))
-            && (!request.reasoning_context.as_ref().is_some_and(|context| {
+            .and_then(|efforts| efforts.get(request.model))
+            && (!request.reasoning_context.is_some_and(|context| {
                 context
                     .iter()
                     .all(|effort| allowed.iter().any(|value| value == effort))
-            }) || match request.reasoning_effort.as_ref() {
+            }) || match request.reasoning_effort {
                 Some(value) => !allowed.iter().any(|effort| effort == policy_effort(value)),
                 None => request.mode != Mode::Warmup,
             })
@@ -686,6 +716,7 @@ pub(crate) fn admit_priming(
         references: None,
         reasoning_effort: Some(request.reasoning_effort),
         service_tier: None,
+        client: None,
         routing_reason: None,
         request_metadata_recorded: Some(true),
     };
@@ -712,6 +743,61 @@ fn reset_rank(db: &Connection, id: &str, now: i64) -> Option<pool::ResetRank> {
     } else {
         pool::ResetRank::Available(reset)
     })
+}
+
+impl PoolRouting {
+    fn policy(&self, requirements: &Requirements) -> pool::RoutingPolicy<'_> {
+        pool::RoutingPolicy {
+            priority: &self.priority,
+            reset_rank: (self.prefer_soonest_reset
+                && requirements.route == Route::Conversation
+                && requirements.image_model.is_none())
+            .then_some(reset_rank),
+        }
+    }
+}
+
+pub(crate) fn preview(
+    tx: &Transaction<'_>,
+    health: &Health,
+    offset: i64,
+    input: &RoutePreview,
+    now_micros: i64,
+) -> Result<pool::Preview> {
+    let now = now_micros.div_euclid(1_000_000);
+    let routing = &input.routing;
+    check_catalog_revision(tx, routing.catalog_revision)?;
+    restore_allows_admission(tx, true, now)?;
+    let key = load_key(tx, &input.key_id, now)?;
+    let context: Vec<_> = input.effort.as_deref().into_iter().collect();
+    let request = PolicyRequest {
+        model: &input.model,
+        mode: Mode::Generation,
+        requirements: &input.requirements,
+        reasoning_context: Some(&context),
+        reasoning_effort: input.effort.as_deref().map(wire_effort),
+    };
+    check_policy(tx, key, &request, business_day_start(now, offset), offset)?;
+    pool::preview(
+        tx,
+        health,
+        &input.model,
+        routing.policy(&input.requirements),
+        now_micros,
+        |id| {
+            if input.requirements.route == Route::Images {
+                return Ok(true);
+            }
+            catalog_supports(
+                tx,
+                id,
+                &input.model,
+                false,
+                input.effort.as_deref(),
+                Some(&context),
+            )
+        },
+    )
 }
 
 pub(crate) fn admit_pool(
@@ -752,10 +838,7 @@ pub(crate) fn admit_pool(
         connection: routing.connection.as_ref(),
         required: routing.required.as_ref(),
         preferred: routing.preferred.as_ref(),
-        reset_rank: (routing.prefer_soonest_reset
-            && request.requirements.route == Route::Conversation
-            && request.requirements.image_model.is_none())
-        .then_some(reset_rank),
+        policy: routing.policy(&request.requirements),
     };
     let result = pool::admit(
         tx,
@@ -842,6 +925,7 @@ fn managed_intent(
         requirements: Some(request.requirements.clone()),
         references: Some(request.references.clone()),
         reasoning_effort: request.reasoning_effort.clone().map(sanitize_metadata),
+        client: request.client.clone(),
         service_tier: request.service_tier.clone().map(sanitize_metadata),
         routing_reason: None,
         request_metadata_recorded: Some(true),
@@ -1073,7 +1157,7 @@ pub(crate) fn select_control(
             ranked = Some(rank);
         }
     }
-    ranked.map(|rank| rank.3).ok_or_else(|| {
+    ranked.map(|rank| rank.3).ok_or({
         if let Some(retry_after_seconds) = remaining {
             Error::AccountCooldown {
                 retry_after_seconds,

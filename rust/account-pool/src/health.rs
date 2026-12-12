@@ -2,10 +2,7 @@ use std::{collections::HashMap, time::Duration};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::{
-    Error, Identity, MAX_TIME, MICROS_PER_SECOND, Result, routing::Candidate, unix_seconds,
-    valid_field,
-};
+use crate::{Error, Identity, MAX_TIME, MICROS_PER_SECOND, Result, unix_seconds, valid_field};
 
 const STEP_SECONDS: [i64; 5] = [1, 2, 4, 8, 15];
 const OVERLOADED: &str = "upstream_unavailable";
@@ -53,7 +50,8 @@ pub struct HealthUpdate(Option<(Identity, String, Option<Pacing>)>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Availability {
     Ready,
-    Blocked,
+    Rejected,
+    Cooling(i64),
     Pacing(Duration),
 }
 
@@ -76,29 +74,30 @@ impl Health {
     pub(crate) fn availability(
         &self,
         tx: &Transaction<'_>,
-        candidate: &Candidate,
+        identity: &Identity,
+        credential_version: i64,
         model: &str,
         now_micros: i64,
     ) -> Result<Availability> {
         let rejected: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM account_health WHERE account_id=?1 AND auth_rejected_version=?2)",
-            params![candidate.identity.id, candidate.credential_version], |row| row.get(0),
+            params![identity.id, credential_version], |row| row.get(0),
         )?;
         if rejected {
-            return Ok(Availability::Blocked);
+            return Ok(Availability::Rejected);
         }
         let cooldown: Option<(i64, String)> = tx.query_row(
             "SELECT until_epoch,failure FROM account_model_health WHERE account_id=?1 AND model=?2 AND until_epoch>?3",
-            params![candidate.identity.id, model, unix_seconds(now_micros)?],
+            params![identity.id, model, unix_seconds(now_micros)?],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
         let Some((until, failure)) = cooldown else {
             return Ok(Availability::Ready);
         };
         match failure.as_str() {
-            RATE_LIMITED if valid_deadline(until) => Ok(Availability::Blocked),
+            RATE_LIMITED if valid_deadline(until) => Ok(Availability::Cooling(until)),
             OVERLOADED if valid_deadline(until) => {
-                let exact = self.pacing(&candidate.identity, model, until).until_micros;
+                let exact = self.pacing(identity, model, until).until_micros;
                 if exact <= now_micros {
                     Ok(Availability::Ready)
                 } else {

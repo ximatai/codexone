@@ -416,6 +416,7 @@ impl ManagedRoute {
         affinity: Option<Affinity<'_>>,
     ) -> codexone_execution::Result<(Execution, HeaderMap)> {
         let request = ManagedAdmissionRequest {
+            client: request.client,
             key,
             attempt: request.attempt,
             request_id: request.request_id,
@@ -463,6 +464,7 @@ impl Pool {
             GovernanceWriter(execution.clone()),
             self.runtime.clone(),
             config,
+            self.prefer_soonest_reset,
         )
         .await?;
         self.directory
@@ -530,8 +532,16 @@ impl Pool {
             } else {
                 None
             };
+            let policy = self
+                .directory()
+                .map(|directory| directory.routing(&directory.snapshot()))
+                .unwrap_or_else(|| PoolRouting {
+                    prefer_soonest_reset: self.prefer_soonest_reset,
+                    ..Default::default()
+                });
             let routing = PoolRouting {
-                prefer_soonest_reset: self.prefer_soonest_reset,
+                prefer_soonest_reset: policy.prefer_soonest_reset,
+                priority: policy.priority,
                 catalog_revision,
                 connection: affinity
                     .as_ref()

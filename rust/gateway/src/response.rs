@@ -16,7 +16,34 @@ use crate::{
     unix_time,
 };
 
+/// Bounded diagnostic refinement. Provider messages and identifiers never enter the ledger.
+pub(crate) fn provider_fault(provider: &ProviderFailure) -> Option<execution::Fault> {
+    let body = provider.provider_error.as_ref()?;
+    let code = body.get("code").and_then(protocol::JsonValue::as_str);
+    let kind = body.get("type").and_then(protocol::JsonValue::as_str);
+    execution::Fault::provider(provider.protocol.code, code, kind)
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostics_require_class_and_evidence_to_agree() {
+    use execution::Fault;
+    for (status, code, expected) in [
+        (429, "rate_limit_exceeded", None),
+        (429, "insufficient_quota", Some(Fault::QuotaExhausted)),
+        (503, "insufficient_quota", None),
+        (503, "server_is_overloaded", Some(Fault::Overloaded)),
+        (400, "model_not_found", Some(Fault::ModelUnavailable)),
+        (401, "model_not_found", None),
+    ] {
+        let body = serde_json::json!({"error":{"code":code,"message":"synthetic"}}).to_string();
+        let error = protocol::http_provider_failure(status, Some(body.as_bytes()), &[], &[], false);
+        assert_eq!(provider_fault(&error), expected, "{status} {code}");
+    }
+}
+
 pub struct ResponseError {
+    connection_failed: bool,
     pub protocol: ProtocolError,
     provider: Option<Box<ProviderFailure>>,
     failure: execution::Failure,
@@ -95,6 +122,7 @@ impl From<ProtocolError> for ResponseError {
         };
         Self {
             protocol: error,
+            connection_failed: false,
             provider: None,
             failure,
             upstream_status: None,
@@ -157,6 +185,7 @@ impl From<execution::ExecutionError> for ResponseError {
         };
         Self {
             protocol,
+            connection_failed: false,
             provider: None,
             failure,
             upstream_status: None,
@@ -184,7 +213,16 @@ impl From<upstream::Error> for ResponseError {
             Error::ResponseTooLarge => (502, "upstream_response_too_large"),
             _ => (502, "execution_indeterminate"),
         };
-        Self::from(ProtocolError::new(status, code))
+        let mut result = Self::from(ProtocolError::new(status, code));
+        result.connection_failed = matches!(
+            error,
+            Error::Connect
+                | Error::ConnectTimeout
+                | Error::ProxyConnect
+                | Error::ProxyAuthenticationRequired
+                | Error::Tls
+        );
+        result
     }
 }
 
@@ -362,6 +400,11 @@ impl Attempt {
 
     fn fail(&mut self, error: &ResponseError) {
         let mut outcome = self.outcome(Some(error.failure));
+        outcome.fault = if error.connection_failed {
+            Some(execution::Fault::ConnectionFailed)
+        } else {
+            error.provider.as_deref().and_then(provider_fault)
+        };
         outcome.cooldown_seconds = error
             .provider
             .as_ref()
@@ -433,6 +476,9 @@ pub async fn forward(
             crate::diagnostics::http_setup(&request_id, error, credential);
             ResponseError::from(error)
         })?;
+        attempt
+            .lease()
+            .note_connection(Some(upstream.connect_duration()));
         let status = upstream.status();
         response_headers = headers::provider(
             upstream.headers(),

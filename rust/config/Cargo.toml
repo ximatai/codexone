@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+codexone-wire = { path = "../wire" }
 hex = "0.4"
 idna = "1"
 indexmap = "2"

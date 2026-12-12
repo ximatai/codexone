@@ -153,17 +153,7 @@ pub struct ModelReasoningSettings {
     pub preferred: Option<String>,
 }
 
-pub const REASONING_EFFORTS: &[&str] = &[
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "persistent",
-];
+pub const REASONING_EFFORTS: &[&str] = &codexone_wire::reasoning::EFFORTS;
 
 impl ModelReasoningSettings {
     pub fn valid_for(&self, model: &Model) -> bool {

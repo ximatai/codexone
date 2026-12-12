@@ -30,6 +30,7 @@ pub(crate) fn record_unadmitted(
         references: None,
         reasoning_effort: None,
         service_tier: None,
+        client: None,
         routing_reason: None,
         request_metadata_recorded: None,
         ..original
@@ -296,7 +297,34 @@ fn save_outcome(
     let Some(captured) = &admission.account_snapshot else {
         return Ok(None);
     };
-    let cooldown_seconds = outcome.cooldown_seconds;
+    // A trusted reset can refine a *confirmed* quota refusal with no direct hint.
+    // Never infer quota exhaustion from a generic 429 or apply a text limit to images.
+    let cooldown_seconds = outcome.cooldown_seconds.or_else(|| {
+        if outcome.fault != Some(Fault::QuotaExhausted)
+            || outcome.failure != Some(Failure::RateLimited)
+            || admission
+                .requirements
+                .as_ref()
+                .is_none_or(|r| r.route != Route::Conversation || r.image_model.is_some())
+        {
+            return None;
+        }
+        let at = outcome.at_unix_seconds;
+        let limit = codexone_identity_runtime::Observation::routing_limit(
+            tx,
+            &admission.owner.identity,
+            at,
+        )?;
+        [limit.primary, limit.secondary]
+            .into_iter()
+            .flatten()
+            .filter_map(|window| {
+                let delay = window.resets_at_unix_seconds?.checked_sub(at)?;
+                (window.used_percent? >= 100.0 && (1..=window.duration_seconds?).contains(&delay))
+                    .then_some(delay.min(3600))
+            })
+            .max()
+    });
     let observation = match outcome.failure {
         None => HealthOutcome::Succeeded,
         Some(Failure::AuthenticationRejected) => HealthOutcome::AuthenticationRejected,
@@ -582,6 +610,7 @@ mod tests {
             references: None,
             reasoning_effort: None,
             service_tier: None,
+            client: None,
             routing_reason: None,
             request_metadata_recorded: None,
         };

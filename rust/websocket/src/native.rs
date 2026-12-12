@@ -135,7 +135,11 @@ pub trait NativeApplication: Send + Sync + 'static {
         None
     }
 
-    fn begin_dispatch(&self, _attempt: &mut Self::Attempt) -> Result<(), ProtocolError> {
+    fn begin_dispatch(
+        &self,
+        _attempt: &mut Self::Attempt,
+        _setup: Option<Duration>,
+    ) -> Result<(), ProtocolError> {
         Ok(())
     }
 
@@ -720,7 +724,9 @@ impl<A: NativeApplication> Session<A> {
             self.update_idle();
             return Ok(());
         }
+        let mut setup = None;
         if self.upstream.is_none() {
+            let started = Instant::now();
             self.account_stop = self.app.connection_stop(&identity);
             let read_closed = self.downstream.read_closed();
             let write_failed = self.downstream.write_failed();
@@ -735,6 +741,7 @@ impl<A: NativeApplication> Session<A> {
             };
             match result {
                 Ok(socket) => {
+                    setup = Some(started.elapsed());
                     let reader = self.reader.clone();
                     let app = self.app.clone();
                     let reader_identity = identity.clone();
@@ -825,7 +832,7 @@ impl<A: NativeApplication> Session<A> {
         }
         let handle = Arc::get_mut(attempt.attempt.as_mut().expect("attempt owner"))
             .expect("attempt not registered");
-        if let Err(error) = self.app.begin_dispatch(handle) {
+        if let Err(error) = self.app.begin_dispatch(handle, setup) {
             attempt.finish(NativeFinish::BeforeDispatch {
                 protocol: error,
                 provider: None,

@@ -187,6 +187,7 @@ impl StaticIdentity {
             references: Some(request.references),
             reasoning_effort: request.reasoning_effort.map(sanitize_metadata),
             service_tier: request.service_tier.map(sanitize_metadata),
+            client: request.client,
             routing_reason: None,
             request_metadata_recorded: Some(true),
         })
@@ -208,6 +209,7 @@ impl StaticAuthorization {
 /// version and estimate exclusively from its configured static policy.
 #[derive(Clone, Debug)]
 pub struct StaticAdmissionRequest {
+    pub client: Option<crate::RequestClient>,
     pub attempt: String,
     pub request_id: Option<String>,
     pub model: String,

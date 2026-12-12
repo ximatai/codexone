@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use codexone_account_pool::{Health, PacingWaiters};
 use codexone_storage::{Database, bearer_digest};
@@ -386,7 +386,7 @@ impl ExecutionService {
             pacing: PacingWaiters::default(),
             capacity: capacity as u32,
             done: done_rx,
-            active: Mutex::new(HashMap::with_capacity(capacity as usize)),
+            active: Mutex::new(HashMap::with_capacity(capacity)),
             activity_revision: watch::channel(0).0,
             live_output: Mutex::new(VecDeque::new()),
             connections: Mutex::new(HashMap::new()),
@@ -772,6 +772,23 @@ impl ExecutionService {
         .await
     }
 
+    /// Inspect local dispatch state in one read transaction without reserving a ticket.
+    pub async fn route_preview(
+        &self,
+        input: RoutePreview,
+    ) -> Result<codexone_account_pool::Preview> {
+        if !self.inner.pool_enabled {
+            return Err(Error::Unauthorized);
+        }
+        self.command(false, move |writer| {
+            let now = writer.now_micros()?;
+            writer.reserve.check_admission()?;
+            let tx = writer.db.connection().unchecked_transaction()?;
+            admission::preview(&tx, &writer.health, writer.options.day_offset, &input, now)
+        })
+        .await
+    }
+
     /// Resolve hard affinity and list current eligible credential records for this pass.
     /// The writer checks affinity, catalog and all snapshots again at admission.
     pub async fn pool_credentials(
@@ -980,12 +997,16 @@ impl ExecutionService {
         if !self.inner.pool_enabled {
             return Err(Error::Unauthorized);
         }
+        let mut preparation = Duration::ZERO;
+        let mut queued = Duration::ZERO;
         loop {
             let ticket = self.admission_ticket()?;
+            let preparing = Instant::now();
             let PreparedPool {
                 routing,
                 candidates,
             } = prepare().await?;
+            preparation += preparing.elapsed();
             if candidates.len() > 64 {
                 return Err(Error::InvalidCommand);
             }
@@ -994,6 +1015,7 @@ impl ExecutionService {
                 .map(|(dispatch, _)| dispatch.clone())
                 .collect();
             let request = request.clone();
+            let waiting = Instant::now();
             let admission = self
                 .submit_admission(ticket, move |tx, options, health, now_micros| {
                     admission::admit_pool(
@@ -1008,7 +1030,9 @@ impl ExecutionService {
                 })
                 .await?;
             match admission {
-                ControlFlow::Continue(execution) => {
+                ControlFlow::Continue(mut execution) => {
+                    execution.metrics.preparation_milliseconds = Some(duration_ms(preparation));
+                    execution.metrics.queue_milliseconds += duration_ms(queued);
                     let owner = &execution.admission().owner;
                     let (_, payload) = candidates
                         .into_iter()
@@ -1021,6 +1045,7 @@ impl ExecutionService {
                 ControlFlow::Break(delay) => {
                     drop(candidates);
                     self.inner.pacing.wait(delay).await?;
+                    queued += waiting.elapsed();
                 }
             }
         }
@@ -1068,7 +1093,9 @@ impl ExecutionService {
         + 'static,
     ) -> Result<ControlFlow<Duration, Execution>> {
         let service = self.clone();
+        let enqueued = Instant::now();
         self.command(true, move |writer| {
+            let queue_milliseconds = duration_ms(enqueued.elapsed());
             writer.reserve.check_admission()?;
             let tx = writer.db.begin_immediate()?;
             let now_micros = (writer.options.clock)();
@@ -1098,6 +1125,10 @@ impl ExecutionService {
             // If the admission future is cancelled after commit, dropping the undelivered
             // lease transfers finalization to the worker just like any other cancellation.
             Ok(ControlFlow::Continue(Execution {
+                metrics: ExecutionMetrics {
+                    queue_milliseconds,
+                    ..Default::default()
+                },
                 service,
                 admission,
                 ticket: Some(ticket),
@@ -1227,7 +1258,12 @@ impl Drop for ControlAccount {
     }
 }
 
+fn duration_ms(duration: Duration) -> i64 {
+    duration.as_millis().min(i64::MAX as u128) as i64
+}
+
 pub struct Execution {
+    metrics: ExecutionMetrics,
     service: ExecutionService,
     admission: Admission,
     ticket: Option<OwnedSemaphorePermit>,
@@ -1238,6 +1274,18 @@ pub struct Execution {
 }
 
 impl Execution {
+    /// An established socket was reused iff there was no setup for this turn.
+    pub fn note_connection(&mut self, setup: Option<Duration>) {
+        self.metrics.connection_reused = Some(setup.is_none());
+        self.metrics.connect_milliseconds = setup.map(duration_ms);
+    }
+
+    pub fn note_http_fallback(&mut self) {
+        self.metrics.http_fallback = true;
+        self.metrics.connection_reused = None;
+        self.metrics.connect_milliseconds = None;
+    }
+
     pub fn admission(&self) -> &Admission {
         &self.admission
     }
@@ -1445,11 +1493,19 @@ impl Execution {
                 let mut updated = Outcome::new(Some(failure), at);
                 if let Some(previous) = outcome {
                     updated.first_event_milliseconds = previous.first_event_milliseconds;
+                    updated.first_token_milliseconds = previous.first_token_milliseconds;
+                    updated.first_text_milliseconds = previous.first_text_milliseconds;
                     updated.total_milliseconds = previous.total_milliseconds;
                     updated.actual_service_tier = previous.actual_service_tier;
                 }
                 outcome = Some(updated);
             }
+        }
+        if self.admission.client.is_some()
+            && let Some(result) = &mut outcome
+        {
+            self.metrics.dispatch_started = self.dispatched;
+            result.metrics = Some(std::mem::take(&mut self.metrics));
         }
         let attempt_for_job = attempt.clone();
         let queued = self.service.inner.enqueue(
