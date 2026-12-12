@@ -507,14 +507,21 @@ test("real drain, resume, usage slices and history export @smoke", async ({
   await expect(page.getByRole("region", { name: "用量分布" })).toContainText(
     "synthetic-text",
   );
+  await expectNoHorizontalOverflow(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoHorizontalOverflow(page);
   await page.getByText("性能分析", { exact: true }).click();
   await expect(page.getByText("历史性能趋势", { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
   await page.getByText("故障分析", { exact: true }).click();
   await expect(
     page.getByRole("region", { name: "异常请求分布" }),
   ).toBeVisible();
+  await expectNoHorizontalOverflow(page);
   await page.getByText("请求记录", { exact: true }).first().click();
   await expect(page.getByRole("button", { name: "导出 CSV" })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await page.setViewportSize({ width: 1366, height: 850 });
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出 CSV" }).click();
   expect((await download).suggestedFilename()).toMatch(/\.csv$/);

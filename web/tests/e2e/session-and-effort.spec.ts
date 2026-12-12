@@ -22,6 +22,10 @@ test("browser login form and request effort evidence", async ({ page }) => {
           : { error: { code: "invalid_admin_credential" } },
       });
     }
+    if (url.pathname === "/api/usage/breakdown")
+      return route.fulfill({
+        json: { by: url.searchParams.get("by"), rows: [] },
+      });
     if (url.pathname === "/api/usage/options")
       return route.fulfill({
         json: {
@@ -107,8 +111,13 @@ test("browser login form and request effort evidence", async ({ page }) => {
   const rows = page.locator(".usage-table tbody tr");
   await expect(rows.nth(0)).toContainText("xhigh");
   await expect(rows.nth(1)).toContainText("默认 · high");
-  await expect(rows.nth(2).locator("td").nth(2)).toContainText("—");
-  await expect(rows.nth(3).locator("td").nth(2)).toHaveText("推理默认");
+  const effortColumn = await page
+    .getByRole("columnheader", { name: "推理", exact: true })
+    .evaluate((header) => (header as HTMLTableCellElement).cellIndex);
+  await expect(rows.nth(2).locator("td").nth(effortColumn)).toContainText("—");
+  await expect(rows.nth(3).locator("td").nth(effortColumn)).toHaveText(
+    "推理默认",
+  );
   await rows.nth(0).click();
   const drawer = page.getByRole("dialog", { name: "请求详情" });
   await expect(drawer).toHaveCSS("color-scheme", "dark");

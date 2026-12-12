@@ -567,6 +567,11 @@
   fill-opacity: 0.16;
 }
 
+.summaryEvents {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .summaryGrid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));

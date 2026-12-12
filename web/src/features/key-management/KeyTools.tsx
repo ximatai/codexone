@@ -23,6 +23,12 @@ import type { ManagedKey } from "./api";
 type Props = { item: ManagedKey; models: string[] };
 export function KeyTools({ item, models }: Props) {
   const masked = usePrivacyMask();
+  const canConfigure =
+    !masked &&
+    item.enabled &&
+    item.archivedAtUnixSeconds == null &&
+    (item.expiresAtUnixSeconds == null ||
+      item.expiresAtUnixSeconds > Date.now() / 1000);
   return (
     <Accordion keepMounted={false} variant="separated">
       <Accordion.Item value="clients">
@@ -32,11 +38,11 @@ export function KeyTools({ item, models }: Props) {
         </Accordion.Panel>
       </Accordion.Item>
       <Accordion.Item value="setup">
-        <Accordion.Control disabled={masked || !item.enabled}>
+        <Accordion.Control disabled={!canConfigure}>
           客户端配置向导
         </Accordion.Control>
         <Accordion.Panel>
-          {!masked && item.enabled && <Setup item={item} models={models} />}
+          {canConfigure && <Setup item={item} models={models} />}
         </Accordion.Panel>
       </Accordion.Item>
     </Accordion>
@@ -137,7 +143,9 @@ export function configuration(
     !model ||
     !/^[a-zA-Z0-9._-]{1,128}$/.test(model) ||
     !origin ||
-    /\s|[?#@\\]/.test(origin)
+    !/^https?:\/\/[A-Za-z0-9.:[\]\-]+(?:\/backend-api\/codex)?\/?$/i.test(
+      origin,
+    )
   )
     return null;
   if (effort && !/^[a-z]{1,32}$/.test(effort)) return null;
@@ -154,7 +162,10 @@ export function configuration(
     !["/", "/backend-api/codex", "/backend-api/codex/"].includes(url.pathname)
   )
     return null;
+  // Reject parser normalization of abbreviated, octal or integer IPv4 hosts.
   const host = url.hostname;
+  const authority = origin.split("/")[2].toLowerCase();
+  if (authority.replace(/:\d+$/, "") !== host) return null;
   if (
     url.protocol === "http:" &&
     !/^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[::1\]|\[f[cd][a-f0-9]{2}:[a-f0-9:]+\])$/.test(

@@ -96,7 +96,7 @@ export function ServiceSummary({
           ))}
         </div>
         <Group gap="xs" justify="space-between">
-          <Group gap="xs">
+          <Group gap="xs" className={styles.summaryEvents}>
             {!!alerts && (
               <Badge color="orange" variant="light">
                 {alerts} 个账号需关注
