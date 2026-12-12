@@ -153,6 +153,10 @@ export function AdminOverview() {
         <ActivityOverview
           refresh={refresh}
           live={live}
+          pool={{
+            ready: system.isError ? undefined : system.data?.ready,
+            accounts: accounts.isError ? undefined : accounts.data,
+          }}
           accounts={accounts.data}
           extraQueries={[
             { ...system, source: "生成就绪" },

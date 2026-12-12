@@ -143,11 +143,13 @@ function Elapsed({
     </span>
   );
 }
+import { ServiceSummary, type PoolStatus } from "./ServiceSummary";
 export function ActivityOverview({
   refresh,
   extraQueries = [],
   sidebar,
   accounts = [],
+  pool,
   live,
 }: {
   live?: ReturnType<typeof useOverviewLive>;
@@ -160,6 +162,7 @@ export function ActivityOverview({
     refetch: () => Promise<unknown>;
   }[];
   sidebar?: ReactNode;
+  pool?: PoolStatus;
   accounts?: readonly AccountName[];
 }) {
   const owner = useManagementSession();
@@ -336,6 +339,14 @@ export function ActivityOverview({
       className={styles.overview}
       gap="var(--overview-gap)"
     >
+      {pool && (
+        <ServiceSummary
+          pool={pool}
+          today={daily.isError ? undefined : daily.data?.buckets.at(-1)}
+          latency={daily.isError ? undefined : daily.data?.lastDayFirstToken}
+          active={flight.isError ? undefined : flight.data?.length}
+        />
+      )}
       <div className={sidebar ? styles.content : undefined}>
         <Stack className={styles.main} gap="var(--overview-gap)">
           {daily.isError && !daily.data ? (

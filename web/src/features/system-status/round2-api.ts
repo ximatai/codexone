@@ -28,6 +28,13 @@ export const daily = z.object({
         .refine((v) => v % 60 === 0),
     })
     .default({ offsetMinutes: 0 }),
+  lastDayFirstToken: z
+    .object({
+      samples: count,
+      p95Milliseconds: count.nullable(),
+      truncated: z.boolean(),
+    })
+    .optional(),
   days: z.number().int().min(1).max(31),
   buckets: z
     .array(

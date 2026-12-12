@@ -18,6 +18,7 @@ import {
 import { IconSearch, IconPlus, IconRefresh } from "@tabler/icons-react";
 import styles from "./keys.module.css";
 import * as api from "./api";
+import { KeyTools } from "./KeyTools";
 import { KeyEditor } from "./KeyEditor";
 import { useKeys } from "./useKeys";
 import { useQuery } from "@tanstack/react-query";
@@ -467,6 +468,7 @@ export function KeyManagement() {
                     );
                   })()}
               </Stack>
+              <KeyTools item={detail} models={state.models} key={detail.id} />
               <Switch
                 label="Fast"
                 aria-label="Fast"
