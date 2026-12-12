@@ -8,7 +8,9 @@ use crate::{
     aggregate::{Group, Sample},
     history::required_enum,
     query::{FAILURES, MODES, Query, safe_metadata},
-    sql::{PRICE, Predicate, bounded, metric, metrics, rows},
+    sql::{
+        PRICE, PRICE_INCOMPLETE, Predicate, TEXT_CACHE, TEXT_INPUT, bounded, metric, metrics, rows,
+    },
 };
 
 pub(crate) fn options(
@@ -224,60 +226,100 @@ pub(crate) fn keys(
     let start = day.start(now);
     let end = start + DAY;
     let token_usages = key_token_usages(db, start, day)?;
-    let today = "a.created_at_epoch>=?1 AND a.created_at_epoch<?2";
-    let outcome = "json_extract(a.outcome_json,'$.kind')";
-    let active = "COALESCE(json_extract(a.usage_json,'$.nativeImages'),0)!=1";
-    let lifetime_rollup = "(SELECT MAX(last_used_epoch) FROM usage_daily d WHERE d.key_id=k.id)";
-    let document = rows(db, &format!("
-        SELECT k.id,json_extract(k.metadata_json,'$.principal'), json_extract(k.metadata_json,'$.displayName'),
+    // Aggregate the time range first. Joining every retained row to its key
+    // before the date checks makes a one-day overview scale with all history.
+    let query = format!("
+        WITH today AS (
+          SELECT key_id,COUNT(*) admitted,
+            COUNT(*) FILTER (WHERE json_extract(outcome_json,'$.kind')='failed') failed,
+            COUNT(*) FILTER (WHERE json_extract(outcome_json,'$.kind')='succeeded') succeeded,
+            COUNT(*) FILTER (WHERE json_extract(outcome_json,'$.kind')='cancelled') cancelled,
+            COUNT(*) FILTER (WHERE state!='settled') pending,
+            COUNT(*) FILTER (WHERE state='intent') active,
+            SUM({PRICE}) estimated,
+            COUNT({PRICE}) FILTER (WHERE {PRICE_INCOMPLETE}=0) priced,
+            SUM({TEXT_INPUT}) input,SUM({TEXT_CACHE}) cached,
+            COUNT(*) FILTER (WHERE usage_json IS NULL OR json_extract(usage_json,'$.nativeImages')=1
+                OR json_extract(usage_json,'$.completeness')!='complete') missing,
+            SUM(json_extract(usage_json,'$.images')) images,
+            MIN(created_at_epoch) first, MAX(created_at_epoch) last
+          FROM attempts INDEXED BY attempts_created
+          WHERE created_at_epoch>=?1 AND created_at_epoch<?2 GROUP BY key_id
+        )
+        SELECT k.id,json_extract(k.metadata_json,'$.principal'),json_extract(k.metadata_json,'$.displayName'),
           json_extract(k.metadata_json,'$.enabled'),
-          COUNT(CASE WHEN {today} THEN 1 END),
-          COUNT(CASE WHEN {today} AND {outcome}='failed' THEN 1 END),
-          COUNT(CASE WHEN {today} AND {outcome}='succeeded' THEN 1 END),
-          COUNT(CASE WHEN {today} AND {outcome}='cancelled' THEN 1 END),
-          COUNT(CASE WHEN {today} AND a.state!='settled' THEN 1 END),
-          COUNT(CASE WHEN {today} AND a.state='intent' THEN 1 END),
-          SUM(CASE WHEN {today} THEN {PRICE} END),
-          COUNT(CASE WHEN {today} AND COALESCE(json_extract(a.usage_json,'$.priceCompleteness'),
-            json_extract(a.usage_json,'$.completeness'),'unavailable')='complete' THEN {PRICE} END),
-          SUM(CASE WHEN {today} AND {active} THEN json_extract(a.usage_json,'$.inputTokens') END),
-          SUM(CASE WHEN {today} AND {active} THEN json_extract(a.usage_json,'$.cachedTokens') END),
-          COUNT(CASE WHEN {today} AND (a.usage_json IS NULL OR json_extract(a.usage_json,'$.nativeImages')=1
-             OR json_extract(a.usage_json,'$.completeness')!='complete') THEN 1 END),
-          SUM(CASE WHEN {today} THEN json_extract(a.usage_json,'$.images') END),
-          MIN(CASE WHEN {today} THEN a.created_at_epoch END),MAX(CASE WHEN {today} THEN a.created_at_epoch END),
-          CASE WHEN MAX(a.created_at_epoch) IS NULL THEN {lifetime_rollup}
-            WHEN {lifetime_rollup} IS NULL THEN MAX(a.created_at_epoch)
-            ELSE MAX(MAX(a.created_at_epoch),{lifetime_rollup}) END,
-          json_extract(k.metadata_json,'$.revision'),COALESCE(json_extract(k.metadata_json,'$.fastMode'),0)
-        FROM managed_keys k LEFT JOIN attempts a ON a.key_id=k.id
+          COALESCE(t.admitted,0),COALESCE(t.failed,0),COALESCE(t.succeeded,0),COALESCE(t.cancelled,0),
+          COALESCE(t.pending,0),COALESCE(t.active,0),t.estimated,COALESCE(t.priced,0),
+          t.input,t.cached,COALESCE(t.missing,0),t.images,t.first,t.last,
+          (SELECT MAX(last_used_epoch) FROM usage_daily d WHERE d.key_id=k.id),
+          json_extract(k.metadata_json,'$.revision'),COALESCE(json_extract(k.metadata_json,'$.fastMode'),0),
+          EXISTS(SELECT 1 FROM attempts a WHERE a.key_id=k.id)
+        FROM managed_keys k LEFT JOIN today t ON t.key_id=k.id
         WHERE ?3 OR json_extract(k.metadata_json,'$.archivedAtUnixSeconds') IS NULL
-        GROUP BY k.id ORDER BY k.id LIMIT 257"), &[start.into(), end.into(), i64::from(include_archived).into()], |row| {
-        let id: String = row.get(0)?;
-        let token = token_usages.get(&id);
-        let admitted = row.get::<_, i64>(4)?;
-        let estimated = metric(row, 10)?;
-        let complete_prices = row.get::<_, i64>(11)?;
-        Ok(json!({
-            "keyID": id, "principal": row.get::<_, Option<String>>(1)?, "displayName": row.get::<_, Option<String>>(2)?,
-            "enabled": row.get::<_, bool>(3)?, "admitted": admitted, "failed": row.get::<_, i64>(5)?,
-            "succeeded": row.get::<_, i64>(6)?, "cancelled": row.get::<_, i64>(7)?,
-            "pending": row.get::<_, i64>(8)?, "inFlight": row.get::<_, i64>(9)?,
-            "tokens": token.and_then(|v| v["tokens"].as_str()).unwrap_or("0"),
-            "tokenBreakdown": token.map(|v| v["breakdown"].clone()).unwrap_or_else(|| json!({"input": null, "output": null})),
-            "tokenUsageIncomplete": token.and_then(|v| v["incomplete"].as_bool()).unwrap_or(false),
-            "estimatedMicros": estimated, "priceUsageIncomplete": estimated.as_ref().map(|_| complete_prices < admitted),
-            "inputTokens": metric(row, 12)?, "cachedTokens": metric(row, 13)?,
-            "cacheUsageIncomplete": row.get::<_, i64>(14)? > 0, "images": metric(row, 15)?,
-            "firstUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(16)?,
-            "lastUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(17)?,
-            "lastUsedAtUnixSeconds": row.get::<_, Option<i64>>(18)?,
-            "revision": row.get::<_, Option<i64>>(19)?, "fastMode": row.get::<_, bool>(20)?,
-        }))
-    })?;
+        ORDER BY k.id LIMIT 257");
+    let usage = rows(
+        db,
+        &query,
+        &[start.into(), end.into(), i64::from(include_archived).into()],
+        |row| {
+            let id: String = row.get(0)?;
+            let token = token_usages.get(&id);
+            let admitted = row.get::<_, i64>(4)?;
+            let estimated = metric(row, 10)?;
+            let complete_prices = row.get::<_, i64>(11)?;
+            let document = json!({
+                "keyID": id, "principal": row.get::<_, Option<String>>(1)?, "displayName": row.get::<_, Option<String>>(2)?,
+                "enabled": row.get::<_, bool>(3)?, "admitted": admitted, "failed": row.get::<_, i64>(5)?,
+                "succeeded": row.get::<_, i64>(6)?, "cancelled": row.get::<_, i64>(7)?,
+                "pending": row.get::<_, i64>(8)?, "inFlight": row.get::<_, i64>(9)?,
+                "tokens": token.and_then(|v| v["tokens"].as_str()).unwrap_or("0"),
+                "tokenBreakdown": token.map(|v| v["breakdown"].clone()).unwrap_or_else(|| json!({"input": null, "output": null})),
+                "tokenUsageIncomplete": token.and_then(|v| v["incomplete"].as_bool()).unwrap_or(false),
+                "estimatedMicros": estimated, "priceUsageIncomplete": estimated.as_ref().map(|_| complete_prices < admitted),
+                "inputTokens": metric(row, 12)?, "cachedTokens": metric(row, 13)?,
+                "cacheUsageIncomplete": row.get::<_, i64>(14)? > 0, "images": metric(row, 15)?,
+                "firstUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(16)?,
+                "lastUsedTodayAtUnixSeconds": row.get::<_, Option<i64>>(17)?,
+                "revision": row.get::<_, Option<i64>>(19)?, "fastMode": row.get::<_, bool>(20)?,
+            });
+            let with_attempts = row.get::<_, bool>(21)?.then_some(id);
+            Ok((with_attempts, row.get::<_, Option<i64>>(18)?, document))
+        },
+    )?;
+    let mut usage = bounded(usage, 256)?;
+    // Visit the time/key covering index once, newest first. Skip never-used
+    // keys and stop as soon as every retained last use is known. Keep the
+    // later of this timestamp and the archive, including out-of-day activity.
+    let mut pending: HashMap<_, _> = usage
+        .iter_mut()
+        .filter_map(|(id, last, _)| Some((id.as_deref()?, last)))
+        .collect();
+    let mut latest = db.prepare(
+        "SELECT key_id,created_at_epoch FROM attempts WHERE created_at_epoch IS NOT NULL
+         ORDER BY created_at_epoch DESC",
+    )?;
+    let mut cursor = latest.query([])?;
+    while !pending.is_empty()
+        && let Some(row) = cursor.next()?
+    {
+        let id = row
+            .get_ref(0)?
+            .as_str()
+            .map_err(|_| crate::Error::Unavailable)?;
+        if let Some(last) = pending.remove(id) {
+            *last = (*last).max(Some(row.get(1)?));
+        }
+    }
+    let document: Vec<_> = usage
+        .into_iter()
+        .map(|(_, last, mut doc)| {
+            doc["lastUsedAtUnixSeconds"] = json!(last);
+            doc
+        })
+        .collect();
     Ok(json!({
         "startUnixSeconds": start, "endUnixSeconds": end, "businessDay": day.document(),
-        "timezone": day.timezone(), "keys": bounded(document, 256)?,
+        "timezone": day.timezone(), "keys": document,
     }))
 }
 

@@ -5,7 +5,7 @@ use crate::{DAY, Error, Result, query::Query};
 
 pub const TEXT_INPUT: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.inputTokens') END";
 pub const TEXT_OUTPUT: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.outputTokens') END";
-const TEXT_CACHE: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.cachedTokens') END";
+pub const TEXT_CACHE: &str = "CASE WHEN json_extract(usage_json,'$.nativeImages')=1 THEN NULL ELSE json_extract(usage_json,'$.cachedTokens') END";
 pub const PRICE: &str = "CASE WHEN json_extract(usage_json,'$.priceCompleteness')='unavailable' THEN NULL
     WHEN json_extract(usage_json,'$.nativeImages')=1 AND json_extract(usage_json,'$.imageInputTokens') IS NULL
     AND json_extract(usage_json,'$.imageOutputTokens') IS NULL AND json_extract(usage_json,'$.svgInputTokens') IS NULL

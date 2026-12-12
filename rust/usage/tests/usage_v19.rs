@@ -315,6 +315,33 @@ async fn daily_merges_retained_attempts_and_archive_counts_without_scaling_charg
 }
 
 #[tokio::test]
+async fn last_use_survives_archival_and_empty_days_without_inventing_activity() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    db.execute("UPDATE attempts SET created_at_epoch=?1 WHERE key_id='key' AND created_at_epoch IS NOT NULL",
+        [START-100]).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let all = get(&usage, "/api/usage/keys").await;
+    let never = &all["keys"][0];
+    assert_eq!(never["keyID"], "archived");
+    assert!(never["lastUsedAtUnixSeconds"].is_null());
+    let rolled = &all["keys"][1];
+    assert_eq!(rolled["admitted"], 0);
+    assert_eq!(rolled["failed"], 0);
+    assert!(rolled["estimatedMicros"].is_null());
+    assert!(rolled["firstUsedTodayAtUnixSeconds"].is_null());
+    assert!(rolled["lastUsedTodayAtUnixSeconds"].is_null());
+    assert_eq!(rolled["lastUsedAtUnixSeconds"], START - 10);
+    db.execute("DELETE FROM attempts", []).unwrap();
+    let archived_only = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    assert_eq!(
+        archived_only["keys"][0]["lastUsedAtUnixSeconds"],
+        START - 10
+    );
+}
+
+#[tokio::test]
 async fn summaries_include_rollups_and_publish_live_sections_with_freshness() {
     let fixture = Fixture::new();
     fixture.seed();
