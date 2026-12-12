@@ -30,6 +30,7 @@ pub(crate) fn record_unadmitted(
         references: None,
         reasoning_effort: None,
         service_tier: None,
+        routing_reason: None,
         request_metadata_recorded: None,
         ..original
     };
@@ -581,6 +582,7 @@ mod tests {
             references: None,
             reasoning_effort: None,
             service_tier: None,
+            routing_reason: None,
             request_metadata_recorded: None,
         };
         seed.execute(

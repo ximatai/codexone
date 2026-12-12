@@ -148,7 +148,7 @@ fn durable_pool_and_governance() {
             "models": (["synth-text", "synth-other"].map(|id| json!({
                 "id": id, "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1,
             }))),
-            "reservedMicros": 10, "upstreamTransport": "http",
+            "reservedMicros": 10, "upstreamTransport": "http", "preferSoonestReset": true,
             "imageGeneration": {"defaultModel":"synth-image", "models":[
                 {"id":"synth-image", "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1}
             ]}

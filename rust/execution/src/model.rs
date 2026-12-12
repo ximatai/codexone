@@ -358,6 +358,7 @@ pub struct ManagedAdmissionRequest {
 /// Affinity supplied by the request transport on each preparation pass.
 #[derive(Clone, Debug, Default)]
 pub struct PoolRouting {
+    pub prefer_soonest_reset: bool,
     /// Directory snapshot used to validate and price this turn.
     pub catalog_revision: Option<i64>,
     /// Verified owner of the current upstream connection.
@@ -499,6 +500,8 @@ pub struct Admission {
     pub service_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_metadata_recorded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

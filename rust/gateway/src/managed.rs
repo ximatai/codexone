@@ -133,6 +133,7 @@ impl Managed {
                 runtime,
                 cipher,
                 target,
+                prefer_soonest_reset: pool_config.is_some_and(|config| config.prefer_soonest_reset),
                 sessions: SessionAffinity::default(),
                 turn_states: TurnStateOwners::default(),
                 directory: OnceLock::new(),
@@ -357,6 +358,7 @@ pub struct Pool {
     runtime: IdentityRuntime<GovernanceWriter>,
     cipher: AccountCredentialCipher,
     target: SubscriptionTarget,
+    prefer_soonest_reset: bool,
     sessions: SessionAffinity,
     turn_states: TurnStateOwners,
     directory: OnceLock<crate::model_directory::Directory>,
@@ -529,6 +531,7 @@ impl Pool {
                 None
             };
             let routing = PoolRouting {
+                prefer_soonest_reset: self.prefer_soonest_reset,
                 catalog_revision,
                 connection: affinity
                     .as_ref()

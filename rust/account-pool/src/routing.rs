@@ -29,6 +29,12 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResetRank {
+    Available(i64),
+    Exhausted,
+}
+
 pub struct Selection<'a> {
     pub principal: &'a str,
     pub model: &'a str,
@@ -40,6 +46,7 @@ pub struct Selection<'a> {
     /// Verified turn-state owner. It restricts selection without granting draining access.
     pub required: Option<&'a Identity>,
     pub preferred: Option<&'a Identity>,
+    pub reset_rank: Option<fn(&Connection, &str, i64) -> Option<ResetRank>>,
 }
 
 fn binding_owners(
@@ -159,7 +166,12 @@ pub fn admit<T, E: From<Error>>(
     now_micros: i64,
     check_key: impl FnOnce(&Transaction<'_>, i64) -> std::result::Result<(), E>,
     allows_account: impl FnMut(&Transaction<'_>, &Candidate) -> std::result::Result<bool, E>,
-    insert_intent: impl FnOnce(&Transaction<'_>, &Candidate, i64) -> std::result::Result<T, E>,
+    insert_intent: impl FnOnce(
+        &Transaction<'_>,
+        &Candidate,
+        i64,
+        &'static str,
+    ) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
     let now = unix_seconds(now_micros)?;
     let mut ids = HashSet::new();
@@ -193,8 +205,8 @@ pub fn admit<T, E: From<Error>>(
         allows_account,
     )?;
     check_key(tx, now)?;
-    let selected = match decision {
-        Ranked::Account(candidate) => candidate,
+    let (selected, reason) = match decision {
+        Ranked::Account(candidate, reason) => (candidate, reason),
         Ranked::Pacing(duration) if duration <= MAX_PACING_WAIT => {
             return Err(Error::Wait(duration).into());
         }
@@ -205,7 +217,7 @@ pub fn admit<T, E: From<Error>>(
             .into());
         }
     };
-    let output = insert_intent(tx, selected, now)?;
+    let output = insert_intent(tx, selected, now, reason)?;
     if selection.references.is_empty() {
         return Ok(output);
     }
@@ -231,7 +243,7 @@ pub fn admit<T, E: From<Error>>(
 }
 
 enum Ranked<'a> {
-    Account(&'a Candidate),
+    Account(&'a Candidate, &'static str),
     Pacing(Duration),
 }
 
@@ -280,26 +292,14 @@ fn rank<'a, E: From<Error>>(
                 preferred_wait = Some(delay);
             }
         } else {
-            healthy.push((
-                !preferred,
-                active,
-                route_tie(selection.seed, identity),
-                candidate,
-            ));
+            healthy.push((active, candidate));
         }
     }
     if let Some(wait) = preferred_wait {
         return Ok(Ranked::Pacing(wait));
     }
-    if let Some((_, _, _, candidate)) = healthy.into_iter().min_by(|left, right| {
-        (&left.0, &left.1, &left.2, &left.3.identity.id).cmp(&(
-            &right.0,
-            &right.1,
-            &right.2,
-            &right.3.identity.id,
-        ))
-    }) {
-        return Ok(Ranked::Account(candidate));
+    if !healthy.is_empty() {
+        return Ok(choose_ready(tx, selection, affinity, now, healthy));
     }
     if let Some(wait) = shortest {
         return Ok(Ranked::Pacing(wait));
@@ -310,6 +310,63 @@ fn rank<'a, E: From<Error>>(
         Error::AccountUnavailable
     }
     .into())
+}
+
+fn choose_ready<'a>(
+    tx: &Transaction<'_>,
+    selection: &Selection<'a>,
+    affinity: Option<&Identity>,
+    now: i64,
+    mut ready: Vec<(i64, &'a Candidate)>,
+) -> Ranked<'a> {
+    // An object, connection or turn-state pin has already excluded every other identity.
+    if affinity.is_some() || selection.required.is_some() {
+        return Ranked::Account(ready[0].1, "bound");
+    }
+    if let Some((_, candidate)) = ready
+        .iter()
+        .find(|(_, c)| selection.preferred == Some(&c.identity))
+    {
+        return Ranked::Account(candidate, "affinity");
+    }
+    if ready.len() == 1 {
+        return Ranked::Account(ready[0].1, "only_ready");
+    }
+    let least = ready.iter().map(|(active, _)| *active).min().unwrap();
+    ready.retain(|(active, _)| *active == least);
+    if ready.len() == 1 {
+        return Ranked::Account(ready[0].1, "least_active");
+    }
+
+    // Only tied candidates need a quota read. Fall back as a group, never
+    // selectively penalize a single account for missing or stale observations.
+    let tie = |c: &'a Candidate| (route_tie(selection.seed, &c.identity), &c.identity.id);
+    let baseline = |reason| {
+        let (_, candidate) = ready.iter().min_by_key(|(_, c)| tie(c)).unwrap();
+        Ranked::Account(candidate, reason)
+    };
+    let Some(read) = selection.reset_rank else {
+        return baseline("balanced");
+    };
+    let scores: Option<Vec<_>> = ready
+        .iter()
+        .map(|(_, c)| read(tx, &c.identity.id, now).map(|rank| (rank, *c)))
+        .collect();
+    let Some(scores) = scores else {
+        return baseline("quota_fallback");
+    };
+    let (best, candidate) = scores
+        .iter()
+        .min_by_key(|(rank, c)| (*rank, tie(c)))
+        .unwrap();
+    let reason = if scores.iter().all(|(rank, _)| rank == best) {
+        "balanced"
+    } else if scores.iter().any(|(rank, _)| *rank == ResetRank::Exhausted) {
+        "available_quota"
+    } else {
+        "soonest_reset"
+    };
+    Ranked::Account(candidate, reason)
 }
 
 fn current(tx: &Transaction<'_>, candidate: &Candidate, now: i64) -> Result<bool> {

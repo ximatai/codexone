@@ -25,6 +25,8 @@
 
 参考[合成模板](../../deploy/pool.example.json)和[账号配置字段](account-credentials.md)。模型权限、价格和上限分别表达；未知字段拒绝。`modelProfilesFile` 指向已审核离线快照，格式见[模型 profile](model-profiles.md)。`clientFingerprint` 影响上游 Codex 标识，风险见[协议兼容](compatibility.md)。
 
+`preferSoonestReset` 仅用于账号池，布尔值，默认 `false`。开启后按[账号选路规则](specs/identity.md)在并列候选中优先使用较早重置的可用额度。单身份配置不接受此字段。
+
 `requestBodyIdleTimeoutSeconds` 控制数据入口 HTTP 正文的空闲期限，默认 20 秒，整数范围 1—120。`requestBodyTotalTimeoutSeconds` 控制上传总期限，默认 120 秒，整数范围 1—600。显式空闲值不得超过上传总期限，省略空闲值时取 20 秒与上传总期限的较小值。两项适用于账号池与单身份配置，启动时读取。正文超时诊断中的 `idle` 表示读取停顿，`total` 表示到达上传总期限。反向代理还可能独立中止上传，项目 Nginx 模板的 `client_body_timeout` 为 30 秒。
 
 `upstreamConnectTimeoutSeconds` 控制数据请求的上游建连期限，默认 10 秒，整数范围 1—60。涵盖 TCP、代理 CONNECT、TLS 及 WebSocket Upgrade，仍受调用方的总执行期限与取消约束。OAuth、账号刷新和独立额度观测使用各自的客户端设置。

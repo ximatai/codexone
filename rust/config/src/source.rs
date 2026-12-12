@@ -73,6 +73,7 @@ pub struct ResponsesConfiguration {
     pub image_generation: Option<ImageConfiguration>,
     pub client_fingerprint: ClientFingerprint,
     pub reserved_micros: i64,
+    pub prefer_soonest_reset: bool,
     pub data_connections: u16,
     pub request_body_idle_timeout_seconds: u64,
     pub request_body_total_timeout_seconds: u64,
@@ -368,6 +369,8 @@ impl ImageConfiguration {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SourceFields {
+    #[serde(default)]
+    prefer_soonest_reset: bool,
     client_fingerprint: Option<ClientFingerprint>,
     #[serde(default, deserialize_with = "integer::optional")]
     data_connections: Option<i64>,
@@ -453,6 +456,7 @@ impl SourceFields {
             image_generation: self.image_generation,
             client_fingerprint: self.client_fingerprint.unwrap_or_default(),
             reserved_micros: self.reserved_micros,
+            prefer_soonest_reset: self.prefer_soonest_reset,
             data_connections: self.data_connections.unwrap_or(128) as u16,
             request_body_idle_timeout_seconds: self
                 .request_body_idle_timeout_seconds
@@ -499,6 +503,9 @@ struct IdentityFields {
 pub(crate) fn load_identity(path: &Path, now: i64) -> Option<SingleIdentity> {
     let config = read_json(path, 65_536)?;
     reject_persisted_model_fields(&config)?;
+    if config.get("preferSoonestReset").is_some() {
+        return None;
+    }
     let raw: IdentityFields = serde_json::from_value(config).ok()?;
     let responses = raw.common.finish(now)?;
     if !named(&raw.namespace, 128) || !named(&raw.identity, 256) {

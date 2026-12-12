@@ -686,11 +686,32 @@ pub(crate) fn admit_priming(
         references: None,
         reasoning_effort: Some(request.reasoning_effort),
         service_tier: None,
+        routing_reason: None,
         request_metadata_recorded: Some(true),
     };
     let admission = insert_single_identity_intent(tx, admission, now)?;
     crate::priming::begin(tx, &admission, &request.settings, now)?;
     Ok(admission)
+}
+
+fn reset_rank(db: &Connection, id: &str, now: i64) -> Option<pool::ResetRank> {
+    let limit = codexone_identity_runtime::Observation::routing_limit(db, id, now)?;
+    let mut exhausted = limit.allowed == Some(false) || limit.limit_reached == Some(true);
+    let mut earliest = None;
+    for window in [limit.primary, limit.secondary].into_iter().flatten() {
+        let reset = window.resets_at_unix_seconds?;
+        if reset <= now || reset - now > window.duration_seconds? {
+            return None;
+        }
+        exhausted |= window.used_percent? >= 100.0;
+        earliest = Some(earliest.map_or(reset, |prior: i64| prior.min(reset)));
+    }
+    let reset = earliest?;
+    Some(if exhausted {
+        pool::ResetRank::Exhausted
+    } else {
+        pool::ResetRank::Available(reset)
+    })
 }
 
 pub(crate) fn admit_pool(
@@ -731,6 +752,10 @@ pub(crate) fn admit_pool(
         connection: routing.connection.as_ref(),
         required: routing.required.as_ref(),
         preferred: routing.preferred.as_ref(),
+        reset_rank: (routing.prefer_soonest_reset
+            && request.requirements.route == Route::Conversation
+            && request.requirements.image_model.is_none())
+        .then_some(reset_rank),
     };
     let result = pool::admit(
         tx,
@@ -739,7 +764,7 @@ pub(crate) fn admit_pool(
         now_micros,
         |tx, now| Ok(key_authorizes(tx, &request, now, day, offset)?),
         |tx, candidate| Ok(catalog_allows(tx, &candidate.identity.id, &request)?),
-        |tx, candidate, now| {
+        |tx, candidate, now, reason| {
             let identity = &candidate.identity;
             let active = active_intents(tx, &identity.namespace, &identity.id)?;
             let dispatch = AccountDispatch {
@@ -752,13 +777,14 @@ pub(crate) fn admit_pool(
                     continuation: candidate.continuation,
                 },
             };
-            let admission = managed_intent(
+            let mut admission = managed_intent(
                 &request,
                 dispatch.id,
                 dispatch.namespace,
                 Some(dispatch.snapshot),
                 day,
             );
+            admission.routing_reason = Some(reason.into());
             Ok(insert_intent(tx, admission, now, active)?)
         },
     );
@@ -817,6 +843,7 @@ fn managed_intent(
         references: Some(request.references.clone()),
         reasoning_effort: request.reasoning_effort.clone().map(sanitize_metadata),
         service_tier: request.service_tier.clone().map(sanitize_metadata),
+        routing_reason: None,
         request_metadata_recorded: Some(true),
     }
 }
