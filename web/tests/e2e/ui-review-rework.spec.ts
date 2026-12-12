@@ -145,8 +145,20 @@ for (const status of [503, 429]) {
       page.getByRole("button", { name: "下一页", exact: true }),
     ).toBeEnabled();
     const failed = state.reads.filter((r) => r.path === "/api/usage").at(-1)!;
+    if (status === 429) {
+      // Switching to a view without the request table must not hide recovery.
+      await page.getByText("故障分析", { exact: true }).click();
+      await expect(retry).toBeVisible();
+      await expect(page.getByRole("alert")).toContainText("第 2 页读取失败");
+    }
     state.failures = {};
     await retry.click();
+    if (status === 429) {
+      await expect(
+        page.getByRole("region", { name: "异常请求分布" }),
+      ).toBeVisible();
+      await page.getByText("请求记录", { exact: true }).click();
+    }
     await expect(
       page.locator('[data-row-id="admittedexecution-10"]'),
     ).toBeAttached();

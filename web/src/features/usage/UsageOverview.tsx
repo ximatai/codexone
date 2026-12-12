@@ -568,6 +568,29 @@ export function UsageOverview({
   }
   const records =
     view === "records" || view === "usage" || applied?.rejectedOnly;
+  // The performance and failure views have no request table. Keep the same
+  // cursor and recovery action available when switching away from the table.
+  const failed = failedPage.current;
+  const pageError = error && failed && (
+    <ErrorState
+      retryLabel="重试翻页"
+      retry={() =>
+        void load(
+          failed.filters,
+          failed.cursors,
+          failed.index,
+          failed.restore,
+          true,
+          failed.position,
+        )
+      }
+    >
+      第 {failed.index + 1} 页读取失败。{error}
+      {readAt !== null
+        ? ` 保留上次成功快照（${localTime(readAt / 1000)}）。`
+        : ""}
+    </ErrorState>
+  );
   const archivedKeyIDs = new Set(
     options.keyOptions?.filter((key) => key.archived).map((key) => key.id),
   );
@@ -975,26 +998,10 @@ export function UsageOverview({
           {navigationNotice}
         </Text>
       )}
-      {error && failedPage.current && !report && (
-        <ErrorState
-          retryLabel="重试翻页"
-          retry={() => {
-            const failed = failedPage.current;
-            if (failed)
-              void load(
-                failed.filters,
-                failed.cursors,
-                failed.index,
-                failed.restore,
-                true,
-                failed.position,
-              );
-          }}
-        >
-          {error}
-        </ErrorState>
+      {(!report || !records) && pageError}
+      {busy && (!report || !records) && (
+        <LoadingState>正在读取用量…</LoadingState>
       )}
-      {busy && !report && <LoadingState>正在读取用量…</LoadingState>}
       {report && (
         <div aria-busy={busy} className={stale ? styles.stale : undefined}>
           {applied?.rejectionGroup && (
@@ -1141,28 +1148,7 @@ export function UsageOverview({
                   if (applied) void load(applied, history, page);
                 }}
               />
-              {error && failedPage.current && (
-                <ErrorState
-                  retryLabel="重试翻页"
-                  retry={() => {
-                    const failed = failedPage.current;
-                    if (failed)
-                      void load(
-                        failed.filters,
-                        failed.cursors,
-                        failed.index,
-                        failed.restore,
-                        true,
-                        failed.position,
-                      );
-                  }}
-                >
-                  第 {failedPage.current.index + 1} 页读取失败。{error}
-                  {readAt !== null
-                    ? ` 保留上次成功快照（${localTime(readAt / 1000)}）。`
-                    : ""}
-                </ErrorState>
-              )}
+              {pageError}
               <div className={styles.pagination} aria-label="请求分页">
                 <span>第 {page + 1} 页</span>
                 <Button
