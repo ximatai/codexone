@@ -5,7 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { App } from "../App";
 import * as sessions from "../shared/management";
 import * as keys from "../features/key-management/api";
@@ -42,6 +42,14 @@ const key: keys.ManagedKey = {
   },
   createdAtUnixSeconds: 1,
 };
+// Keep the lazy routes and their real components. Transforming both modules
+// on a cold worker should not consume the wait for a rendered Key.
+beforeAll(async () => {
+  await Promise.all([
+    import("../features/key-management/KeyManagement"),
+    import("../features/usage/UsagePage"),
+  ]);
+});
 beforeEach(() => {
   window.location.hash = "/keys";
   vi.mocked(sessions.fetchSession).mockResolvedValue({

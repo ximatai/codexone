@@ -32,9 +32,9 @@ function setup() {
   });
   vi.mocked(api.fetchUsage).mockResolvedValue(api.parseUsage(reportFixture()));
 }
-it("preserves lower-bound evidence and the applied filter on failed reads, then supports retry and cursor navigation", async () => {
+it("preserves lower-bound evidence and unresolved lifetime usage in the summary", async () => {
   setup();
-  const view = render(
+  render(
     <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,
   );
   expect(await screen.findAllByText("≥ 10,000,000,000,000,001")).toHaveLength(
@@ -45,6 +45,18 @@ it("preserves lower-bound evidence and the applied filter on failed reads, then 
   expect(
     screen.getByText(/待核对占用（预估）（不受其他筛选影响）/),
   ).toHaveTextContent("3 待核对");
+});
+it("keeps the last successful page and applied filters on failure, then retries from page one", async () => {
+  setup();
+  render(
+    <UsageOverview
+      view="records"
+      selection={null}
+      paused={false}
+      onUnauthorized={vi.fn()}
+    />,
+  );
+  await screen.findByText("第 1 页");
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   await screen.findByText("第 2 页");
   expect(api.fetchUsage).toHaveBeenLastCalledWith(
@@ -66,13 +78,13 @@ it("preserves lower-bound evidence and the applied filter on failed reads, then 
   expect(appliedFilters).toHaveTextContent("全部 Key · 上次成功快照");
   expect(appliedFilters).not.toHaveTextContent("beta");
   expect(appliedFilters).not.toHaveTextContent("压缩");
+  expect(screen.getByText("第 2 页")).toBeVisible();
   expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
   fireEvent.click(screen.getByText("查询用量"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(appliedFilters).toHaveTextContent("beta");
   expect(screen.getByText("第 1 页")).toBeVisible();
   expect(appliedFilters).toHaveTextContent("压缩");
-  view.unmount();
 });
 it("aborts stale ownership on Key selection, pause and unmount, and clears private data on unauthorized", async () => {
   setup();
@@ -580,6 +592,7 @@ function EchoingOverview({
   useEffect(() => setShown(view), [view]);
   return (
     <UsageOverview
+      view="records"
       initialFilters={shown.filters}
       requestedPage={shown.page}
       selection={null}
