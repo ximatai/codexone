@@ -776,3 +776,53 @@ async fn client_and_fault_dimensions_follow_history_filters_without_imputing_old
         );
     }
 }
+
+#[tokio::test]
+async fn breakdown_ranks_late_groups_and_keeps_unrecorded_rows_out_of_the_tail() {
+    let fixture = Fixture::new();
+    // The most common version appears only after the bounded map fills. A
+    // separate missing label must not take a slot from the 50 named groups.
+    fixture.db.connection().execute(
+        "WITH RECURSIVE series(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM series WHERE i<268)
+         INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,
+            reserved,state,admission_json,created_at_epoch,usage_json,outcome_json)
+         SELECT 'record-'||i,'synthetic','key-'||i,'ns','account','window','policy','pricing',0,'settled',
+            CASE WHEN i=0 THEN '{}' ELSE json_object('client',json_object('version','1.'||min(i,260))) END,
+            ?1+i,json_object('inputTokens',1,'estimatedMicros',3,'completeness','complete'),
+            json_object('kind','succeeded') FROM series",
+        [START],
+    ).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let window = format!("start={START}&end={}", START + DAY);
+    let history = get(&usage, &format!("/api/usage?{window}")).await;
+    assert!(history["keyTokens"].is_null());
+    let report = get(
+        &usage,
+        &format!("/api/usage/breakdown?{window}&by=clientVersion"),
+    )
+    .await;
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 52);
+    assert_eq!(rows[0]["name"], "1.260");
+    assert_eq!(rows[0]["requests"], 9);
+    assert_eq!(rows[1]["name"], Value::Null);
+    assert_eq!(rows[1]["other"], false);
+    assert_eq!(rows[1]["requests"], 1);
+    assert_eq!(rows[51]["other"], true);
+    assert_eq!(rows[51]["groups"], 210);
+    assert_eq!(rows[51]["metrics"]["estimatedMicros"], "630");
+    let total: i64 = rows
+        .iter()
+        .map(|row| {
+            row["metrics"]["estimatedMicros"]
+                .as_str()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap()
+        })
+        .sum();
+    assert_eq!(
+        history["totals"]["metrics"]["estimatedMicros"],
+        total.to_string()
+    );
+}

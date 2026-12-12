@@ -1,5 +1,6 @@
 //! Read-only management usage reports for the v19 ledger.
 
+mod aggregate;
 mod attention;
 mod breakdown;
 mod clients;
