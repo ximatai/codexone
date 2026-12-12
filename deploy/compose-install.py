@@ -17,9 +17,10 @@ def main():
         project = settings['COMPOSE_PROJECT_NAME']
         if not re.fullmatch(r'codexone-[0-9a-f]{24}', project):
             raise ValueError('Invalid installation identity')
-        if settings['CODEXONE_DATA_VOLUME'] != 'codexone-data-' + project.removeprefix('codexone-'):
+        suffix = project[len('codexone-'):]
+        if settings['CODEXONE_DATA_VOLUME'] != 'codexone-data-' + suffix:
             raise ValueError('Mismatched installation volume')
-        backup_volume = 'codexone-backups-' + project.removeprefix('codexone-')
+        backup_volume = 'codexone-backups-' + suffix
         if settings.get('CODEXONE_BACKUP_VOLUME', backup_volume) != backup_volume:
             raise ValueError('Mismatched installation backup volume')
         # Keep Compose's global installation selectors under this entry point's control.

@@ -3,7 +3,6 @@
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass
 import fcntl
 import json
 import os
@@ -15,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 
 PIN = re.compile(r'(?:ghcr\.io/ximatai/codexone@)?sha256:[0-9a-f]{64}')
 VERSION = re.compile(r'([01])\.([0-9]{2})\.([1-9][0-9]{0,8})(?:-rc\.([1-9][0-9]{0,8}))?')
@@ -77,8 +77,7 @@ def version_key(value):
     return tuple(int(part) for part in match.groups()[:3]) + (int(match.group(4) or 10**9),)
 
 
-@dataclass(frozen=True)
-class Build:
+class Build(NamedTuple):
     pin: str
     version: str
     revision: str
@@ -127,7 +126,7 @@ class Installation:
         require(config['name'] == self.project and gateway['image'] == self.pin
                 and gateway['environment'].get('CODEXONE_LOCAL_CONTROL') == '/tmp/codexone-control',
                 '请核对安装标识并使用与维护工具配套的 Compose 模板。')
-        suffix = self.project.removeprefix('codexone-')
+        suffix = self.project[len('codexone-'):]
         self.volumes = {'/var/lib/codexone': 'codexone-data-' + suffix,
                         '/var/backups/codexone': 'codexone-backups-' + suffix}
         mounts = {v['target']: config['volumes'][v['source']]['name']
@@ -138,7 +137,7 @@ class Installation:
         return call(sys.executable, str(self.root / 'compose-install.py'), *args, timeout=timeout)
 
     def save(self, name, data):
-        with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as output:
+        with tempfile.NamedTemporaryFile(dir=str(self.root), delete=False) as output:
             tmp = Path(output.name)
             try:
                 if os.geteuid() == 0:
@@ -149,7 +148,10 @@ class Installation:
                 os.replace(tmp, self.root / name)
                 os.fsync(self.fd)
             finally:
-                tmp.unlink(missing_ok=True)
+                try:
+                    tmp.unlink()
+                except FileNotFoundError:
+                    pass
 
     def unchanged(self):
         require(private_file(self.root / '.env', self.owner.st_uid) == self.env,
