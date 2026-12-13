@@ -30,7 +30,8 @@ const advice: Record<string, string> = {
   connection_failed: "核对上游服务、代理配置和本机网络连通性。",
   upstream_unavailable: "查看同一时间其他账号是否也有异常，核对上游状态。",
   authentication_rejected: "去订阅账号核对授权状态，必要时重新授权。",
-  model_unavailable: "刷新该账号的模型列表，核对目录和账号绑定。",
+  model_unavailable:
+    "核对模型名和绑定账号。若目录可见但调用失败，请对比原生 Codex 与普通请求的客户端版本，检查 clientFingerprint.version 是否过旧。",
   model_not_allowed: "检查 Key 的模型范围与推理档位。",
   client_cancelled: "请求已中断。先核对用量和终态，再决定是否重新发起。",
   indeterminate: "执行结果仍不确定，请保留账本记录，避免重复执行。",

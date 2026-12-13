@@ -228,7 +228,10 @@ impl Directory {
     async fn refresh(&self, id: &str) -> Result<()> {
         let _permit = self.refreshing.try_acquire().map_err(|_| Error::Conflict)?;
         let fingerprint = &self.fingerprint;
-        let version = fingerprint.version.as_deref().unwrap_or("0.177.3");
+        let version = fingerprint
+            .version
+            .as_deref()
+            .unwrap_or(crate::headers::CODEX_VERSION);
         let agent = format!(
             "codex_cli_rs/{version} ({}; {}) {}",
             fingerprint.os.as_deref().unwrap_or("Mac OS 26.5.0"),
