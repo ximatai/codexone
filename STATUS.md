@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.66](https://github.com/ximatai/codexone/releases/tag/v1.26.66)**（2026-12-12），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.67](https://github.com/ximatai/codexone/releases/tag/v1.26.67)**（2026-12-13），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.67 统一模型发现与普通请求的内置客户端版本基线，保留较新的可信快照版本、显式配置和原生客户端标识。路由模拟会按模型与 Key 的共同许可预选推理档位。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.67)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49115548270)和[模型排查指南](docs/guide/faq.md)。
 
 v1.26.66 修复了维护工具在 Docker CLI 26.1.4 下无法停机、在 Compose 2.27.1 下无法执行离线备份和配置检查的问题。从 v1.26.65 或其候选版升级时，请一并更新 Compose 模板、启动脚本和维护工具。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.66)与[升级指南](docs/guide/backup-upgrade.md)。
 
