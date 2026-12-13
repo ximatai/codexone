@@ -2,6 +2,20 @@ use codexone_config::{ClientFingerprint, Model};
 use codexone_responses::{JsonValue, ProtocolError, request_turn_state};
 use http::{HeaderMap, HeaderValue, header};
 
+pub(crate) const CODEX_VERSION: &str = "0.177.3";
+
+fn compatible_version<'a>(versions: impl Iterator<Item = &'a str>) -> &'a str {
+    versions
+        .chain([CODEX_VERSION])
+        .max_by_key(|version| {
+            version
+                .split('.')
+                .map(|field| field.parse::<u64>().unwrap_or(0))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or(CODEX_VERSION)
+}
+
 pub fn values<'a>(headers: &'a HeaderMap, name: &str) -> Vec<&'a str> {
     // Keep invalid or repeated fields visible to validators that require one field.
     headers
@@ -77,17 +91,12 @@ pub fn client(
 
     if !is_native(headers) {
         let version = fingerprint.version.as_deref().unwrap_or_else(|| {
-            models
-                .iter()
-                .filter_map(|model| model.profile_provenance.as_ref())
-                .flat_map(|profile| &profile.client_versions)
-                .max_by_key(|version| {
-                    version
-                        .split('.')
-                        .map(|field| field.parse::<u64>().unwrap_or(0))
-                        .collect::<Vec<_>>()
-                })
-                .map_or("0.163.0", String::as_str)
+            compatible_version(
+                models
+                    .iter()
+                    .filter_map(|model| model.profile_provenance.as_ref())
+                    .flat_map(|profile| profile.client_versions.iter().map(String::as_str)),
+            )
         });
         let agent = format!(
             "codex_cli_rs/{version} ({}; {}) {}",
@@ -208,6 +217,37 @@ mod tests {
     use super::*;
     use codexone_execution::Transport;
     use serde_json::{json, to_value};
+
+    #[test]
+    fn discovery_version_is_a_floor_only_for_implicit_fingerprints() {
+        assert_eq!(
+            compatible_version(["0.99.9", "0.163.0"].into_iter()),
+            CODEX_VERSION
+        );
+        assert_eq!(
+            compatible_version(["0.177.10", "0.177.4"].into_iter()),
+            "0.177.10"
+        );
+        let mut incoming = HeaderMap::new();
+        let mut fp = ClientFingerprint::default();
+        let forward = |h: &HeaderMap, fp: &ClientFingerprint| {
+            client(h, &JsonValue::Null, fp, &[], None).unwrap()
+        };
+        let ordinary = forward(&incoming, &fp);
+        assert_eq!(ordinary["version"], CODEX_VERSION);
+        assert!(
+            ordinary["user-agent"]
+                .to_str()
+                .unwrap()
+                .starts_with(&format!("codex_cli_rs/{CODEX_VERSION} "))
+        );
+        fp.version = Some("0.163.0".into());
+        assert_eq!(forward(&incoming, &fp)["version"], "0.163.0");
+        incoming.insert("user-agent", HeaderValue::from_static("codex_exec/0.170.0"));
+        let native = forward(&incoming, &fp);
+        assert_eq!(native["user-agent"], "codex_exec/0.170.0");
+        assert!(!native.contains_key("version"));
+    }
 
     #[test]
     fn client_tags_are_bounded_and_not_copied_from_forwarded_headers() {

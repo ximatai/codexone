@@ -248,7 +248,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
   const [model, setModel] = useState<string | null>(
     directory.active[0]?.id ?? null,
   );
-  const [effort, setEffort] = useState<string | null>(null);
+  const [selection, setEffort] = useState<string | null>();
   const [run, setRun] = useState(0);
   const image = kind === "images";
   const list = image
@@ -257,6 +257,20 @@ export function RouteSimulation({ directory, accounts }: Props) {
   const spec = image
     ? undefined
     : directory.active.find((entry) => entry.id === model);
+  const selectedKey = keys.data?.find((item) => item.id === key);
+  const range = spec && selectedKey?.reasoningEfforts?.[spec.id];
+  const allowed =
+    spec?.reasoningEfforts.filter((v) => !range || range.includes(v)) ?? [];
+  const restricted = !!(spec?.configuredReasoningEfforts || range);
+  const preferred = spec?.defaultReasoningEffort;
+  const suggested =
+    preferred && allowed.includes(preferred) ? preferred : allowed[0];
+  const effort =
+    selection === undefined && restricted
+      ? suggested
+      : selection && allowed.includes(selection)
+        ? selection
+        : null;
   const params = {
     revision: directory.revision,
     model: model ?? "",
@@ -297,6 +311,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
           }
           onChange={(v) => {
             setKey(v);
+            setEffort(undefined);
             setRun(0);
           }}
         />
@@ -312,7 +327,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
                 ? directory.imageModels[0]
                 : directory.active[0]?.id) ?? null,
             );
-            setEffort(null);
+            setEffort(undefined);
             setRun(0);
           }}
           data={[
@@ -333,7 +348,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
           data={list}
           onChange={(v) => {
             setModel(v);
-            setEffort(null);
+            setEffort(undefined);
             setRun(0);
           }}
         />
@@ -343,7 +358,15 @@ export function RouteSimulation({ directory, accounts }: Props) {
             value={effort}
             placeholder="未指定"
             clearable
-            data={spec?.reasoningEfforts ?? []}
+            data={allowed}
+            description={
+              restricted
+                ? allowed.length
+                  ? "仅列出共同允许的档位，清空可模拟未传档位。"
+                  : "模型与 Key 没有共同允许的推理档位。"
+                : undefined
+            }
+            clearButtonProps={{ "aria-label": "清空模拟档位" }}
             onChange={(v) => {
               setEffort(v);
               setRun(0);

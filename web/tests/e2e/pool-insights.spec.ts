@@ -14,6 +14,9 @@ test("pool policy conflict, ordered retry, read-only simulation and masked matri
     Math.floor(Date.now() / 1000) + 3600;
   state.alerts = 0;
   state.keys.splice(1);
+  Object.assign(state.keys[0], {
+    reasoningEfforts: { "synthetic-text": ["high"] },
+  });
   let revision = 3;
   let priority = [a.id, b.id];
   const actions: unknown[] = [];
@@ -23,8 +26,8 @@ test("pool policy conflict, ordered retry, read-only simulation and masked matri
       {
         id: "synthetic-text",
         state: "enabled",
-        reasoningEfforts: ["high"],
-        defaultReasoningEffort: "high",
+        reasoningEfforts: ["low", "high"],
+        defaultReasoningEffort: "low",
       },
     ],
     imageModels: [],
@@ -75,6 +78,7 @@ test("pool policy conflict, ordered retry, read-only simulation and masked matri
       key: state.keys[0].id,
       model: "synthetic-text",
       kind: "text",
+      effort: "high",
     });
     actions.push(body);
     return route.fulfill({
@@ -109,11 +113,17 @@ test("pool policy conflict, ordered retry, read-only simulation and masked matri
   await page.getByRole("button", { name: "路由模拟" }).click();
   await dialog.getByLabel("模拟 Key").click();
   await page.getByRole("option", { name: state.keys[0].principal }).click();
+  await expect(dialog.getByLabel("推理档位", { exact: true })).toHaveValue(
+    "high",
+  );
   await dialog.getByRole("button", { name: "开始模拟" }).click();
   await expect(dialog.getByText(/命中主备顺序/)).toBeVisible();
   await expect(dialog.getByText("可用，本次排序靠后")).toBeVisible();
   expect(actions).toHaveLength(3);
   await page.screenshot({ path: info.outputPath("simulation.png") });
+  await dialog.getByLabel("清空模拟档位").click();
+  await expect(dialog.getByLabel("推理档位", { exact: true })).toHaveValue("");
+  await expect(dialog.getByText(/命中主备顺序/)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await page.setViewportSize({ width: 375, height: 812 });
