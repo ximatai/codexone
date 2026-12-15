@@ -289,8 +289,6 @@ class Retention(unittest.TestCase):
                                     unchanged=lambda: None, save=self.save)
         self.bundles = [self.bundle('upgrade-20261201T000000Z-{:010x}'.format(i), i)
                         for i in range(1, 7)]
-        self.online = self.volume / 'online-100-b4d1fbbd-f65c-4980-a8e5-ce8c5bf52883'
-        self.online.mkdir()
         self.last(4)
         self.manage('register', *(b.digest for b in self.bundles[:5]))
 
@@ -318,11 +316,23 @@ class Retention(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             retention['manage'](self.inst, self.volume, op, list(ids))
 
+    def test_inventory_excludes_only_gateway_online_names(self):
+        uid = 'B4D1FBBD-F65C-4980-A8E5-CE8C5BF52883'
+        online = [self.bundle('online-100-' + uid, 7),
+                  self.bundle('online-101-' + uid.lower(), 8),
+                  self.bundle('online-102-' + uid + '.partial', 9)]
+        manual = self.bundle('online-103-' + 'a' * 36, 10)
+        items = retention['inventory'](self.volume)
+        self.assertEqual(set(items), {b.digest for b in self.bundles + [manual]})
+        with self.assertRaises(retention['ctl']['Refused']):
+            self.manage('delete', online[0].digest)
+        self.manage('prune')
+        self.assertTrue(all(b.path.exists() for b in online + [manual]))
+
     def test_prune_preserves_unregistered_even_with_upgrade_prefix(self):
         self.manage('prune')
         self.manage('prune')
         self.assertEqual([b.path.exists() for b in self.bundles], [False, False, True, True, True, True])
-        self.assertTrue(self.online.exists())
         self.last(5)
         self.manage('prune')
         self.assertFalse(self.bundles[2].path.exists())
