@@ -46,9 +46,10 @@ import {
   saveComparisonPreferences,
 } from "./subscription";
 
+type WindowMode = "filtered" | "cycle";
 type Props = {
   compact?: boolean;
-  standalone?: boolean;
+  standalone?: { mode: WindowMode; setMode: (mode: WindowMode) => void };
   filters: UsageFilters & { window: { start: number; end: number } };
   onUnauthorized: () => void;
   labels?: ReadonlyMap<string, string>;
@@ -81,9 +82,10 @@ function Calculator({
   onUnauthorized,
 }: Props) {
   const [preferences, setPreferences] = useState(loadComparisonPreferences);
-  const [windowMode, setWindowMode] = useState<"filtered" | "cycle">(
-    "filtered",
-  );
+  const [localMode, setLocalMode] = useState<WindowMode>("filtered");
+  const windowMode = standalone?.mode ?? localMode;
+  const setWindowMode = standalone?.setMode ?? setLocalMode;
+  const autoRange = standalone?.mode;
   const [overrides, setOverrides] = useState<Record<string, RateInputs>>({});
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
   const [report, setReport] = useState<Report | null>(null);
@@ -94,12 +96,12 @@ function Calculator({
   const [settings, setSettings] = useState(false);
   const openReport = useEffectEvent(() => void run());
   useEffect(() => {
-    if (standalone) openReport();
+    if (autoRange) openReport();
     return () => {
       active.current?.abort();
       active.current = null;
     };
-  }, [standalone]);
+  }, [autoRange]);
 
   const fee = readFee(preferences.fee);
   const days = readCycle(preferences.cycleDays);
@@ -121,7 +123,11 @@ function Calculator({
       cancel();
       setReport(null);
       setError("");
-      if (next.cycleMode === "fixed" || readCycle(next.renewalDay) === null)
+      if (
+        standalone ||
+        next.cycleMode === "fixed" ||
+        readCycle(next.renewalDay) === null
+      )
         setWindowMode("filtered");
     }
     if (
@@ -540,7 +546,7 @@ function Calculator({
             <CostDetails
               report={report}
               labels={labels}
-              standalone={standalone}
+              standalone={!!standalone}
             />
           )}
           {standalone && (
@@ -722,7 +728,7 @@ function CostDetails({
   report,
   labels,
   standalone,
-}: Pick<Props, "labels" | "standalone"> & { report: Report }) {
+}: Pick<Props, "labels"> & { report: Report; standalone: boolean }) {
   const [dimension, setDimension] = useState<"model" | "key">("model");
   return (
     <Paper withBorder={standalone} p={standalone ? "lg" : 0} radius="md">

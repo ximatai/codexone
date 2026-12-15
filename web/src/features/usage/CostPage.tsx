@@ -18,6 +18,7 @@ export default function CostPage() {
 function Analysis() {
   const owner = useManagementSession();
   const [days, setDays] = useState("7");
+  const [mode, setMode] = useState<"cycle" | "filtered">("filtered");
   const options = useQuery({
     queryKey: ["cost-options"],
     queryFn: ({ signal }) => fetchUsageOptions(signal),
@@ -38,21 +39,31 @@ function Analysis() {
       <PageHeader
         title="费用分析"
         actions={
-          <SegmentedControl
-            aria-label="分析时段"
-            value={days}
-            onChange={setDays}
-            data={[
-              { value: "1", label: "今天" },
-              { value: "7", label: "近 7 天" },
-              { value: "30", label: "近 30 天" },
-            ]}
-          />
+          mode === "cycle" ? (
+            <Button
+              size="xs"
+              variant="light"
+              onClick={() => setMode("filtered")}
+            >
+              当前续费周期 · 返回{days === "1" ? "今天" : "近 " + days + " 天"}
+            </Button>
+          ) : (
+            <SegmentedControl
+              aria-label="分析时段"
+              value={days}
+              onChange={setDays}
+              data={[
+                { value: "1", label: "今天" },
+                { value: "7", label: "近 7 天" },
+                { value: "30", label: "近 30 天" },
+              ]}
+            />
+          )
         }
       />
       {options.data ? (
         <SubscriptionComparison
-          standalone
+          standalone={{ mode, setMode }}
           filters={{
             ...defaults(offset),
             offsetMinutes: offset,

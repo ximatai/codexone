@@ -55,3 +55,39 @@ for (const width of [390, 1440]) {
     },
   );
 }
+
+test("monthly cost scope replaces the day selector and restores the original window", async ({
+  page,
+}) => {
+  await reviewFixture(page);
+  await page.clock.setFixedTime(new Date("2028-02-29T12:00:00Z"));
+  const ranges: number[][] = [];
+  await page.route("**/api/usage/cost?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const start = Number(params.get("start"));
+    const end = Number(params.get("end"));
+    ranges.push([start, end]);
+    return route.fulfill({
+      json: {
+        ...report,
+        startUnixSeconds: start,
+        endUnixSeconds: Date.parse("2028-02-29T12:00:00Z") / 1000,
+      },
+    });
+  });
+  await page.goto("/#/costs");
+  await expect(page.getByText("费用明细")).toBeVisible();
+  await page.getByText("套餐设置", { exact: true }).click();
+  await page.getByRole("combobox", { name: "续费方式" }).click();
+  await page.getByRole("option", { name: "每月指定日" }).click();
+  await page.getByLabel("每月续费日").fill("31");
+  await page.getByText("使用当前续费周期", { exact: true }).click();
+  await expect(page.getByText("费用明细")).toBeVisible();
+  await expect(page.getByText("近 7 天", { exact: true })).toHaveCount(0);
+  await page.getByText("套餐设置", { exact: true }).click();
+  await page.getByRole("button", { name: /当前续费周期 · 返回/ }).click();
+  await expect(page.getByText("费用明细")).toBeVisible();
+  const day = Date.parse("2028-02-29T00:00:00Z") / 1000;
+  const week = [day - 6 * 86400, day + 86400];
+  expect(ranges).toEqual([week, [day, day + 31 * 86400], week]);
+});
