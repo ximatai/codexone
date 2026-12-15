@@ -1,0 +1,351 @@
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, Row, params_from_iter};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::{DAY, Error, Result, query::Query, sql::Predicate};
+
+const MAX_ATTEMPTS: u32 = 100_000;
+const MAX_GROUPS: usize = 128;
+const PRICE_VERSION: &str = "openai-api-usd-2026-12-15";
+const LONG_CONTEXT: i64 = 272_000;
+// 2027-03-01 00:00 PST.
+const ULTRA_LIST_FROM: i64 = 1_803_888_000;
+
+struct Price {
+    input: i128,
+    cached: i128,
+    output: i128,
+    ultrafast: Option<i128>,
+}
+
+fn price(model: &str, at: i64) -> Option<Price> {
+    let sol_ultra = if at < ULTRA_LIST_FROM { 3 } else { 6 };
+    // USD millionths per million tokens, so a per-token multiplication yields USD
+    // trillionths. All arithmetic stays integer until the client formats display.
+    let (input, cached, output, ultrafast) = match model {
+        "gpt-6.3-astra" => (8_000_000, 400_000, 40_000_000, None),
+        "gpt-6.2-astra" => (8_000_000, 400_000, 40_000_000, Some(sol_ultra)),
+        "gpt-6.2-sol" => (2_000_000, 100_000, 10_000_000, Some(sol_ultra)),
+        "gpt-6.1-sol" => (2_000_000, 100_000, 10_000_000, Some(6)),
+        "gpt-6.1-terra" => (1_000_000, 50_000, 5_000_000, None),
+        "gpt-6-luna" => (100_000, 10_000, 500_000, None),
+        _ => return None,
+    };
+    Some(Price {
+        input,
+        cached,
+        output,
+        ultrafast,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Tier {
+    Standard,
+    Fast,
+    Ultrafast,
+    Unreported,
+    Unsupported,
+}
+
+impl Tier {
+    fn reported(tier: Option<&str>) -> Self {
+        match tier {
+            Some("standard" | "default" | "auto") => Self::Standard,
+            Some("fast" | "priority") => Self::Fast,
+            Some("ultrafast") => Self::Ultrafast,
+            None => Self::Unreported,
+            _ => Self::Unsupported,
+        }
+    }
+
+    fn multiplier(self, price: &Price) -> Option<i128> {
+        match self {
+            Self::Standard | Self::Unreported => Some(1),
+            Self::Fast => Some(2),
+            Self::Ultrafast => price.ultrafast,
+            Self::Unsupported => None,
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Totals {
+    admitted: u32,
+    priced: u32,
+    missing_usage: u32,
+    media: u32,
+    missing_price: u32,
+    unsupported_tier: u32,
+    unreported_tier: u32,
+    missing_writes: u32,
+    long_context: u32,
+    standard: u32,
+    fast: u32,
+    ultrafast: u32,
+    #[serde(serialize_with = "decimal")]
+    ordinary_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    cache_read_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    cache_write_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    output_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    api_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    cache_read_savings_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    cache_write_premium_picos: i128,
+    #[serde(serialize_with = "decimal")]
+    cached_tokens: i128,
+    #[serde(serialize_with = "decimal")]
+    write_30m_tokens: i128,
+    #[serde(serialize_with = "decimal")]
+    write_12h_tokens: i128,
+}
+
+fn decimal<S: serde::Serializer>(
+    value: &i128,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+struct Attempt<'a> {
+    at: i64,
+    model: Option<&'a str>,
+    tier: Tier,
+    media: bool,
+    tokens: Option<[i64; 3]>,
+    writes: Option<[i64; 2]>,
+}
+
+fn optional_count(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<i64>> {
+    // Old or malformed evidence must leave a coverage gap rather than failing a report.
+    Ok(row
+        .get_ref(column)?
+        .as_i64()
+        .ok()
+        .filter(|value| *value >= 0))
+}
+
+impl Totals {
+    fn add(&mut self, attempt: &Attempt<'_>) {
+        self.admitted += 1;
+        if attempt.media {
+            self.media += 1;
+            return;
+        }
+        let Some([input, cached, output]) = attempt.tokens else {
+            self.missing_usage += 1;
+            return;
+        };
+        let long = input > LONG_CONTEXT;
+        self.long_context += u32::from(long);
+        match attempt.tier {
+            Tier::Standard => self.standard += 1,
+            Tier::Fast => self.fast += 1,
+            Tier::Ultrafast => self.ultrafast += 1,
+            Tier::Unreported if input != 0 || output != 0 => self.unreported_tier += 1,
+            Tier::Unreported | Tier::Unsupported => {}
+        }
+        let uncached = input - cached;
+        let writes = attempt.writes.filter(|[short, extended]| {
+            short
+                .checked_add(*extended)
+                .is_some_and(|sum| sum <= uncached)
+        });
+        self.cached_tokens += i128::from(cached);
+        self.missing_writes += u32::from(writes.is_none() && uncached > 0);
+        let [short, extended] = writes.unwrap_or_default().map(i128::from);
+        self.write_30m_tokens += short;
+        self.write_12h_tokens += extended;
+        if input == 0 && output == 0 {
+            self.priced += 1;
+            return;
+        }
+        let Some(price) = attempt.model.and_then(|model| price(model, attempt.at)) else {
+            self.missing_price += 1;
+            return;
+        };
+        let Some(speed) = attempt.tier.multiplier(&price) else {
+            self.unsupported_tier += 1;
+            return;
+        };
+        let input_factor = speed * if long { 2 } else { 1 };
+        let ordinary = (i128::from(uncached) - short - extended) * price.input * input_factor;
+        let cache_read = i128::from(cached) * price.cached * input_factor;
+        let cache_write = (short + extended * 2) * (price.input * 5 / 4) * input_factor;
+        let output = i128::from(output) * speed * (price.output / 2) * if long { 3 } else { 2 };
+        self.priced += 1;
+        self.ordinary_picos += ordinary;
+        self.cache_read_picos += cache_read;
+        self.cache_write_picos += cache_write;
+        self.output_picos += output;
+        self.api_picos += ordinary + cache_read + cache_write + output;
+        self.cache_read_savings_picos +=
+            i128::from(cached) * (price.input - price.cached) * input_factor;
+        self.cache_write_premium_picos +=
+            cache_write - (short + extended) * price.input * input_factor;
+    }
+}
+
+fn add_group(
+    groups: &mut BTreeMap<Option<String>, Totals>,
+    name: Option<&str>,
+    attempt: &Attempt<'_>,
+) -> Result<()> {
+    let totals = groups.entry(name.map(str::to_owned)).or_default();
+    totals.add(attempt);
+    if groups.len() > MAX_GROUPS {
+        return Err(Error::Capacity);
+    }
+    Ok(())
+}
+
+pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> {
+    let predicate = Predicate::usage(query, false, true, now);
+    // Check per-attempt context, version and coverage in one bounded cursor. The
+    // reader applies its usual cancel/deadline hook to this scan as well.
+    let mut statement = db.prepare(&format!(
+        "SELECT created_at_epoch,key_id,json_extract(admission_json,'$.model'),
+         json_extract(outcome_json,'$.actualServiceTier'),
+         (COALESCE(json_extract(admission_json,'$.client.transport'),'')='images'
+            OR COALESCE(json_extract(usage_json,'$.nativeImages'),0)=1
+            OR COALESCE(json_extract(usage_json,'$.images'),0)>0
+            OR json_extract(usage_json,'$.imageInputTokens') IS NOT NULL
+            OR json_extract(usage_json,'$.imageOutputTokens') IS NOT NULL
+            OR json_extract(usage_json,'$.svgAuthorModel') IS NOT NULL
+            OR json_extract(usage_json,'$.svgInputTokens') IS NOT NULL
+            OR json_extract(usage_json,'$.svgOutputTokens') IS NOT NULL),
+         json_extract(usage_json,'$.completeness'),json_extract(usage_json,'$.inputTokens'),
+         json_extract(usage_json,'$.cachedTokens'),json_extract(usage_json,'$.outputTokens'),
+         json_extract(usage_json,'$.cacheWriteTokens[0]'),json_extract(usage_json,'$.cacheWriteTokens[1]')
+         FROM attempts WHERE {} AND created_at_epoch<? LIMIT {}",
+        predicate.sql(),
+        MAX_ATTEMPTS + 1
+    ))?;
+    let end = query.end.min(now).max(query.start);
+    let mut values = predicate.values;
+    values.push(end.into());
+    let mut rows = statement.query(params_from_iter(&values))?;
+    let mut totals = Totals::default();
+    let mut models = BTreeMap::new();
+    let mut keys = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        if totals.admitted == MAX_ATTEMPTS {
+            return Err(Error::Capacity);
+        }
+        let key: &str = row.get_ref(1)?.as_str().map_err(|_| Error::Unavailable)?;
+        let model = row.get_ref(2)?.as_str().ok();
+        if key.len() > 256 || model.is_some_and(|name| name.len() > 128) {
+            return Err(Error::Capacity);
+        }
+        let [input, cached, output] = [
+            optional_count(row, 6)?,
+            optional_count(row, 7)?,
+            optional_count(row, 8)?,
+        ];
+        let tokens = match (row.get_ref(5)?.as_str().ok(), input, cached, output) {
+            (Some("complete"), Some(input), Some(cached), Some(output)) if cached <= input => {
+                Some([input, cached, output])
+            }
+            _ => None,
+        };
+        let writes = optional_count(row, 9)?.zip(optional_count(row, 10)?);
+        let attempt = Attempt {
+            at: row.get(0)?,
+            model,
+            tier: Tier::reported(row.get_ref(3)?.as_str().ok()),
+            media: row.get(4)?,
+            tokens,
+            writes: writes.map(|(short, extended)| [short, extended]),
+        };
+        totals.add(&attempt);
+        add_group(&mut models, model, &attempt)?;
+        add_group(&mut keys, Some(key), &attempt)?;
+    }
+    // Archived daily totals cannot distinguish thresholds or terminal tiers.
+    // Match any overlapping UTC day and use available identity filters. An
+    // archive cannot reliably apply the other filters, so report the gap.
+    let start_day = query.start.div_euclid(DAY) * DAY;
+    let archived: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM usage_daily WHERE day_epoch>=?1 AND day_epoch<?2
+         AND (?3 IS NULL OR key_id=?3) AND (?4 IS NULL OR model=?4))",
+        (start_day, end, &query.key, &query.model),
+        |row| row.get(0),
+    )?;
+    let untimed = Predicate::usage(query, false, false, now);
+    let historical_without_time: bool = db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE created_at_epoch IS NULL AND {})",
+            untimed.sql()
+        ),
+        params_from_iter(&untimed.values),
+        |row| row.get(0),
+    )?;
+    let groups = |map: BTreeMap<Option<String>, Totals>| {
+        map.into_iter()
+            .map(|(name, totals)| json!({"name": name, "totals": totals}))
+            .collect::<Vec<_>>()
+    };
+    Ok(json!({
+        "priceVersion": PRICE_VERSION,
+        "startUnixSeconds": query.start,
+        "endUnixSeconds": end,
+        "archived": archived && end > query.start && !query.rejected_only,
+        "historicalWithoutTime": historical_without_time,
+        "totals": totals,
+        "byModel": groups(models),
+        "byKey": groups(keys),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_request_switches_to_long_context_only_above_the_threshold() {
+        let mut attempt = Attempt {
+            at: ULTRA_LIST_FROM - 1,
+            model: Some("gpt-6.2-sol"),
+            tier: Tier::Ultrafast,
+            media: false,
+            tokens: Some([272_000, 100, 200]),
+            writes: Some([50, 25]),
+        };
+        let mut short = Totals::default();
+        short.add(&attempt);
+        assert_eq!(short.long_context, 0);
+        assert_eq!(short.api_picos, 1_637_730_000_000);
+
+        attempt.tokens = Some([272_001, 100, 200]);
+        let mut long = Totals::default();
+        long.add(&attempt);
+        assert_eq!(long.long_context, 1);
+        assert_eq!(long.api_picos, 3_272_472_000_000);
+        assert_eq!(long.cache_read_savings_picos, 1_140_000_000);
+        assert_eq!(long.cache_write_premium_picos, 600_000_000);
+
+        attempt.at = ULTRA_LIST_FROM;
+        let mut list = Totals::default();
+        list.add(&attempt);
+        assert_eq!(list.api_picos, long.api_picos * 2);
+
+        attempt.model = Some("gpt-6.1-sol");
+        let mut legacy_model = Totals::default();
+        legacy_model.add(&attempt);
+        assert_eq!(legacy_model.api_picos, list.api_picos);
+
+        attempt.model = Some("gpt-6-luna");
+        let mut unsupported = Totals::default();
+        unsupported.add(&attempt);
+        assert_eq!(unsupported.priced, 0);
+        assert_eq!(unsupported.unsupported_tier, 1);
+    }
+}

@@ -943,3 +943,86 @@ async fn breakdown_ranks_late_groups_and_keeps_unrecorded_rows_out_of_the_tail()
         total.to_string()
     );
 }
+
+#[tokio::test]
+async fn cost_report_scans_complete_month_and_rejects_an_over_limit_window() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let end = UTC - DAY;
+    let start = end - 31 * DAY;
+    let insert = |offset: i64, end: i64, keys: i64| {
+        db.execute(
+            "WITH RECURSIVE seq(i) AS (SELECT ?1 UNION ALL SELECT i+1 FROM seq WHERE i<?2)
+             INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,
+             pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+             SELECT 'cost-'||i,'synthetic','key-'||(i%?4),'ns','account','window','policy','pricing',
+             0,'settled','{\"model\":\"gpt-6.2-sol\",\"serviceTier\":\"priority\"}',
+             ?3+(i*113)%2678400,'{\"kind\":\"succeeded\",\"actualServiceTier\":\"default\"}',
+             '{\"inputTokens\":12000,\"cachedTokens\":4000,\"cacheWriteTokens\":[3000,4000],
+               \"outputTokens\":1000,\"completeness\":\"complete\",\"estimatedMicros\":987654}'
+             FROM seq",
+            params![offset, end, start, keys],
+        ).unwrap();
+    };
+    insert(1, 31_000, 4);
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    let path = format!("/api/usage/cost?start={start}&end={end}");
+    let started = std::time::Instant::now();
+    let report = get(&usage, &path).await;
+    eprintln!(
+        "31,000 retained attempts in a 31-day window: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(report["endUnixSeconds"], end);
+    assert_eq!(report["totals"]["admitted"], 31_000);
+    assert_eq!(report["totals"]["priced"], 31_000);
+    assert_eq!(report["totals"]["fast"], 0);
+    assert_eq!(report["totals"]["apiPicos"], "1236900000000000");
+    assert_eq!(report["totals"]["cacheReadSavingsPicos"], "235600000000000");
+    assert_eq!(report["totals"]["cacheWritePicos"], "852500000000000");
+    assert_eq!(report["byModel"].as_array().unwrap().len(), 1);
+    assert_eq!(report["byKey"].as_array().unwrap().len(), 4);
+    let key_report = get(&usage, &format!("{path}&key=key-0")).await;
+    assert_eq!(key_report["totals"]["admitted"], 7_750);
+
+    insert(31_001, 31_200, 200);
+    let (status, failure) = fetch(&usage, &path, Arc::default()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(failure["error"]["code"], "usage_query_capacity");
+    db.execute(
+        "DELETE FROM attempts WHERE key_id NOT IN ('key-0','key-1','key-2','key-3') OR CAST(substr(id,6) AS INTEGER)>31000",
+        [],
+    )
+    .unwrap();
+
+    insert(31_001, 100_001, 4);
+    let (status, failure) = fetch(&usage, &path, Arc::default()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(failure.get("totals").is_none());
+    let unchanged: i64 = db
+        .query_row(
+            "SELECT SUM(json_extract(usage_json,'$.estimatedMicros')) FROM attempts",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unchanged, 100_001 * 987_654);
+}
+
+#[tokio::test]
+async fn cost_report_keeps_legacy_gaps_visible() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    db.execute("UPDATE attempts SET admission_json=json_set(admission_json,'$.model','gpt-6.2-sol') WHERE id='complete'", []).unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    let path = format!("/api/usage/cost?start={}&end={}", START - DAY, START + DAY);
+    let report = get(&usage, &path).await;
+    assert_eq!(report["archived"], true);
+    assert_eq!(report["endUnixSeconds"], NOW);
+    assert_eq!(report["totals"]["unreportedTier"], 1);
+    assert_eq!(report["totals"]["missingWrites"], 1);
+    assert_eq!(report["historicalWithoutTime"], true);
+    assert_eq!(report["totals"]["missingUsage"], 4);
+    assert_eq!(report["totals"]["apiPicos"], "108400000");
+}

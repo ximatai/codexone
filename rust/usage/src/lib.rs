@@ -5,6 +5,7 @@ mod attention;
 mod breakdown;
 mod clients;
 pub use clients::{DataClient, DataClients};
+mod cost;
 mod history;
 mod overview;
 mod performance;
@@ -150,6 +151,7 @@ enum Endpoint {
     History,
     Performance,
     Breakdown,
+    Cost,
     Daily,
     InFlight,
     Options,
@@ -163,6 +165,7 @@ impl Endpoint {
         Some(match path.trim_end_matches('/') {
             "/api/usage" => Self::History,
             "/api/usage/breakdown" => Self::Breakdown,
+            "/api/usage/cost" => Self::Cost,
             "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
             "/api/usage/in-flight" => Self::InFlight,
@@ -234,6 +237,15 @@ impl Usage {
                 let query = Query::parse(raw)?;
                 self.reader
                     .read(move |db| performance::report(db, &query, now))
+                    .await
+            }
+            Endpoint::Cost => {
+                let query = Query::parse(raw)?;
+                if query.cursor.is_some() || query.page_only {
+                    return Err(Error::Invalid);
+                }
+                self.reader
+                    .read(move |db| cost::report(db, &query, now))
                     .await
             }
             Endpoint::Daily => {
