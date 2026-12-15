@@ -17,3 +17,14 @@ export function quotaStale(
     (now - value.receivedAt) / 1000 >= value.quota.freshForSeconds
   );
 }
+
+export function quotaProjection(
+  [at, remaining]: readonly [number, number],
+  pointsPerSecond: number,
+  reset: number,
+) {
+  return {
+    exhaustionAt: at + remaining / pointsPerSecond,
+    remainingAtReset: Math.max(0, remaining - pointsPerSecond * (reset - at)),
+  };
+}

@@ -3,11 +3,14 @@ import { Tooltip, UnstyledButton } from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { useEffect, useId, useState } from "react";
 import { useReducedMotion } from "@mantine/hooks";
+import { usePrivacyMask } from "../../shared/privacy-mask";
+import { quotaProjection } from "../account-management/quota";
 import { QuotaWindowBar } from "../account-management/QuotaWindowBar";
 import type { QuotaWindow } from "../account-management/observation-api";
 import { ManagementError } from "../../shared/management";
 import {
   fetchQuotaTrend,
+  matchQuotaHistory,
   predictQuota,
   quotaSegments,
   referenceHours,
@@ -53,11 +56,14 @@ function QuotaChart({
     points.map(([at, remaining]) => `${x(at)},${y(remaining)}`).join(" ");
   const scenario = (rate: number) => {
     if (!forecast) return [];
-    const [at, remaining] = forecast.anchor;
+    const { exhaustionAt, remainingAtReset } = quotaProjection(
+      forecast.anchor,
+      rate,
+      reset,
+    );
     const points: QuotaSample[] = [forecast.anchor];
-    const zero = rate > 0 ? at + remaining / rate : Infinity;
-    if (zero < reset) points.push([zero, 0]);
-    points.push([reset, Math.max(0, remaining - rate * (reset - at))]);
+    if (exhaustionAt < reset) points.push([exhaustionAt, 0]);
+    points.push([reset, remainingAtReset]);
     return points;
   };
   const ticks = [start, (start + end) / 2, end];
@@ -202,24 +208,21 @@ function QuotaTrendDetails({
   });
   const now = Date.now() / 1000;
   const reset = value.resetsAtUnixSeconds;
-  const history = query.data?.[kind];
-  const usableHistory =
-    history &&
-    reset !== null &&
-    Math.abs(reset - history.reset) <= 60 &&
-    value.durationSeconds === history.duration &&
-    history.samples.length > 0
-      ? history
-      : undefined;
+  const usableHistory = matchQuotaHistory(
+    query.data?.[kind],
+    reset,
+    value.durationSeconds,
+  );
   const last = usableHistory?.samples.at(-1);
   let summary = "历史数据积累中";
   let forecast: Forecast | undefined;
   let warning = false;
   let comparison: string | undefined;
+  let projection: ReturnType<typeof quotaProjection> | undefined;
   if (query.isError) summary = "额度历史读取失败";
-  else if (query.isPending) summary = "加载中…";
   else if (unavailable || (reset !== null && reset <= now))
     summary = "额度待更新，预测已暂停";
+  else if (query.isPending) summary = "加载中…";
   else if (value.usedPercent !== null && value.usedPercent >= 100)
     summary = "本期额度已用尽";
   else if ((value.durationSeconds ?? Infinity) < hours * 3600)
@@ -235,7 +238,8 @@ function QuotaTrendDetails({
     const assessment = predictQuota(usableHistory!.samples, hours);
     if (assessment.state === "ready" || assessment.state === "coarse") {
       forecast = assessment;
-      const exhaustion = last[0] + last[1] / assessment.rate;
+      projection = quotaProjection(assessment.anchor, assessment.rate, reset);
+      const exhaustion = projection.exhaustionAt;
       const prefix = assessment.state === "coarse" ? "粗估" : "预计";
       warning = exhaustion < reset;
       summary = warning
@@ -252,6 +256,8 @@ function QuotaTrendDetails({
           ? "有效采样覆盖不足，暂不预测"
           : "近期额度变化太少，暂不预测";
     }
+  } else if (query.data?.[kind]) {
+    summary = "额度历史与当前窗口读数未对齐，暂不预测";
   }
   const hasScenario = forecast !== undefined && forecast.slow < forecast.fast;
   return (
@@ -321,6 +327,13 @@ function QuotaTrendDetails({
         {warning && <IconAlertCircle size={14} aria-hidden="true" />}
         <div className={styles.quotaAssessmentText}>
           <span className={styles.quotaAssessmentSummary}>{summary}</span>
+          {forecast && projection && (
+            <span className={styles.quotaAssessmentComparison}>
+              消耗速度 {Number((forecast.rate * 3600).toPrecision(2))}{" "}
+              个百分点/小时 · 重置前预计剩余{" "}
+              {Number(projection.remainingAtReset.toFixed(1))}%
+            </span>
+          )}
           {comparison && (
             <span className={styles.quotaAssessmentComparison}>
               {comparison}
@@ -343,17 +356,12 @@ export function OverviewQuotaWindow(props: {
   const id = useId();
   const reducedMotion = useReducedMotion();
   const [expanded, setExpanded] = useState(false);
-  const [retainContent, setRetainContent] = useState(false);
+  const masked = usePrivacyMask();
   useEffect(() => {
-    if (expanded || !retainContent) return;
-    const timer = window.setTimeout(
-      () => setRetainContent(false),
-      reducedMotion ? 0 : transitionMs,
-    );
-    return () => window.clearTimeout(timer);
-  }, [expanded, reducedMotion, retainContent]);
+    if (masked) setExpanded(false);
+  }, [masked]);
 
-  const canExpand = props.value.usedPercent !== null;
+  const canExpand = !masked && props.value.usedPercent !== null;
   return (
     <QuotaWindowBar
       showUsed
@@ -365,10 +373,7 @@ export function OverviewQuotaWindow(props: {
               expanded,
               controls: id,
               stale: props.unavailable,
-              toggle: () => {
-                setRetainContent(true);
-                setExpanded((open) => !open);
-              },
+              toggle: () => setExpanded((open) => !open),
               details: (
                 <div id={id}>
                   <div
@@ -383,7 +388,7 @@ export function OverviewQuotaWindow(props: {
                     }}
                   >
                     <div className={styles.quotaTrendClip}>
-                      {(expanded || (retainContent && !reducedMotion)) && (
+                      {expanded && (
                         <div className={styles.quotaTrendInset}>
                           <QuotaTrendDetails {...props} />
                         </div>

@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { predictQuota, quotaSegments, type QuotaSample } from "./quota-trend";
+import { quotaProjection } from "../account-management/quota";
+import {
+  matchQuotaHistory,
+  predictQuota,
+  quotaSegments,
+  type QuotaSample,
+} from "./quota-trend";
 
 test("fits recent samples and keeps true zero readings", () => {
   const samples: QuotaSample[] = Array.from({ length: 13 }, (_, i) => [
@@ -50,4 +56,47 @@ test("excludes a drop during an observation gap from the estimated speed", () =>
   const prediction = predictQuota(samples, 8);
   expect(prediction.state).toBe("coarse");
   expect(prediction.rate).toBeCloseTo(1 / 900, 8);
+});
+
+test("does not extrapolate with two fortunate snapshots or borrow across a reset", () => {
+  expect(
+    predictQuota(
+      [
+        [3600, 50],
+        [4500, 40],
+      ],
+      1,
+    ),
+  ).toEqual({ state: "coverage" });
+  const currentCycle = {
+    reset: 18000,
+    duration: 7200,
+    samples: [[12000, 60]] as QuotaSample[],
+  };
+  expect(matchQuotaHistory(currentCycle, 18001, 7200)).toEqual(currentCycle);
+  expect(matchQuotaHistory(currentCycle, 25200, 7200)).toBeUndefined();
+  expect(
+    matchQuotaHistory(
+      {
+        ...currentCycle,
+        samples: [
+          [10200, 65],
+          [12000, 60],
+        ],
+      },
+      18000,
+      7200,
+    ),
+  ).toBeUndefined();
+});
+
+test("estimates exhaustion and remaining before reset from the last real observation", () => {
+  expect(quotaProjection([3600, 30], 0.01, 7200)).toEqual({
+    exhaustionAt: 6600,
+    remainingAtReset: 0,
+  });
+  expect(quotaProjection([3600, 50], 0.01, 7200)).toEqual({
+    exhaustionAt: 8600,
+    remainingAtReset: 14,
+  });
 });

@@ -54,76 +54,56 @@ export function predictQuota(samples: QuotaSample[], hours: ReferenceHours) {
   if (!last) return { state: "coverage" } as const;
   const period = hours * 3600;
   const cutoff = last[0] - period;
-  const step = hours === 1 ? 300 : hours === 8 ? 900 : 3600;
-  const points: QuotaSample[] = [];
   let covered = 0;
   let drop = 0;
   let changes = 0;
   let unobservedDrop = false;
-  let tick = cutoff;
+  const speeds: number[] = [];
+  const usable: { elapsed: number; drop: number }[] = [];
   for (let i = 1; i < samples.length; i++) {
     const [a, before] = samples[i - 1];
     const [b, after] = samples[i];
-    if (b <= cutoff) continue;
+    if (a < cutoff) continue;
+    if (b <= a || after > before) return { state: "coverage" } as const;
     if (b - a > maximumGap) {
-      // The change is real, but its timing cannot inform a fitted consumption rate.
-      if (before > after) unobservedDrop = true;
+      unobservedDrop ||= before > after;
       continue;
     }
-    covered += b - Math.max(a, cutoff);
-    if (a >= cutoff && before > after) {
-      drop += before - after;
-      changes++;
-    }
-    tick = Math.max(tick, cutoff + Math.ceil((a - cutoff) / step) * step);
-    while (tick <= b) {
-      points.push([
-        tick - cutoff,
-        before + ((after - before) * (tick - a)) / (b - a),
-      ]);
-      tick += step;
-    }
+    const difference = before - after;
+    covered += b - a;
+    drop += difference;
+    changes += Number(difference > 0);
+    usable.push({ elapsed: b - a, drop: difference });
   }
-  if (covered < period / 2) return { state: "coverage" } as const;
+  if (covered < period / 2 || usable.length < 2)
+    return { state: "coverage" } as const;
 
   const fullCoverage = hours === 1 ? 3300 : (period * 2) / 3;
-  if (
-    unobservedDrop ||
-    covered < fullCoverage ||
-    points.length < Math.ceil(fullCoverage / step) ||
-    changes < 3 ||
-    drop < 1
-  ) {
-    if (drop < 1)
-      return { state: covered < fullCoverage ? "coverage" : "signal" } as const;
+  if (drop < 1)
+    return { state: covered < fullCoverage ? "coverage" : "signal" } as const;
+
+  const rate = drop / covered;
+  if (unobservedDrop || covered < fullCoverage || changes < 3) {
     return {
       state: "coarse",
       anchor: last,
-      rate: drop / covered,
+      rate,
       slow: Math.max(0, drop - 1) / covered,
       fast: (drop + 1) / covered,
     } as const;
   }
 
-  const meanTime = points.reduce((sum, [at]) => sum + at, 0) / points.length;
-  const meanRemaining =
-    points.reduce((sum, [, remaining]) => sum + remaining, 0) / points.length;
-  const variance = points.reduce((sum, [at]) => sum + (at - meanTime) ** 2, 0);
-  const rate =
-    -points.reduce(
-      (sum, [at, remaining]) =>
-        sum + (at - meanTime) * (remaining - meanRemaining),
-      0,
-    ) / variance;
-  if (!(rate > 0)) return { state: "signal" } as const;
-  const speeds = points
-    .flatMap(([at, remaining], i) => {
-      const later = points
-        .slice(i + 1)
-        .find(([next]) => next - at >= period / 2);
-      return later ? [(remaining - later[1]) / (later[0] - at)] : [];
-    })
-    .sort((a, b) => a - b);
+  // Use actual interval durations and changes for every scenario.
+  for (let start = 0; start < usable.length; start++) {
+    let elapsed = 0;
+    let consumed = 0;
+    for (let end = start; end < usable.length && elapsed < period / 2; end++) {
+      elapsed += usable[end].elapsed;
+      consumed += usable[end].drop;
+    }
+    if (elapsed >= period / 2) speeds.push(consumed / elapsed);
+  }
+  speeds.sort((a, b) => a - b);
   return {
     state: "ready",
     anchor: last,
@@ -131,4 +111,25 @@ export function predictQuota(samples: QuotaSample[], hours: ReferenceHours) {
     slow: Math.min(rate, speeds[Math.floor((speeds.length - 1) * 0.1)] ?? rate),
     fast: Math.max(rate, speeds[Math.ceil((speeds.length - 1) * 0.9)] ?? rate),
   } as const;
+}
+
+export function matchQuotaHistory(
+  history: QuotaHistory | undefined,
+  reset: number | null,
+  duration: number | null,
+) {
+  // The observation owner allows up to 60 seconds of reset timestamp drift
+  // within the same cycle. Reject points outside either cycle's time bounds.
+  if (
+    !history ||
+    reset === null ||
+    duration !== history.duration ||
+    Math.abs(reset - history.reset) > 60 ||
+    !history.samples.length
+  )
+    return undefined;
+  const start = Math.max(reset, history.reset) - duration;
+  const end = Math.min(reset, history.reset);
+  if (history.samples.some(([at]) => at < start || at >= end)) return undefined;
+  return history;
 }
