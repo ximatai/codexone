@@ -100,3 +100,77 @@ export async function previewRoute(
   if (!result.success) throw new ManagementError(0, "invalid_response");
   return result.data;
 }
+
+const compatibility = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("key_unavailable") }),
+  z.object({
+    status: z.literal("measured"),
+    revision: z.number().int().nonnegative(),
+    keyRevision: z.number().int().positive(),
+    catalogBytes: z.number().int().nonnegative().nullable(),
+    automaticLimitBytes: z.number().int().positive(),
+    sizeStatus: z.enum([
+      "within_limit",
+      "near_limit",
+      "over_limit",
+      "unavailable",
+    ]),
+    discoveryVersion: z.string().max(64),
+    discoveryVersionSource: z.enum(["configuration", "built_in"]),
+    dataFallbackVersion: z.string().max(64),
+    dataFallbackVersionSource: z.enum([
+      "configuration",
+      "built_in",
+      "snapshot",
+    ]),
+    fastRequested: z.boolean(),
+    models: z
+      .array(
+        z.object({
+          id: z.string().max(128),
+          profileSource: z.enum([
+            "inline",
+            "inline_override",
+            "snapshot",
+            "discovery",
+            "missing",
+          ]),
+          snapshot: z
+            .object({
+              source: z.string().max(64),
+              revision: z.string().max(64),
+              capturedAt: z.number().int(),
+              stale: z.boolean(),
+              clientVersions: z.array(z.string().max(64)).max(8),
+            })
+            .nullable(),
+          reasoningEfforts: z.array(z.string().max(32)).max(9),
+          defaultEffort: z.string().max(32).nullable(),
+          defaultValid: z.boolean().nullable(),
+          effortUpdates: z.boolean().nullable(),
+          fastAdvertised: z.boolean().nullable(),
+          supportedInApi: z.boolean().nullable(),
+          pickerVisible: z.boolean().nullable(),
+        }),
+      )
+      .max(32),
+  }),
+]);
+
+export async function inspectCatalog(
+  key: string,
+  revision: number,
+  csrf: string,
+  signal: AbortSignal,
+) {
+  const result = compatibility.safeParse(
+    await request("/api/models/compatibility", {
+      method: "POST",
+      csrf,
+      body: { key, revision },
+      signal,
+    }),
+  );
+  if (!result.success) throw new ManagementError(0, "invalid_response");
+  return result.data;
+}

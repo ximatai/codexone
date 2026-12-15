@@ -397,3 +397,90 @@ test("edits active model rates at microdollar precision and reloads after a conf
     page.getByText("输入 1.234567 · 输出 0 美元／百万 Token"),
   ).toBeVisible();
 });
+
+test("diagnoses the selected Key's actual catalog and warns before discovery", async ({
+  page,
+}) => {
+  await reviewFixture(page);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.route("**/api/models", (route) =>
+    route.fulfill({
+      json: {
+        revision: 4,
+        active: [],
+        retired: [],
+        candidates: [],
+        imageModels: [],
+        account: null,
+        fetchedAt: null,
+      },
+    }),
+  );
+  await page.route(/\/api\/keys(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        keys: [
+          {
+            id: "key-fixture",
+            displayName: "设备 Key",
+            principal: "synthetic-device",
+            revision: 1,
+            enabled: true,
+            models: null,
+            limits: { tokens: null, active: null },
+            createdAtUnixSeconds: 1785000000,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/models/compatibility", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      revision: 4,
+      key: "key-fixture",
+    });
+    await route.fulfill({
+      json: {
+        status: "measured",
+        revision: 4,
+        keyRevision: 1,
+        catalogBytes: 1_048_577,
+        automaticLimitBytes: 1_048_576,
+        sizeStatus: "over_limit",
+        discoveryVersion: "0.177.4",
+        discoveryVersionSource: "built_in",
+        dataFallbackVersion: "0.177.4",
+        dataFallbackVersionSource: "built_in",
+        fastRequested: true,
+        models: [
+          {
+            id: "demo-astra",
+            profileSource: "discovery",
+            snapshot: null,
+            reasoningEfforts: ["high"],
+            defaultEffort: "high",
+            defaultValid: true,
+            effortUpdates: true,
+            fastAdvertised: null,
+            supportedInApi: true,
+            pickerVisible: true,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/#/models");
+  await page.getByRole("button", { name: "检查 Key 目录" }).click();
+  const diagnosticKey = page.getByRole("combobox", { name: "诊断 Key" });
+  await expect(diagnosticKey).toHaveAttribute("placeholder", "选择 Key");
+  await diagnosticKey.click();
+  await page.getByRole("option", { name: "设备 Key" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "目录超过自动发现上限" }),
+  ).toBeVisible();
+  const row = page.getByRole("row").filter({ hasText: "demo-astra" });
+  await expect(row.getByText("默认 high")).toBeVisible();
+  await expect(row.getByText("未知", { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});

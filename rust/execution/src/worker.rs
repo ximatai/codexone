@@ -760,6 +760,17 @@ impl ExecutionService {
         .await
     }
 
+    /// Resolve the current catalog scope by ID for an authorized management caller.
+    pub async fn key_for_catalog(&self, id: String) -> Result<AuthenticatedKey> {
+        if !self.inner.pool_enabled || !crate::model::valid_id(&id) {
+            return Err(Error::InvalidCommand);
+        }
+        self.command(false, move |writer| {
+            admission::key_for_catalog(writer.db.connection(), &id, writer.now()?)
+        })
+        .await
+    }
+
     pub async fn account_credential(&self) -> Result<AccountCredentialRecord> {
         self.command(false, |writer| {
             let IdentitySource::Managed(account) = &writer.options.identity else {

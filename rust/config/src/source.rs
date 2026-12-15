@@ -68,6 +68,7 @@ enum Compression {
     Off,
 }
 
+#[derive(Clone)]
 pub struct ResponsesConfiguration {
     pub models: Vec<Model>,
     pub image_generation: Option<ImageConfiguration>,
