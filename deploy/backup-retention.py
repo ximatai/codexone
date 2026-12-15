@@ -22,7 +22,8 @@ FILES = {'manifest.json', 'snapshot.sqlite', 'snapshot.sqlite.lock'}
 LIMIT = 1024
 KEEP = 3
 MAX_DB_BYTES = 1024 ** 3
-ONLINE = re.compile(r'online-[0-9]+-[0-9a-f-]{36}(?:\.partial)?')
+# Match Rust OwnedEntry::from_directory_entry and is_uuid, including SQLite hex() output.
+ONLINE = re.compile(r'online-[0-9]+-[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?:\.partial)?')
 OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 OPEN_DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 
