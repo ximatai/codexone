@@ -53,6 +53,7 @@ import { UsageTrend } from "./UsageTrend";
 import { KeyUsageShare } from "../../shared/ui/KeyUsageShare";
 import { UsageRequests } from "./UsageRequests";
 import { UsageEvidence, UsageSummary } from "./UsageSummary";
+import { SubscriptionComparison } from "./SubscriptionComparison";
 import { rejectionReason, utc } from "./format";
 
 // Keep the calendars below the fields so they cannot cover the range toggle.
@@ -1067,6 +1068,13 @@ export function UsageOverview({
           {!applied?.rejectedOnly && view === "usage" && (
             <>
               <UsageSummary report={report} />
+              {scope && (
+                <SubscriptionComparison
+                  filters={scope}
+                  expected={report.totals.admitted}
+                  onUnauthorized={onUnauthorized}
+                />
+              )}
               <div className={styles.analysisCharts}>
                 <UsageTrend report={report} />
                 {keyTokens && (
