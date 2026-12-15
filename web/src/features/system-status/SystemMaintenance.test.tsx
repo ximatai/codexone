@@ -15,6 +15,7 @@ afterEach(() => vi.clearAllMocks());
 function setup(masked = false) {
   vi.mocked(api.fetchSession).mockResolvedValue({ csrf: "synthetic-csrf" });
   let adminPaused = false;
+  let storageReads = 0;
   vi.mocked(api.request).mockImplementation(async (path, opts) => {
     if (path === "/api/runtime/storage")
       return {
@@ -27,6 +28,23 @@ function setup(masked = false) {
           enabled: true,
           retainedCount: 2,
           lastSuccessUnixSeconds: 1200,
+          inventoryAvailable: true,
+          nextRunUnixSeconds: 2400,
+          totalBytes: ++storageReads === 1 ? 4096 : 2048,
+          estimatedReclaimBytes: 1024,
+          bundles: [
+            {
+              id: "b4d1fbbd-f65c-4980-a8e5-ce8c5bf52883",
+              createdUnixSeconds: 1200,
+              bytes: 512,
+            },
+            {
+              id: "f4d1fbbd-f65c-4980-a8e5-ce8c5bf52883",
+              createdUnixSeconds: 1000,
+              bytes: 1024,
+              verifiedUnixSeconds: 1100,
+            },
+          ],
           extra: "private-fixture",
         },
         path: "private-fixture",
@@ -118,10 +136,72 @@ it("queries releases on demand and copies a bounded report with unknown verifica
     else Reflect.deleteProperty(navigator, "clipboard");
   }
 });
+it("shows observed backup inventory and refreshes volume usage", async () => {
+  setup();
+  expect(await screen.findByText("4.0 KiB")).toBeVisible();
+  expect(screen.getByText("下一次在线备份")).toBeVisible();
+  expect(screen.getByText("下次在线备份成功后预计回收")).toBeVisible();
+  expect(screen.getByRole("table")).toBeVisible();
+  expect(screen.getByRole("cell", { name: "未知" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: /通过/ })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByText("2.0 KiB")).toBeVisible();
+  expect(screen.queryByText("4.0 KiB")).not.toBeInTheDocument();
+});
+
+it("copies only static host backup templates with full delete confirmation", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  try {
+    setup();
+    // renderPrivate mounts the page after the session request resolves.
+    expect(await screen.findByText(/手工备份默认永久保留/)).toBeVisible();
+    expect(
+      screen.getByText(/删除不可撤销，须在命令中两次填写同一个完整 ID/),
+    ).toBeVisible();
+    const operations = [
+      ["列出备份", "list"],
+      ["锁定手工备份", "lock 'MANIFEST_SHA256'"],
+      ["解锁手工备份", "unlock 'MANIFEST_SHA256'"],
+      [
+        "删除手工备份",
+        "delete 'MANIFEST_SHA256' --confirm-delete 'MANIFEST_SHA256'",
+      ],
+    ];
+    for (const [action, args] of operations) {
+      fireEvent.click(
+        screen.getByRole("button", { name: `复制${action}命令` }),
+      );
+      expect(await screen.findByText(`已复制「${action}」命令`)).toBeVisible();
+      expect(writeText).toHaveBeenLastCalledWith(
+        `python3 backup-retention.py ${args}`,
+      );
+    }
+    expect(writeText).toHaveBeenCalledTimes(operations.length);
+    expect(
+      vi
+        .mocked(api.request)
+        .mock.calls.every(([, opts]) => (opts?.method ?? "GET") === "GET"),
+    ).toBe(true);
+  } finally {
+    if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 it("honours privacy masking and compares numeric releases including candidates", async () => {
   setup(true);
   expect(await screen.findByText("尚未校验")).toBeVisible();
   expect(screen.getByRole("button", { name: "复制脱敏报告" })).toBeDisabled();
+  for (const button of screen.getAllByRole("button", {
+    name: /^复制.+命令$/,
+  })) {
+    expect(button).toBeDisabled();
+  }
   expect(versionComparison("1.26.9", "v1.26.10")).toBe("有新版本");
   expect(versionComparison("1.26.65-rc.1", "v1.26.65")).toBe("已发布正式版");
   expect(versionComparison("1.26.65-rc.1", "v1.26.64")).toContain("领先");

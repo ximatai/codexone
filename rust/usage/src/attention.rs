@@ -159,6 +159,10 @@ fn storage_and_backup(items: &mut Vec<Item>, storage: &Value, now: i64) {
         items.push(Item::new("backup_disabled", false, json!({}), None));
         return;
     }
+    if backup["inventoryAvailable"].as_bool() == Some(false) {
+        items.push(unavailable("backup"));
+        return;
+    }
     let last = backup["lastSuccessUnixSeconds"]
         .as_i64()
         .or_else(|| backup["enabledUnixSeconds"].as_i64());

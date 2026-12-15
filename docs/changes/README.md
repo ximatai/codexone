@@ -7,6 +7,7 @@
 ## 活动提案
 
 - [Codex 自动发现兼容性诊断](v12668-catalog/proposal.md) · [任务](v12668-catalog/tasks.md)
+- [备份分类保留](backup-retention/proposal.md) · [验收](backup-retention/tasks.md)
 
 - [账号池、诊断和维护](pool-insights/proposal.md) · [任务](pool-insights/tasks.md)
 

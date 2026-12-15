@@ -2,6 +2,22 @@ import { request } from "../../shared/management";
 import { z } from "../../shared/schema";
 const backupSchema = z.object({
   enabled: z.boolean(),
+  inventoryAvailable: z.boolean().optional(),
+  running: z.boolean().optional(),
+  nextRunUnixSeconds: z.number().int().nonnegative().optional(),
+  estimatedReclaimBytes: z.number().nonnegative().optional(),
+  bundles: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        createdUnixSeconds: z.number().int().positive(),
+        bytes: z.number().positive(),
+        verifiedUnixSeconds: z.number().int().positive().optional(),
+      }),
+    )
+    .max(1024)
+    .optional()
+    .catch(undefined),
   lastSuccessUnixSeconds: z.number().nullable().optional(),
   lastVerificationUnixSeconds: z.number().int().nonnegative().optional(),
   lastVerificationSucceeded: z.boolean().optional(),

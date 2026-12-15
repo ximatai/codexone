@@ -81,6 +81,7 @@ def initialize(destination, image, origin, pool, uid, gid, lan=None, lan_allow=N
                         f'CODEXONE_ALLOWED_NETWORKS={lan_allow or ""}\n' if lan is not None else '')).encode(),
             'compose.yaml': Path(__file__).with_name('compose.yaml').read_bytes(),
             'codexone-ctl.py': Path(__file__).with_name('codexone-ctl.py').read_bytes(),
+            'backup-retention.py': Path(__file__).with_name('backup-retention.py').read_bytes(),
             'compose-install.py': Path(__file__).with_name('compose-install.py').read_bytes(),
         }
         for name, value in values.items():

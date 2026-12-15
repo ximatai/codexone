@@ -1,9 +1,13 @@
+use std::time::Duration;
+
 use codexone_execution::{ExecutionService, StoragePressure};
 use codexone_maintenance::online::{
     BackupPressure, BackupStatus, INITIAL_DELAY, INTERVAL, OnlineBackup,
 };
 use tokio::{task::JoinHandle, time};
 use tokio_util::sync::CancellationToken;
+
+const INVENTORY_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) struct BackupTask {
     pub(crate) status: BackupStatus,
@@ -24,24 +28,34 @@ impl BackupTask {
         let status = backup.status();
         let stopping = CancellationToken::new();
         let cancel = stopping.clone();
+        status.schedule(Some(initial_delay), false);
+        let worker_status = status.clone();
         let worker = tokio::spawn(async move {
-            let mut delay = initial_delay;
+            let mut next_backup = time::Instant::now() + initial_delay;
             loop {
-                tokio::select! {
+                let run_backup = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => break,
-                    _ = time::sleep(delay) => {}
+                    _ = time::sleep_until(next_backup) => true,
+                    _ = time::sleep(INVENTORY_INTERVAL) => false,
+                };
+                if run_backup {
+                    worker_status.schedule(None, true);
                 }
                 let execution = execution.clone();
                 // The blocking worker owns the lock lease until it exits, including on
                 // cancellation. Wait for it even when shutdown arrives during the copy.
                 match tokio::task::spawn_blocking(move || {
-                    backup.perform(move || match execution.storage_pressure() {
-                        StoragePressure::Normal => BackupPressure::Normal,
-                        StoragePressure::Degraded => BackupPressure::Degraded,
-                        StoragePressure::Blocked => BackupPressure::Blocked,
-                        StoragePressure::Unknown => BackupPressure::Unknown,
-                    });
+                    if run_backup {
+                        backup.perform(move || match execution.storage_pressure() {
+                            StoragePressure::Normal => BackupPressure::Normal,
+                            StoragePressure::Degraded => BackupPressure::Degraded,
+                            StoragePressure::Blocked => BackupPressure::Blocked,
+                            StoragePressure::Unknown => BackupPressure::Unknown,
+                        });
+                    } else {
+                        let _ = backup.refresh_inventory();
+                    }
                     backup
                 })
                 .await
@@ -52,8 +66,12 @@ impl BackupTask {
                         break;
                     }
                 }
-                delay = INTERVAL;
+                if run_backup {
+                    next_backup = time::Instant::now() + INTERVAL;
+                    worker_status.schedule(Some(INTERVAL), false);
+                }
             }
+            worker_status.schedule(None, false);
         });
         Self {
             status,
