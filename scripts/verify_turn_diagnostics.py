@@ -51,7 +51,7 @@ def verify_selection_diagnostics(root, binary, server):
     root.mkdir(mode=0o700)
     config = root / 'identity.json'
     model = dict(id='synthetic-contract', inputMicrosPerMillion=0, outputMicrosPerMillion=0,
-        catalog={'reasoningEfforts': ['high'], 'baseInstructions': 'Synthetic diagnostic fixture'})
+        catalog={'reasoningEfforts': ['medium', 'high'], 'baseInstructions': 'Synthetic diagnostic fixture'})
     config.write_text(json.dumps(dict(
         managedKeys=True, namespace='synthetic', identity='synthetic', models=[model], reservedMicros=1,
         upstreamBaseURL=f'http://127.0.0.1:{server.server_port}/v1', upstreamTransport='websocket')))
@@ -69,7 +69,9 @@ def verify_selection_diagnostics(root, binary, server):
         (TOKEN, dict(reasoning={'effort': TOKEN}), 'unrecognized', 'invalid', None, 'model_not_allowed'),
         ('synthetic-contract', {}, 'synthetic-contract', 'missing', None, 'reasoning_effort_missing'),
         ('synthetic-contract', dict(reasoning={'effort': 'low'}), 'synthetic-contract',
-         'low', None, 'reasoning_effort_not_allowed'),
+         'low', None, 'reasoning_effort_model_not_allowed'),
+        ('synthetic-contract', dict(reasoning={'effort': 'medium'}), 'synthetic-contract',
+         'medium', None, 'reasoning_effort_key_not_allowed'),
         ('synthetic-contract', dict(reasoning={'effort': 'high'}, reasoning_effort='low'),
          'synthetic-contract', 'high', 'low', 'reasoning_effort_legacy_field'),
     ]

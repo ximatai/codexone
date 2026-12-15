@@ -390,6 +390,7 @@ impl Attempt {
             });
         }
         let lease = self.lease.take().expect("active execution");
+        crate::diagnostics::compact_failure(lease.admission(), failure);
         if failure.is_some() {
             let _ = lease.finish(Some(outcome));
             None
@@ -416,6 +417,7 @@ impl Attempt {
             })
             .and_then(|provider| provider.account_cooldown(outcome.at_unix_seconds));
         if let Some(lease) = self.lease.take() {
+            crate::diagnostics::compact_failure(lease.admission(), Some(error.failure));
             let _ = lease.finish(Some(outcome));
         }
     }

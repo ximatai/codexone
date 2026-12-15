@@ -156,7 +156,7 @@ displayName 存于现有 managed_keys.metadata_json；旧记录缺字段视为 n
 所有 Key 管理 DTO、用量 keyOptions、按 Key 今日摘要、用量明细及进行中请求返回可空 displayName，按当前 Key 元数据关联，未知或已删除为 null。attention 的 Key subjectName 优先显示名，缺失回退 principal。界面优先显示名，详情保留原始主体名，搜索同时匹配显示名。用量 Key 筛选和当前筛选摘要优先展示显示名，缺失时展示主体名。选项重名时补充主体名，仍无法区分时补充 Key ID。系统内部额度预热在该筛选中显示为「自动预热（系统）」。编辑抽屉允许留空清除；策略和显示名分两次 CAS 修改，部分成功须提示核对，不自动重放，409 刷新后重新确认。
 
 
-`GET /api/runtime/storage` 新增 `backup` 对象，复用管理员认证、只读/no-store：enabled、enabledUnixSeconds、lastSuccessUnixSeconds、lastFailureUnixSeconds、lastFailure、lastSkippedUnixSeconds、skippedPressure、retainedCount、totalBytes、largestBundleBytes。未发生的可空时间/分类省略；未启用为 enabled=false、零计数。固定失败分类 directory_unavailable/insufficient_space/snapshot_failed/verification_failed/retention_failed/cancelled，不含原始错误、路径或凭证；成功时间从保留 manifest 恢复，失败/跳过仅在当前进程保留。压力下仍可读健康快照，不增加采样或备份任务。
+`GET /api/runtime/storage` 新增 `backup` 对象，复用管理员认证、只读/no-store：enabled、enabledUnixSeconds、lastSuccessUnixSeconds、lastFailureUnixSeconds、lastFailure、lastSkippedUnixSeconds、skippedPressure、retainedCount、totalBytes、largestBundleBytes。未发生的可空时间/分类省略；未启用为 enabled=false、零计数。固定失败分类 directory_unavailable/insufficient_space/snapshot_failed/verification_failed/retention_failed/cancelled，不含原始错误、路径或凭证；成功时间从保留 manifest 恢复，失败/跳过仅在当前进程保留。压力下仍可读缓存的健康快照，接口不读取备份文件或触发任务。新增 inventoryAvailable、running、nextRunUnixSeconds、estimatedReclaimBytes 和 bundles；扫描失败时 inventoryAvailable=false，界面将清单和占用标为未知。bundles 为倒序的已发布在线清单，包含 id、createdUnixSeconds、bytes 及本进程执行完整校验时的 verifiedUnixSeconds。预计回收按下一次成功发布后保留七份在线备份计算。接口无宿主调度、登记状态和写操作。
 
 严格超过 36/72 小时才升级，恰好边界保留前一等级；无成功的宽限从本次启动计时，已有成功则跨重启沿用其时间。备份超时提醒链接存储详情，详情展示最近成功时间，缺失、未启用和尚无成功明确区分，不新增备份页面。体积提醒提示人工容量与异地保存，不自动删旧份。
 
@@ -198,9 +198,12 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 订阅账号池通过 `GET /api/models` 读取生效目录和最近一次发现，`POST /api/accounts/:id/model-candidates` 只读刷新账号候选，`PUT /api/models` 用目录 revision 审核启用或停用模型。候选发现最多等待上游 15 秒，包含连接与响应读取，失败保留最近成功候选；启用发现模型时同时核对所审阅的候选版本，须有完整 profile 和显式费率。启用表单以美元／百万 Token 显示和编辑费率，保存时换算为整数微美元。已知模型预填公开参考费率，其他模型预填 0。预填值来自 [OpenAI Codex 公开费率表](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing) 的标准输入和输出费率，供本地估算。首次或重新启用可随同一次写入提交 `allowedReasoningEfforts` 与 `defaultReasoningEffort`，两项同时提供才生效。重新启用省略两项时沿用兼容的已存设置。生效目录随核心库备份和重启保留。Key options 返回生效对话模型、其支持的档位及目录 revision。Key 创建和更新可附 `catalogRevision`，写入在事务内核对。更新省略 `reasoningEfforts` 保留原限制，显式空对象清除限制。
 
+模型页的兼容性诊断通过 `POST /api/models/compatibility` 提交目录 revision 和 Key ID，需要现有管理认证与请求保护。读取当前 Key 的实际档位、模型和视觉权限；不可用的 Key 无测量结果。报告只含序列化大小、目录版本和模型能力元数据，不含 Key 秘密、指令或原始 profile。Fast 启用表示 Key 请求该档位。Fast、档位更新、API 与选择器可见性来自目录声明，字段缺失时显示未知。实际可用性结合账号发现和模拟路由查看。
+
+
 管理目录的 `active` 项返回 `inputMicrosPerMillion` 和 `outputMicrosPerMillion`。管理员可通过 `PUT /api/models/rates` 提交 `model`、`revision` 和这两项费率。两项均为 0 到 500,000,000 的整数微美元／百万 Token。界面以美元／百万 Token 展示和编辑，最多六位小数。提交复用目录 revision 和事务内的并发检查，冲突返回 409，管理员重新核对后可提交。写入即时生效，模型保持启用，路由、权限、推理设置及模型资料保留。目录随核心库持久化，无 schema 变更。
 
-账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.177.3，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
+账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.177.4，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
 
 刷新候选后，已启用模型如有完整且不同的上游 profile，管理 DTO 的 active 项附可选 profileUpdate 预览。仅原发现账号可更新已绑定来源的模型；配置模型可由管理员选定的有效账号提供资料，更新沿用原有路由归属。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整、来源不匹配或失效的资料不能提交。沿用目录持久化和备份，无 schema 变更。
 

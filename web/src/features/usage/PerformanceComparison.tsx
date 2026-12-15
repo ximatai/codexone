@@ -38,10 +38,12 @@ function metric(value: number | null, samples: number, rate = false) {
 export function PerformanceComparison({
   filters,
   accounts,
+  keyLabels,
   onUnauthorized,
 }: {
   filters: UsageFilters;
   accounts?: readonly AccountName[];
+  keyLabels: ReadonlyMap<string, string>;
   onUnauthorized: () => void;
 }) {
   const [series, setSeries] = useState("tokenP95");
@@ -86,6 +88,7 @@ export function PerformanceComparison({
     tokenMedian: "首 Token 中位数",
     rateMedian: "端到端速率",
     generationMedian: "估算生成速率",
+    cacheHitPercent: "缓存命中率",
   };
   const measure = series as keyof typeof seriesNames;
   const rate = measure === "rateMedian" || measure === "generationMedian";
@@ -108,8 +111,13 @@ export function PerformanceComparison({
       });
     }
   }
-  const byModel = dimension === "models";
-  const { rows, count } = byModel ? data.models : data.accounts;
+  const dimensions = {
+    models: ["模型", data.models],
+    keys: ["Key", data.keys],
+    accounts: ["账号", data.accounts],
+  } as const;
+  const group = dimension as keyof typeof dimensions;
+  const [groupLabel, { rows, count }] = dimensions[group];
   return (
     <Stack gap="sm">
       {trends.length > 0 && (
@@ -132,7 +140,9 @@ export function PerformanceComparison({
               h={200}
               data={points}
               dataKey="at"
-              unit={rate ? " Token/s" : " ms"}
+              unit={
+                measure === "cacheHitPercent" ? "%" : rate ? " Token/s" : " ms"
+              }
               series={[
                 {
                   name: "value",
@@ -155,6 +165,7 @@ export function PerformanceComparison({
           onChange={setDimension}
           data={[
             { value: "models", label: "按模型" },
+            { value: "keys", label: "按 Key" },
             { value: "accounts", label: "按账号" },
           ]}
         />
@@ -176,7 +187,7 @@ export function PerformanceComparison({
           <Table.Thead>
             <Table.Tr>
               {[
-                byModel ? "模型" : "账号",
+                groupLabel,
                 "成功率",
                 "首 Token 中位数",
                 "首 Token P95",
@@ -184,6 +195,7 @@ export function PerformanceComparison({
                 "总耗时中位数",
                 "端到端 (Token/s)",
                 "估算生成 (Token/s)",
+                "缓存命中率",
               ].map((title) => (
                 <Table.Th key={title}>{title}</Table.Th>
               ))}
@@ -202,8 +214,14 @@ export function PerformanceComparison({
                 >
                   {i === 0 ? (
                     "总体"
-                  ) : byModel ? (
+                  ) : group === "models" ? (
                     (row.name ?? "模型未记录")
+                  ) : group === "keys" ? (
+                    <PrivateName>
+                      {(row.name && keyLabels.get(row.name)) ??
+                        row.name ??
+                        "Key 未记录"}
+                    </PrivateName>
                   ) : (
                     <PrivateName>{accountName(row.name, accounts)}</PrivateName>
                   )}
@@ -220,6 +238,14 @@ export function PerformanceComparison({
                 {metric(row.totalMedian, row.totalSamples)}
                 {metric(row.rateMedian, row.rateSamples, true)}
                 {metric(row.generationMedian, row.generationSamples, true)}
+                <Table.Td>
+                  {row.cacheHitPercent === null
+                    ? "—"
+                    : row.cacheHitPercent.toFixed(1) + "%"}
+                  <Text size="xs" c="dimmed">
+                    {row.cacheSamples} / {row.requests} 个样本
+                  </Text>
+                </Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
@@ -230,6 +256,8 @@ export function PerformanceComparison({
         包含推理、工具参数等非空增量，首段正文只计输出文字。P95 表示至少 95%
         的样本耗时不超过该值。两项速率均展示中位数。估算生成速率使用完整输出
         Token 和首 Token 之后的时长，缺测或时长为零的样本不参与计算。
+        缓存命中率为有效样本的缓存 Token 合计除以输入 Token
+        合计。样本须同时记录这两项，且输入大于零。
       </Text>
     </Stack>
   );

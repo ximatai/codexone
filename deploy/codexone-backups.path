@@ -1,0 +1,9 @@
+[Unit]
+Description=Check CodexOne backups after a completed switch
+
+[Path]
+PathChanged=@INSTALL_DIR@/.codexone-rollback.json
+Unit=codexone-backups.service
+
+[Install]
+WantedBy=multi-user.target

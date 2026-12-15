@@ -283,6 +283,7 @@ impl NativeImages {
             mode: Mode::Generation,
             references: Vec::new(),
             reasoning_effort: None,
+            selected_reasoning_effort: None,
             service_tier: request.service_tier,
         };
         let (execution, routed_headers) = match authorization {

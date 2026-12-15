@@ -305,7 +305,7 @@ impl DataPlane {
             )?;
             return Ok(reply::json(
                 StatusCode::OK,
-                Bytes::from(document.to_string()),
+                catalog::encode(&document),
                 HeaderMap::new(),
                 request_id,
                 None,
@@ -446,6 +446,7 @@ impl DataPlane {
             },
             image_models(configuration, &image_ids),
         )?;
+        crate::diagnostics::request_shape(request_id, "http", body.len(), &request);
         drop(body);
         if authorization
             .as_ref()
@@ -845,6 +846,10 @@ pub(crate) fn prepare_admission(
         },
         references: response::bindings(request.references.clone()),
         reasoning_effort: request.reasoning_effort.clone(),
+        selected_reasoning_effort: reasoning_context
+            .and_then(protocol::ReasoningContext::selected)
+            .map(codexone_wire::reasoning::wire_effort)
+            .map(str::to_owned),
         service_tier: request.service_tier.clone(),
     };
     let usage = protocol::UsageConfig {

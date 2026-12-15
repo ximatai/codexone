@@ -42,6 +42,7 @@ def verify_initializer(binary):
         target = parent / 'install'
         command, uid, _ = initialize(target)
         assert (target / 'codexone-ctl.py').read_bytes() == (REPO / 'deploy/codexone-ctl.py').read_bytes()
+        assert (target / 'backup-retention.py').read_bytes() == (REPO / 'deploy/backup-retention.py').read_bytes()
         credentials = [(target / 'secrets' / name).read_bytes() for name in ('admin', 'master')]
         assert len(credentials[0]) >= 32 and re.fullmatch(rb'[0-9a-f]{64}', credentials[1])
         for path in (target, target / 'secrets'):

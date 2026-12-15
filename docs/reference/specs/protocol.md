@@ -113,6 +113,8 @@ Responses Lite允许在input原位置使用additional_tools包，包与其中工
 
 受信私有快照条目可提供 `upstream` JSON 对象，与 `catalog` 互斥；须有非空字符串 `base_instructions`，`slug` 若存在必须等于配置模型 ID，单条序列化上限 256 KiB，快照文件上限 4 MiB。未知成员（含嵌套对象）原样保留，不做字段白名单。目录以 upstream 为准，仅覆盖 slug 为配置 ID、priority 为配置顺序；visionInput 非 true 时从 input_modalities 删除 image；upstreamTransport 非 websocket 时设置 prefer_websockets=false；附加现有 codexone_profile 来源信息。所有模型均有完整 profile 才输出 Codex 目录，不输出部分目录。
 
+Codex CLI 0.177.4 对符合自动发现条件的自定义 HTTPS provider 的目录响应施加 1 MiB（1,048,576 字节）上限。显式 `model_catalog_url` 路径不应用该上限。管理台测量完整的目录 JSON 响应，包括 OpenAI 列表、Codex 条目和预算字段，达到上限的 90% 时预警。超过上限或缺少完整 profile 时单列结果。字节诊断不修改目录；数据面继续按上述完整性与授权规则响应。详见 [CLI 0.177.4](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/model-provider/src/models_endpoint.rs#L256-L279)。
+
 旧 `catalog` 为兼容合成路径，行为保持；部署内联 catalog 对快照条目作整体覆盖，覆盖后沿用合成路径。模型基础指导会替换客户端默认指导，管理员须针对模型/版本审核；网关不复制或发明客户端默认提示。目录不授予额外权限，不证明提供者已支持声明的能力。
 
 配置顺序决定 priority，目录内容（包括 upstream 及快照哈希）、指导与顺序进入策略版本；计价版本只包含模型 ID/费率，指导不进入核心持久库。实际版本须显式发现并采用目录和已配置指导，不得以 fallback 元数据下的生成成功充当目录验收。
@@ -121,7 +123,7 @@ Responses Lite允许在input原位置使用additional_tools包，包与其中工
 
 模型目录和 Key 策略使用 `persistent`。受限请求的顶层和更新项按 Codex 的 `disabled` 值匹配该策略，直接发送 `persistent` 不通过校验。续接历史及准入事务使用策略名，原始报文保持不变。客户端自行解析 Ultra，网关按实际线上的档位校验，不从 `ultra` 推导额外授权。
 
-Rust 网关在显式档位限制下，把请求顶层基准、`configuration_update` 的有序档位变化和已证明的引用历史一起核对。预热可省略顶层档位，但任何已提供的档位都须获准。档位更新只接受可解释的 `type` 与 `reasoning.effort` 结构，其余协议字段保持既有规则。不明上下文、档位更新项中的未知字段或未经允许的历史档位在准入前返回 403 `reasoning_effort_not_allowed`；日志只使用 P10 的有界档位观测和固定原因。通过授权的报文保留档位字段和条目顺序。
+Rust 网关按序读取 `configuration_update`。当前模型和账号目录校验顶层基准与最后仍生效的更新，早期已被覆盖的档位可随历史重放。Key 限制仍核对顶层值及全部已知更新，包括已证明的引用历史。预热可省略顶层档位。档位更新仅接受可解释的 `type` 与 `reasoning.effort` 结构。不明上下文、无效更新、模型或 Key 档位拒绝在准入前返回 403 `reasoning_effort_not_allowed`，并提供相应固定子原因。通过授权的报文保留档位字段和条目顺序。
 
 原生 WS 只对同一活动上游连接、同一 lane 的最近成功且已绑定响应保存有界档位事实，并要求模型与 `previous_response_id` 匹配。发送新一轮时旧事实失效，可信完成后才建立下一轮事实。失败、压缩输出和上游替换均不能提供新的连续档位事实。HTTP 独立请求按完整输入校验；需要未证实的 HTTP 引用续接、跨 WS 连接、重启后旧引用或不透明压缩上下文时，有限制的请求默认拒绝。无限制的请求沿用既有透明转发。
 
@@ -213,9 +215,13 @@ Desktop 辅助控制接口采用[精确方法/路径允许列表](../control-end
 
 网关会以 Codex 官方客户端的标识与官方 OAuth 客户端 ID 访问上游；这可能违反提供者条款、触发风控或导致账号受限，内部端点与协议可能随时变化。兼容设置不代表官方授权，使用者须自行确认条款与账号风险。
 
-Responses HTTP、compact、Images、控制接口和上游 WS 握手共用客户端标识规则。入站 User-Agent 以 `codex_cli_rs`、`codex-tui`、`codex_exec`、`codex_sdk_ts`、`codex_vscode`、`Codex Desktop` 或 `Codex ` 开头，或 originator 精确属于 `codex_cli_rs`、`codex_vscode`、`codex_sdk_ts`、`codex_exec`、`codex_chatgpt_desktop`、`Codex Desktop` 时为原生（值区分大小写，头名不区分）。`x-codex-*` 不是原生判定信号。原生标识保持原值；非原生移除入站 user-agent/originator/version，设置 `codex_cli_rs/<version> (<os>; <arch>) <terminal>`、`codex_cli_rs`、`<version>`。原生 WS 按该下游连接握手头，HTTP→WS 按该 HTTP 请求头；不从先前请求继承。所有这些路径统一转发 x-codex- 前缀头（头名不区分大小写、每个值最多8 KiB、按入站顺序最多32条，超限省略）；Connection声明的逐跳头仍去除，认证、账号与本地门控头不转发。`x-codex-beta-features`、`x-codex-window-id`、`x-codex-parent-thread-id` 为已知头，仍受相同转发边界约束，不记未知日志。其余未知前缀头放行时记录结构化warning，只有头名、客户端version/UA类别和结果，无头值；未知version或类型名不满足有界机器标识格式时只记invalid。
+Responses HTTP、compact、Images、控制接口和上游 WS 握手共用客户端标识规则。入站 User-Agent 以 `codex_cli_rs`、`codex-tui`、`codex_exec`、`codex_sdk_ts`、`codex_vscode`、`Codex Desktop`、`Codex ` 或 `ccodex-internal/` 开头，或 originator 精确属于 `codex_cli_rs`、`codex_vscode`、`codex_sdk_ts`、`codex_exec`、`codex_chatgpt_desktop`、`Codex Desktop`、`ccodex-internal` 时为原生（值区分大小写，头名不区分）。`x-codex-*` 不是原生判定信号。原生标识保持原值；非原生移除入站 user-agent/originator/version，设置 `codex_cli_rs/<version> (<os>; <arch>) <terminal>`、`codex_cli_rs`、`<version>`。原生 WS 按该下游连接握手头，HTTP→WS 按该 HTTP 请求头；不从先前请求继承。所有这些路径统一转发 x-codex- 前缀头（头名不区分大小写、每个值最多8 KiB、按入站顺序最多32条，超限省略）；Connection声明的逐跳头仍去除，认证、账号与本地门控头不转发。`x-codex-beta-features`、`x-codex-window-id`、`x-codex-parent-thread-id` 为已知头，仍受相同转发边界约束，不记未知日志。其余未知前缀头放行时记录结构化warning，只有头名、客户端version/UA类别和结果，无头值；未知version或类型名不满足有界机器标识格式时只记invalid。
 
-续接标识按允许列表保留，包括 session-id/thread-id 与既有旧头；不根据 body 的 prompt_cache_key 合成或覆盖会话头。额外允许有界 OpenAI-Beta、x-openai-subagent、x-openai-memgen-request，仍剥离逐跳成员。订阅上游 WS 缺少 OpenAI-Beta 时补当前实现的 responses_websockets=2026-02-06 协商值；显式值不改写。HTTP JSON/SSE 回传首输出前观察的有界 x-codex-turn-state。订阅 WS 不把本轮状态固定在握手：HTTP→WS 将明确状态投影到 client_metadata，原生后续消息只用自身字段；直接 HTTP、HTTP→WS 和原生 WS 均记录 metadata 事件的每个有效状态来源，包含 SSE 已提交响应头后的事件和原生 WS 已归属的轮次外事件。只有执行内首个事件状态可用于 HTTP 返回头，原生 WS 不补发头。来源账号约束与失效拒绝见控制接口约定，不授予对象或排空权限。策略统一位于 Transport/ClientHeaders；会话软偏好及回退见[控制接口](../control-endpoints.md)。SDK 特征 `x-stainless-*`、`x-openai-client-*`、认证/账号/Cookie、门控头和 hop-by-hop 头不透传。账号认证仍由服务注入。非原生请求优先使用显式 `clientFingerprint.version`。省略时使用与模型发现相同的内置基线 0.177.3，若可信模型快照有更新的客户端版本则选取其中最高版本。可信离线 `clientFingerprint` 配置及版本选择见[单身份配置](../../development/single-identity.md)，请求路径不在线查询版本。
+续接标识按允许列表保留，包括 session-id/thread-id 与既有旧头；不根据 body 的 prompt_cache_key 合成或覆盖会话头。额外允许有界 OpenAI-Beta、x-openai-subagent、x-openai-memgen-request，仍剥离逐跳成员。订阅上游 WS 缺少 OpenAI-Beta 时补当前实现的 responses_websockets=2026-02-06 协商值；显式值不改写。HTTP JSON/SSE 回传首输出前观察的有界 x-codex-turn-state。订阅 WS 不把本轮状态固定在握手：HTTP→WS 将明确状态投影到 client_metadata，原生后续消息只用自身字段；直接 HTTP、HTTP→WS 和原生 WS 均记录 metadata 事件的每个有效状态来源，包含 SSE 已提交响应头后的事件和原生 WS 已归属的轮次外事件。只有执行内首个事件状态可用于 HTTP 返回头，原生 WS 不补发头。来源账号约束与失效拒绝见控制接口约定，不授予对象或排空权限。策略统一位于 Transport/ClientHeaders；会话软偏好及回退见[控制接口](../control-endpoints.md)。SDK 特征 `x-stainless-*`、`x-openai-client-*`、认证/账号/Cookie、门控头和 hop-by-hop 头不透传。账号认证仍由服务注入。非原生请求优先使用显式 `clientFingerprint.version`。省略时使用与模型发现相同的内置基线 0.177.4，若可信模型快照有更新的客户端版本则选取其中最高版本。可信离线 `clientFingerprint` 配置及版本选择见[单身份配置](../../development/single-identity.md)，请求路径不在线查询版本。
+
+HTTP Responses、独立 HTTP compact、HTTP→WS 与原生 WS 保留 `client_metadata.originator`，不合成或复制该值到标识头。客户端自报标识仅用于转发兼容和诊断。developer 消息、工具声明、调用及结果的顺序和 `prompt_cache_key` 按 P15 转发规则保留。见 [Codex #68053](https://github.com/openai/codex/pull/68053) 和 [CCodex 兼容问题](https://github.com/Soju06/codex-lb/issues/2560)。
+
+大请求、含图请求、工具声明较多以及 compact 请求可记录正文大小区间、视觉输入标记和工具数量区间。compact 执行失败按已有结算分类记录。原生 WS 会话结束记录有界原因和时长区间，上游 WS 事件超限单独分类。日志限频，不含请求正文、图片、工具名、会话 ID、缓存键或关闭原因原文。诊断不改变准入、输入历史、绑定或重试。
 
 状态头在原始载体上验证，畸形、重复或声明为逐跳成员时明确拒绝；有效状态在既有头部容量内优先保留，不能因过滤变成无状态请求。HTTP SSE 与 WS 共用 metadata 状态提取规则，SSE 已提交头后仍观察来源。原生 WS 首轮状态校验失败遵守 P10 的标准错误帧契约并记录拒绝，握手状态无效则在升级前拒绝。
 

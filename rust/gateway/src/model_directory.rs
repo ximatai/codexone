@@ -6,8 +6,7 @@ use std::{
 use bytes::Bytes;
 use codexone_admin::AdminRouter;
 use codexone_config::{
-    ClientFingerprint, ImageConfiguration, Model, ModelReasoningSettings, ResponsesConfiguration,
-    valid_models,
+    ImageConfiguration, Model, ModelReasoningSettings, ResponsesConfiguration, valid_models,
 };
 use codexone_governance::{self as governance, Error, KeyOptions, Result, Work, Writer};
 use codexone_identity_runtime::IdentityRuntime;
@@ -97,8 +96,8 @@ pub struct Directory {
     writer: GovernanceWriter,
     runtime: IdentityRuntime<GovernanceWriter>,
     state: Arc<Mutex<State>>,
-    images: Option<ImageConfiguration>,
-    fingerprint: ClientFingerprint,
+    config: ResponsesConfiguration,
+    diagnosing: Semaphore,
     refreshing: Semaphore,
     inherited: Strategy,
 }
@@ -143,8 +142,8 @@ impl Directory {
                 discovery: None,
                 capabilities: HashMap::new(),
             })),
-            images: config.image_generation.clone(),
-            fingerprint: config.client_fingerprint.clone(),
+            config: config.clone(),
+            diagnosing: Semaphore::new(1),
             refreshing: Semaphore::new(1),
             inherited: if prefer_reset {
                 Strategy::SoonestReset
@@ -174,7 +173,8 @@ impl Directory {
     }
 
     fn image_models(&self) -> Vec<String> {
-        self.images
+        self.config
+            .image_generation
             .iter()
             .flat_map(|images| &images.models)
             .map(|model| model.id.clone())
@@ -208,6 +208,9 @@ impl Directory {
                     let body = serde_json::from_slice::<Value>(&body.encode(false)).map_err(|_| Error::InvalidCommand)?;
                     let fields = body.as_object().ok_or(Error::InvalidCommand)?;
                     if matches!(route,Endpoint::Preview){return self.preview(fields).await;}
+                    if matches!(route, Endpoint::Compatibility) {
+                        return self.compatibility(fields).await;
+                    }
                     self.change(route, fields).await?
                 }
             }
@@ -225,9 +228,70 @@ impl Directory {
         Some(response)
     }
 
+    async fn compatibility(&self, fields: &Map<String, Value>) -> Result<Value> {
+        use codexone_execution::ExecutionError;
+
+        if !fields_only(fields, &["key", "revision"]) {
+            return Err(Error::InvalidCommand);
+        }
+        let id = fields
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|id| id.len() <= 64 && valid_id(id))
+            .ok_or(Error::InvalidCommand)?;
+        let revision = fields
+            .get("revision")
+            .and_then(Value::as_i64)
+            .ok_or(Error::InvalidCommand)?;
+        let _permit = self.diagnosing.try_acquire().map_err(|_| Error::Capacity)?;
+        let key = match self.writer.0.key_for_catalog(id.into()).await {
+            Ok(key) => key,
+            Err(ExecutionError::Unauthorized | ExecutionError::KeyExpired) => {
+                return Ok(json!({"status": "key_unavailable"}));
+            }
+            Err(ExecutionError::Capacity) => return Err(Error::Capacity),
+            Err(_) => return Err(Error::Unavailable),
+        };
+        let snapshot = self.snapshot();
+        if snapshot.revision != revision {
+            return Err(Error::Conflict);
+        }
+        let mut report = crate::catalog::compatibility(&self.config, &snapshot.active, &key)
+            .map_err(|_| Error::Unavailable)?;
+        report["status"] = json!("measured");
+        report["revision"] = json!(snapshot.revision);
+        let version = self.config.client_fingerprint.version.as_deref();
+        report["discoveryVersion"] = json!(version.unwrap_or(crate::headers::CODEX_VERSION));
+        report["discoveryVersionSource"] = json!(if version.is_some() {
+            "configuration"
+        } else {
+            "built_in"
+        });
+        let synthetic_headers = crate::headers::client(
+            &http::HeaderMap::new(),
+            &JsonValue::Null,
+            &self.config.client_fingerprint,
+            &snapshot.active,
+            None,
+        )
+        .map_err(|_| Error::Unavailable)?;
+        let data_version = synthetic_headers
+            .get("version")
+            .and_then(|value| value.to_str().ok());
+        report["dataFallbackVersion"] = json!(data_version);
+        report["dataFallbackVersionSource"] = json!(if version.is_some() {
+            "configuration"
+        } else if data_version == Some(crate::headers::CODEX_VERSION) {
+            "built_in"
+        } else {
+            "snapshot"
+        });
+        Ok(report)
+    }
+
     async fn refresh(&self, id: &str) -> Result<()> {
         let _permit = self.refreshing.try_acquire().map_err(|_| Error::Conflict)?;
-        let fingerprint = &self.fingerprint;
+        let fingerprint = &self.config.client_fingerprint;
         let version = fingerprint
             .version
             .as_deref()
@@ -493,7 +557,7 @@ impl Directory {
                 }
                 _ => unreachable!("write route"),
             }
-            next.validate(self.images.as_ref())?;
+            next.validate(self.config.image_generation.as_ref())?;
             (next, account)
         };
         let images = self.image_models();
@@ -537,6 +601,7 @@ enum Endpoint<'a> {
     Read,
     Routing,
     Preview,
+    Compatibility,
     Change,
     Rates,
     Reasoning,
@@ -551,6 +616,7 @@ impl<'a> Endpoint<'a> {
             (&Method::PUT, "/api/models") => Self::Change,
             (&Method::PUT, "/api/models/routing") => Self::Routing,
             (&Method::POST, "/api/models/preview") => Self::Preview,
+            (&Method::POST, "/api/models/compatibility") => Self::Compatibility,
             (&Method::PUT, "/api/models/rates") => Self::Rates,
             (&Method::PUT, "/api/models/reasoning") => Self::Reasoning,
             (&Method::PUT, "/api/models/profile") => Self::Profile,

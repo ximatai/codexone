@@ -2,6 +2,8 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
+mod replay_matrix;
+
 const MODEL: &str = "synth-effort";
 const RESPONSES: &str = "/backend-api/codex/responses";
 const COMPACT: &str = "/backend-api/codex/responses/compact";
@@ -20,7 +22,12 @@ struct Scenario<'a> {
 }
 
 fn input(efforts: &[&str]) -> Value {
-    let mut items = vec![json!({"type": "message", "role": "user", "content": "Synthetic turn."})];
+    let mut items = vec![
+        json!({"type": "message", "role": "developer", "content": "Synthetic prefix."}),
+        json!({"type": "function_call", "call_id": "call_synthetic_prefix", "name": "sample", "arguments": "{}"}),
+        json!({"type": "function_call_output", "call_id": "call_synthetic_prefix", "output": "Synthetic tool result."}),
+        json!({"type": "message", "role": "user", "content": "Synthetic turn."}),
+    ];
     items.extend(
         efforts
             .iter()
@@ -30,7 +37,12 @@ fn input(efforts: &[&str]) -> Value {
 }
 
 fn body(input: Value) -> Value {
-    json!({"model": MODEL, "reasoning": {"effort": "low"}, "input": input})
+    json!({
+        "model": MODEL, "reasoning": {"effort": "low"}, "input": input,
+        "client_metadata": {"originator": "ccodex-internal", "extra": "synthetic"},
+        "prompt_cache_key": "synthetic-cache",
+        "tools": [{"type": "function", "name": "sample", "parameters": {"type": "object"}}],
+    })
 }
 
 fn create(input: Value, lane: &str) -> Value {
@@ -61,6 +73,9 @@ impl Scenario<'_> {
             "input",
             "stream_id",
             "previous_response_id",
+            "client_metadata",
+            "prompt_cache_key",
+            "tools",
         ] {
             assert_eq!(dispatch.body.get(field), expected.get(field), "{field}");
         }
@@ -138,7 +153,7 @@ impl Scenario<'_> {
         );
     }
 
-    fn ledger(self, path: &Path, refused_size: &str) {
+    fn ledger(self, path: &Path, refused_size: &str, failed_compact: &str) {
         assert!(
             self.reports.try_recv().is_err(),
             "unexpected upstream dispatch"
@@ -148,7 +163,7 @@ impl Scenario<'_> {
             db.query_row("SELECT COUNT(*) FROM attempts", [], |row| row
                 .get::<_, i64>(0))
                 .unwrap(),
-            i64::try_from(self.accepted.len()).unwrap() + 1
+            i64::try_from(self.accepted.len()).unwrap() + 2
         );
         let mut accepted = db
             .prepare(
@@ -194,12 +209,48 @@ impl Scenario<'_> {
             )
             .unwrap();
         assert_eq!(refused, ("settled".into(), 0, 0));
+        // The provider received the compact request, but its malformed success body yields
+        // neither trusted usage nor an object to bind. Keep the dispatched attempt unknown.
+        let compact = db
+            .query_row(
+                "SELECT a.state, json_extract(a.admission_json, '$.mode'),
+                        json_extract(a.outcome_json, '$.failure'),
+                        json_extract(a.outcome_json, '$.metrics.dispatchStarted'),
+                        a.usage_json IS NULL, a.unknown_since_epoch IS NOT NULL,
+                        NOT EXISTS (SELECT 1 FROM bindings b WHERE b.attempt = a.id)
+                 FROM attempts a WHERE a.request_id = ?1",
+                [failed_compact],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, bool>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            compact,
+            (
+                "unknown".into(),
+                "compact".into(),
+                "invalid_upstream_response".into(),
+                true,
+                true,
+                true,
+                true,
+            )
+        );
         for denied in self.denied {
             let (attempts, diagnoses) = db
                 .query_row(
                     "SELECT (SELECT COUNT(*) FROM attempts WHERE request_id = ?1),
                             (SELECT COUNT(*) FROM request_diagnostics
-                             WHERE request_id = ?1 AND reason = 'reasoning_effort_not_allowed')",
+                             WHERE request_id = ?1 AND reason LIKE 'reasoning_effort_%')",
                     [&denied],
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
                 )
@@ -249,7 +300,9 @@ fn effort_policy_on_real_sockets() {
     let (stop, stopping) = mpsc::channel::<()>();
     let upstream = thread::spawn(move || serve(listener, report, stopping));
 
-    let (mut gateway, data, admin) = launch(root, provider);
+    let stderr = tempfile::NamedTempFile::new_in(root).unwrap();
+    let (mut gateway, data, admin) =
+        launch_with_stderr(root, Some(provider), stderr.reopen().unwrap().into());
     let limits = json!({"tokens": null, "active": 4});
     let (status, issued) = request(
         admin,
@@ -319,6 +372,25 @@ fn effort_policy_on_real_sockets() {
 
     let compact = scenario.allow_http(data, COMPACT, &body(input(&["low"])), None);
     scenario.deny_http(data, RESPONSES, body(compact["output"].clone()));
+    let mut rejected_compact = body(input(&["low"]));
+    rejected_compact["client_metadata"]["scenario"] = json!("reject-compact");
+    rejected_compact["tools"] = json!((0..65).map(|index| json!({
+        "type": "function", "name": format!("synthetic_{index}"), "parameters": {"type":"object"}
+    })).collect::<Vec<_>>());
+    let (status, error) = request(
+        data,
+        "POST",
+        COMPACT,
+        Some(scenario.secret),
+        Some(rejected_compact.clone()),
+    );
+    assert_eq!(status, 502, "{error}");
+    assert_eq!(
+        error["error"]["code"], "invalid_upstream_compaction",
+        "{error}"
+    );
+    let failed_compact = error["error"]["request_id"].as_str().unwrap();
+    scenario.seen(&rejected_compact, None);
     let mut stream = input(&[]);
     stream
         .as_array_mut()
@@ -373,7 +445,29 @@ fn effort_policy_on_real_sockets() {
 
     stop.send(()).unwrap();
     upstream.join().unwrap();
-    scenario.ledger(&path, &refused_size);
+    scenario.ledger(&path, &refused_size, failed_compact);
+    let log = fs::read_to_string(stderr.path()).unwrap();
+    assert!(log.lines().any(|line| line
+        == format!(
+            "Responses compact failed request_id={failed_compact} failure=InvalidUpstreamResponse"
+        )));
+    assert!(log.lines().any(|line| line == format!(
+        "Responses request shape request_id={failed_compact} ingress=http size_bucket=at_most_16_mib input_image=false tool_count_bucket=65_to_128 compact=true"
+    )));
+    assert!(log.lines().any(|line| line
+        == "Request body size boundary path=reject_native_1009 size_bucket=at_most_16_mib upstream_ws_close_code=1009"));
+    for private_value in [
+        "Synthetic prefix.",
+        "Synthetic tool result.",
+        "synthetic-cache",
+        "synthetic_64",
+        "reject-compact",
+    ] {
+        assert!(
+            !log.contains(private_value),
+            "diagnostic contains request data"
+        );
+    }
 }
 
 fn serve(listener: TcpListener, report: mpsc::Sender<Dispatch>, stop: mpsc::Receiver<()>) {
@@ -428,6 +522,7 @@ fn serve_connection(mut socket: TcpStream, sockets: &AtomicUsize, report: mpsc::
             let request: Value = serde_json::from_str(frame.as_str()).unwrap();
             assert_eq!(request["type"], "response.create");
             let lane = request.get("stream_id").cloned();
+            let model = request["model"].clone();
             let compact = request["input"]
                 .as_array()
                 .unwrap()
@@ -452,7 +547,7 @@ fn serve_connection(mut socket: TcpStream, sockets: &AtomicUsize, report: mpsc::
             let mut event = json!({
                 "type": "response.completed", "response": {
                     "object": "response", "id": format!("resp_effort_{index}_{sequence}"),
-                    "status": "completed", "model": MODEL,
+                    "status": "completed", "model": model,
                     "output": if compact { compaction() } else { json!([]) },
                     "usage": usage()
                 }
@@ -490,13 +585,12 @@ fn serve_connection(mut socket: TcpStream, sockets: &AtomicUsize, report: mpsc::
     assert!(length <= 8192);
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    report
-        .send(Dispatch {
-            socket: None,
-            body: serde_json::from_slice(&body).unwrap(),
-        })
-        .unwrap();
-    if compact {
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    let reject_compact = body["client_metadata"]["scenario"] == "reject-compact";
+    report.send(Dispatch { socket: None, body }).unwrap();
+    if compact && reject_compact {
+        write_response(&mut socket, "200 OK", "application/json", "{}");
+    } else if compact {
         let response = json!({
             "object": "response.compaction", "id": "compaction_effort_direct",
             "output": compaction(), "usage": usage()

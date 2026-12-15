@@ -2026,6 +2026,72 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         None,
     );
     assert_eq!(status, 200);
+    let report_path = "/api/models/compatibility";
+    let full_request = json!({"key": issued["key"]["id"], "revision": 1});
+    let (status, origin_denied) =
+        request(admin, "POST", report_path, None, Some(full_request.clone()));
+    assert_eq!(status, 403);
+    assert_eq!(origin_denied["error"]["code"], "invalid_management_origin");
+    let (status, credential_denied) = request(
+        admin,
+        "POST",
+        report_path,
+        Some("synthetic-invalid-admin-secret-123456789"),
+        Some(full_request.clone()),
+    );
+    assert_eq!(status, 401);
+    assert_eq!(
+        credential_denied["error"]["code"],
+        "invalid_admin_credential"
+    );
+    let (status, full) = manage("POST", report_path, Some(full_request));
+    assert_eq!(status, 200);
+    assert_eq!(full["sizeStatus"], "within_limit");
+    assert_eq!(full["catalogBytes"], listed.to_string().len());
+    assert_eq!(full["models"][1]["defaultEffort"], "persistent");
+    assert_eq!(full["models"][1]["defaultValid"], true);
+    assert!(!full.to_string().contains("Synthetic guidance"));
+    assert_eq!(
+        manage(
+            "POST",
+            report_path,
+            Some(json!({"key":"no-such-key","revision":1}))
+        )
+        .1["status"],
+        "key_unavailable"
+    );
+    assert_eq!(
+        manage(
+            "POST",
+            report_path,
+            Some(json!({"key":issued["key"]["id"],"revision":0}))
+        )
+        .0,
+        409
+    );
+    let (status, restricted) = manage(
+        "POST",
+        "/api/keys",
+        Some(json!({
+            "principal": "synthetic-catalog-restricted", "models": ["synth-text"],
+            "reasoningEfforts": {"synth-text": ["high"]},
+            "limits": {"tokens": null, "active": 1}, "catalogRevision": 1,
+        })),
+    );
+    assert_eq!(status, 201, "{restricted}");
+    let (status, scoped) = manage(
+        "POST",
+        report_path,
+        Some(json!({
+            "revision": 1, "key": restricted["key"]["id"],
+        })),
+    );
+    assert_eq!(status, 200);
+    assert_eq!(scoped["models"].as_array().unwrap().len(), 1);
+    assert_eq!(scoped["models"][0]["id"], "synth-text");
+    assert_eq!(scoped["models"][0]["reasoningEfforts"], json!(["high"]));
+    assert_eq!(scoped["models"][0]["defaultEffort"], "high");
+    assert!(scoped["catalogBytes"].as_u64() < full["catalogBytes"].as_u64());
     let entry = &listed["models"][1];
     assert_eq!(
         entry["supported_reasoning_levels"],
@@ -2345,8 +2411,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.3 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.3"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.4 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.4"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(

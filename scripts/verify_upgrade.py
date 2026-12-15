@@ -3,6 +3,11 @@
 from contextlib import redirect_stdout
 import importlib.util
 import io
+import hashlib
+import runpy
+import subprocess
+import sys
+import fcntl
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -268,6 +273,100 @@ class Flow(unittest.TestCase):
         self.apply(action='backup', image=None)
         self.assertEqual(self.docker.steps[-4:], ['--backup', '--verify-backup', '--check-config', 'old'])
         self.assertFalse((self.root / ctl.LAST).exists())
+
+
+retention = runpy.run_path(str(DEPLOY / 'backup-retention.py'))
+
+
+class Retention(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.volume = self.root / 'backups'
+        self.volume.mkdir(mode=0o700)
+        self.inst = SimpleNamespace(root=self.root, project=PROJECT, pin=OLD, owner=self.root.stat(),
+                                    unchanged=lambda: None, save=self.save)
+        self.bundles = [self.bundle('upgrade-20261201T000000Z-{:010x}'.format(i), i)
+                        for i in range(1, 7)]
+        self.online = self.volume / 'online-100-b4d1fbbd-f65c-4980-a8e5-ce8c5bf52883'
+        self.online.mkdir()
+        self.last(4)
+        self.manage('register', *(b.digest for b in self.bundles[:5]))
+
+    def save(self, name, data):
+        file = self.root / name
+        file.write_bytes(data)
+        file.chmod(0o600)
+
+    def last(self, index):
+        self.save(ctl.LAST, json.dumps(dict(project=PROJECT, current=OLD, previous=NEW,
+            backup=retention['VOLUME'] + '/' + self.bundles[index].path.name)).encode())
+
+    def bundle(self, name, at):
+        folder = self.volume / name
+        folder.mkdir(mode=0o700)
+        data = ('synthetic-%d' % at).encode()
+        manifest = json.dumps(dict(format=1, createdUnixSeconds=at, databaseBytes=len(data),
+                                   databaseSHA256=hashlib.sha256(data).hexdigest())).encode()
+        for filename, raw in [('manifest.json', manifest), ('snapshot.sqlite', data),
+                              ('snapshot.sqlite.lock', b'')]:
+            self.save(folder / filename, raw)
+        return retention['read_bundle'](folder)
+
+    def manage(self, op, *ids):
+        with redirect_stdout(io.StringIO()):
+            retention['manage'](self.inst, self.volume, op, list(ids))
+
+    def test_prune_preserves_unregistered_even_with_upgrade_prefix(self):
+        self.manage('prune')
+        self.manage('prune')
+        self.assertEqual([b.path.exists() for b in self.bundles], [False, False, True, True, True, True])
+        self.assertTrue(self.online.exists())
+        self.last(5)
+        self.manage('prune')
+        self.assertFalse(self.bundles[2].path.exists())
+
+    def test_rollback_is_additionally_protected_and_manual_lock_blocks_deletion(self):
+        self.last(0)
+        self.manage('prune')
+        self.assertTrue(self.bundles[0].path.exists())
+        manual = self.bundles[5]
+        self.manage('lock', manual.digest)
+        for op, key in [('delete', manual.digest), ('register', manual.digest),
+                        ('delete', self.bundles[0].digest)]:
+            with self.assertRaises(retention['ctl']['Refused']):
+                self.manage(op, key)
+        self.manage('unlock', manual.digest)
+        self.manage('delete', manual.digest)
+        self.assertFalse(manual.path.exists())
+
+    def test_delete_requires_full_repeated_confirmation(self):
+        result = subprocess.run([sys.executable, str(DEPLOY / 'backup-retention.py'), 'delete',
+                                 self.bundles[5].digest], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b'--confirm-delete', result.stderr)
+        self.assertTrue(self.bundles[5].path.exists())
+
+    def test_bad_evidence_stops_entire_batch(self):
+        self.save(ctl.PENDING, b'{}')
+        with self.assertRaises(retention['ctl']['Refused']):
+            self.manage('prune')
+        (self.root / ctl.PENDING).unlink()
+        with (self.bundles[1].path / 'snapshot.sqlite.lock').open('rb') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                self.manage('prune')
+        db = self.bundles[3].path / 'snapshot.sqlite'
+        db.write_bytes(b'x' * db.stat().st_size)
+        with self.assertRaises(retention['ctl']['Refused']):
+            self.manage('prune')
+        db.unlink()
+        db.symlink_to(self.bundles[0].path / 'snapshot.sqlite')
+        with self.assertRaises(retention['ctl']['Refused']):
+            self.manage('prune')
+        self.assertTrue(all(b.path.exists() for b in self.bundles))
 
 
 if __name__ == '__main__':

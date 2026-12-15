@@ -252,6 +252,7 @@ pub struct AdmissionRequest {
     pub requirements: Requirements,
     pub references: Vec<ObjectBinding>,
     pub reasoning_effort: Option<String>,
+    pub selected_reasoning_effort: Option<String>,
     /// Validated, complete effort set for this context. Admission only, never persisted.
     pub reasoning_context: Option<Vec<&'static str>>,
     pub service_tier: Option<String>,
@@ -272,6 +273,7 @@ impl AdmissionRequest {
             requirements,
             references,
             reasoning_effort,
+            selected_reasoning_effort,
             reasoning_context,
             service_tier,
             policy_version,
@@ -289,6 +291,7 @@ impl AdmissionRequest {
                 requirements,
                 references,
                 reasoning_effort,
+                selected_reasoning_effort,
                 reasoning_context,
                 service_tier,
                 policy_version,
@@ -398,6 +401,7 @@ pub struct ManagedAdmissionRequest {
     pub requirements: Requirements,
     pub references: Vec<ObjectBinding>,
     pub reasoning_effort: Option<String>,
+    pub selected_reasoning_effort: Option<String>,
     /// Validated, complete effort set for this context. Admission only, never persisted.
     pub reasoning_context: Option<Vec<&'static str>>,
     pub service_tier: Option<String>,
@@ -459,7 +463,19 @@ impl ManagedAdmissionRequest {
         if self.reasoning_context.as_ref().is_some_and(|context| {
             context.len() > codexone_wire::reasoning::EFFORTS.len()
                 || context.iter().any(|effort| !valid_string(effort, 32))
-        }) || !valid_model(&self.model)
+        }) || self
+            .selected_reasoning_effort
+            .as_deref()
+            .is_some_and(|selected| {
+                let policy = codexone_wire::reasoning::policy_effort(selected);
+                !codexone_wire::reasoning::EFFORTS.contains(&policy)
+                    || codexone_wire::reasoning::wire_effort(policy) != selected
+                    || !self
+                        .reasoning_context
+                        .as_ref()
+                        .is_some_and(|context| context.contains(&policy))
+            })
+            || !valid_model(&self.model)
             || self
                 .requirements
                 .image_model
@@ -560,6 +576,8 @@ pub struct Admission {
     pub references: Option<Vec<ObjectBinding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

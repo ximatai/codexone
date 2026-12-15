@@ -26,6 +26,7 @@ import styles from "./ModelDirectory.module.css";
 
 import { parse, fetchDirectory, type Model } from "./api";
 import { AvailabilityMatrix } from "./AvailabilityMatrix";
+import { CatalogCompatibility } from "./CatalogCompatibility";
 // Standard input/output rates in USD per million tokens.
 const referenceRates = new Map<string, readonly [number, number]>([
   ["gpt-5.6-luna", [0.2, 1.2]],
@@ -631,6 +632,10 @@ export function ModelDirectory() {
               {notice}
             </Alert>
           )}
+          <CatalogCompatibility
+            revision={data.revision}
+            csrf={owner.session.csrf}
+          />
           {accounts.data && accounts.data.length > 0 && (
             <AvailabilityMatrix directory={data} accounts={accounts.data} />
           )}

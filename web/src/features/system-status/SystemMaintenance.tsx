@@ -3,10 +3,12 @@ import {
   Anchor,
   Badge,
   Button,
+  Code,
   Group,
   Paper,
   Skeleton,
   Stack,
+  Table,
   Text,
   Title,
 } from "@mantine/core";
@@ -285,14 +287,44 @@ function Storage({ sample }: { sample: StorageSample }) {
           {backup?.enabled ? (
             <>
               <Stack gap="xs">
-                <Value label="已保留" value={backup.retainedCount + " 份"} />
-                <Value label="目录占用" value={bytes(backup.totalBytes)} />
+                <Value
+                  label="已保留"
+                  value={
+                    backup.inventoryAvailable === false
+                      ? "未知"
+                      : backup.retainedCount + " 份"
+                  }
+                />
+                <Value
+                  label="目录占用"
+                  value={
+                    backup.inventoryAvailable === false
+                      ? "未知"
+                      : bytes(backup.totalBytes)
+                  }
+                />
+                <Value
+                  label="下一次在线备份"
+                  value={
+                    backup.running
+                      ? "正在执行"
+                      : backup.nextRunUnixSeconds == null
+                        ? "未知"
+                        : localTime(backup.nextRunUnixSeconds)
+                  }
+                />
+                <Value
+                  label="下次在线备份成功后预计回收"
+                  value={bytes(backup.estimatedReclaimBytes)}
+                />
                 <Value
                   label="最新备份"
                   value={
-                    backup.lastSuccessUnixSeconds
-                      ? localTime(backup.lastSuccessUnixSeconds)
-                      : "暂无"
+                    backup.inventoryAvailable === false
+                      ? "未知"
+                      : backup.lastSuccessUnixSeconds
+                        ? localTime(backup.lastSuccessUnixSeconds)
+                        : "暂无"
                   }
                 />
                 <Value
@@ -324,6 +356,41 @@ function Storage({ sample }: { sample: StorageSample }) {
                   />
                 )}
               </Stack>
+              {backup.bundles?.length ? (
+                <Table.ScrollContainer minWidth={380}>
+                  <Table>
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>创建时间</Table.Th>
+                        <Table.Th>大小</Table.Th>
+                        <Table.Th>校验</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {backup.bundles.map((bundle) => (
+                        <Table.Tr key={bundle.id}>
+                          <Table.Td>
+                            {localTime(bundle.createdUnixSeconds)}
+                          </Table.Td>
+                          <Table.Td>{bytes(bundle.bytes)}</Table.Td>
+                          <Table.Td>
+                            {bundle.verifiedUnixSeconds == null
+                              ? "未知"
+                              : "通过 · " +
+                                localTime(bundle.verifiedUnixSeconds)}
+                          </Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Table.ScrollContainer>
+              ) : (
+                <Text size="sm">
+                  {backup.bundles
+                    ? "暂无已完成的在线备份。"
+                    : "在线备份列表未知。"}
+                </Text>
+              )}
               <Text size="xs" c="dimmed">
                 最新备份时间来自清单。校验结果仅记录本次启动后由在线备份任务完整检查的快照。
               </Text>
@@ -336,6 +403,76 @@ function Storage({ sample }: { sample: StorageSample }) {
         </Stack>
       </Paper>
     </>
+  );
+}
+
+const hostBackupCommands = [
+  { action: "列出备份", args: "list" },
+  { action: "锁定手工备份", args: "lock 'MANIFEST_SHA256'" },
+  { action: "解锁手工备份", args: "unlock 'MANIFEST_SHA256'" },
+  {
+    action: "删除手工备份",
+    args: "delete 'MANIFEST_SHA256' --confirm-delete 'MANIFEST_SHA256'",
+  },
+];
+
+function OfflineBackups({ masked }: { masked: boolean }) {
+  const [feedback, setFeedback] = useState("");
+
+  async function copyCommand(action: string, command: string) {
+    if (masked) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setFeedback(`已复制「${action}」命令`);
+    } catch {
+      setFeedback("复制失败，可手动选择命令文本。");
+    }
+  }
+
+  return (
+    <Paper withBorder component="section" p="lg">
+      <Stack gap="sm">
+        <Title order={2} size="h4">
+          离线备份
+        </Title>
+        <Value label="宿主保留状态" value="未知" />
+        <Value label="下次检查及预计回收" value="未知" />
+        <Text size="sm">
+          手工备份默认永久保留。锁定后，须先解锁才能显式删除。
+        </Text>
+        <Text size="sm">
+          在宿主机的安装目录先列出备份。核对分类与创建时间，把{" "}
+          <Code>MANIFEST_SHA256</Code> 替换为列表第一列的完整 64 位清单
+          SHA-256。删除不可撤销，须在命令中两次填写同一个完整 ID。
+        </Text>
+        {hostBackupCommands.map(({ action, args }) => {
+          const command = `python3 backup-retention.py ${args}`;
+          return (
+            <Stack gap={4} key={action}>
+              <Group justify="space-between" gap="xs">
+                <Text size="sm" fw={550}>
+                  {action}
+                </Text>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  disabled={masked}
+                  onClick={() => void copyCommand(action, command)}
+                >
+                  复制{action}命令
+                </Button>
+              </Group>
+              <Code block>{command}</Code>
+            </Stack>
+          );
+        })}
+        {feedback && !masked && (
+          <Text size="sm" role="status">
+            {feedback}
+          </Text>
+        )}
+      </Stack>
+    </Paper>
   );
 }
 
@@ -417,6 +554,7 @@ export function SystemMaintenance() {
           )}
           {storage.isPending && <Skeleton height={260} />}
           {sample && <Storage sample={sample} />}
+          <OfflineBackups masked={masked} />
         </div>
         <Text c="dimmed" size="xs">
           脱敏报告仅包含版本、运行时长、准入、存储及备份摘要。复制前请确认这些信息适合分享。
