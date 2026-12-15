@@ -9,6 +9,7 @@ import {
   IconStack2,
   IconSettings,
   IconChartBar,
+  IconCoins,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
 } from "@tabler/icons-react";
@@ -20,6 +21,7 @@ const links = [
   { path: "/models", title: "模型目录", icon: IconStack2 },
   { path: "/keys", title: "访问密钥", icon: IconKey },
   { path: "/usage", title: "用量与诊断", icon: IconChartBar },
+  { path: "/costs", title: "费用分析", icon: IconCoins },
   { path: "/system", title: "系统与维护", icon: IconSettings },
 ];
 const sidebarPreference = "codexone.sidebar-collapsed";

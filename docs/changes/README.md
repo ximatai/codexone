@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [套餐费用分层展示](cost-dashboard/proposal.md) · [验收](cost-dashboard/tasks.md)
+
 - [用量价值与运行保障](v127/proposal.md) · [验收](v127/tasks.md)
 
 

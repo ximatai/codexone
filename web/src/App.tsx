@@ -32,6 +32,7 @@ const AdminOverview = lazy(() =>
 );
 import { LANRiskBanner } from "./features/system-status/LANRiskBanner";
 import { SystemOverview } from "./features/system-status/SystemOverview";
+const CostPage = lazy(() => import("./features/usage/CostPage"));
 const UsagePage = lazy(() =>
   import("./features/usage/UsagePage").then((module) => ({
     default: module.UsagePage,
@@ -100,6 +101,7 @@ function Workspace() {
                 <Route path="/keys" element={<KeyManagement />} />
                 <Route path="/accounts" element={<AccountManagement />} />
                 <Route path="/system" element={<SystemMaintenance />} />
+                <Route path="/costs" element={<CostPage />} />
                 <Route path="/usage" element={<UsagePage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
