@@ -243,6 +243,7 @@ pub(crate) fn evidence(usage: protocol::UsageEvidence) -> execution::UsageEviden
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         cached_tokens: usage.cached_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
         images: usage.images,
         estimated_micros: usage.estimated_micros,
         completeness: match usage.completeness {

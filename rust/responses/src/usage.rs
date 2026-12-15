@@ -25,6 +25,7 @@ pub struct UsageEvidence {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cached_tokens: i64,
+    pub cache_write_tokens: Option<[i64; 2]>,
     pub images: i64,
     pub estimated_micros: i64,
     pub completeness: Completeness,
@@ -54,6 +55,7 @@ impl UsageEvidence {
             input_tokens,
             output_tokens,
             cached_tokens,
+            cache_write_tokens: None,
             images: 0,
             estimated_micros,
             completeness,
@@ -107,7 +109,7 @@ pub fn text_usage(value: Option<&JsonValue>, rates: Rates) -> Option<UsageEviden
     let raw_cost = input_tokens
         .checked_mul(rates.input_micros_per_million)?
         .checked_add(output_tokens.checked_mul(rates.output_micros_per_million)?)?;
-    Some(UsageEvidence::host(
+    let mut evidence = UsageEvidence::host(
         input_tokens,
         output_tokens,
         cached.unwrap_or_default(),
@@ -117,7 +119,31 @@ pub fn text_usage(value: Option<&JsonValue>, rates: Rates) -> Option<UsageEviden
         } else {
             Completeness::Partial
         },
-    ))
+    );
+    if let (Some(input), Some(cached), Some(details)) =
+        (input, cached, usage.get("input_tokens_details"))
+    {
+        evidence.cache_write_tokens = cache_writes(details, input - cached);
+    }
+    Some(evidence)
+}
+
+// The aggregate and lifetime buckets must be mutually consistent. A missing
+// breakdown is enough only when the provider explicitly reports zero writes.
+fn cache_writes(details: &JsonValue, uncached: i64) -> Option<[i64; 2]> {
+    let total = count(details.get("cache_write_tokens"))?;
+    if total > uncached {
+        return None;
+    }
+    match details.get("cache_write_tokens_details") {
+        None if total == 0 => Some([0, 0]),
+        Some(buckets) => {
+            let short = count(buckets.get("ttl_30m_tokens"))?;
+            let extended = count(buckets.get("ttl_12h_tokens"))?;
+            (short + extended == total).then_some([short, extended])
+        }
+        None => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -375,4 +401,33 @@ fn image_cost(input: Option<i64>, output: Option<i64>, rates: Rates) -> Option<i
         + i128::from(output.unwrap_or_default()) * i128::from(rates.output_micros_per_million);
     let rounded = raw / 1_000_000 + i128::from(raw % 1_000_000 > 0);
     (rounded >= 0).then(|| rounded.min(i128::from(MAX_COST)) as i64)
+}
+
+#[cfg(test)]
+mod cache_write_tests {
+    use super::*;
+
+    #[test]
+    fn cache_writes_require_consistent_provider_evidence_and_do_not_change_existing_counts() {
+        for (total, short, extended, expected) in [
+            (7, 3, 4, Some([3, 4])),
+            (0, 0, 0, Some([0, 0])),
+            (7, 3, 3, None),
+            (9, 5, 4, None),
+            (4, -1, 5, None),
+        ] {
+            let document = format!(
+                r#"{{"input_tokens":12,"output_tokens":1,"input_tokens_details":{{
+                    "cached_tokens":4,"cache_write_tokens":{total},
+                    "cache_write_tokens_details":{{"ttl_30m_tokens":{short},"ttl_12h_tokens":{extended}}}
+                }}}}"#
+            );
+            let value = JsonValue::decode(document.as_bytes()).unwrap();
+            let usage = text_usage(Some(&value), Rates::default()).unwrap();
+            assert_eq!(usage.cache_write_tokens, expected);
+            assert_eq!((usage.input_tokens, usage.cached_tokens), (12, 4));
+            assert_eq!(usage.completeness, Completeness::Complete);
+            assert_eq!(usage.estimated_micros, 0);
+        }
+    }
 }
