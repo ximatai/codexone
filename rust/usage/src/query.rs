@@ -85,6 +85,10 @@ pub fn rejection_stage(reason: &str) -> Option<&'static str> {
         | "invalid_client_metadata"
         | "model_not_allowed"
         | "reasoning_effort_not_allowed"
+        | "reasoning_effort_context_unavailable"
+        | "reasoning_effort_update_invalid"
+        | "reasoning_effort_model_not_allowed"
+        | "reasoning_effort_key_not_allowed"
         | "reasoning_effort_missing"
         | "reasoning_effort_invalid"
         | "reasoning_effort_legacy_field" => "validation",

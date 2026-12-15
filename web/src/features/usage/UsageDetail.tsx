@@ -178,13 +178,23 @@ export function UsageDetail({
                 ["模型", detail.model ?? "未记录"],
                 ["模式", modes[detail.mode]],
                 [
-                  "请求推理强度",
+                  "请求顶层推理强度",
                   detail.kind === "rejected"
                     ? rejectedReasoningEffort(detail.reasoningEffort)
                     : detail.requestMetadataRecorded
                       ? requestEffortLabel(detail.reasoningEffort ?? "默认")
                       : "—",
                 ],
+                ...(detail.kind === "admitted"
+                  ? [
+                      [
+                        "本轮选中推理强度",
+                        detail.selectedReasoningEffort == null
+                          ? "未记录"
+                          : requestEffortLabel(detail.selectedReasoningEffort),
+                      ],
+                    ]
+                  : []),
                 [
                   "请求服务档位",
                   detail.requestMetadataRecorded

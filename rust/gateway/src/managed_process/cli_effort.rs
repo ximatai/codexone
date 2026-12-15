@@ -2,6 +2,8 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
+mod replay_matrix;
+
 const MODEL: &str = "synth-effort";
 const RESPONSES: &str = "/backend-api/codex/responses";
 const COMPACT: &str = "/backend-api/codex/responses/compact";
@@ -248,7 +250,7 @@ impl Scenario<'_> {
                 .query_row(
                     "SELECT (SELECT COUNT(*) FROM attempts WHERE request_id = ?1),
                             (SELECT COUNT(*) FROM request_diagnostics
-                             WHERE request_id = ?1 AND reason = 'reasoning_effort_not_allowed')",
+                             WHERE request_id = ?1 AND reason LIKE 'reasoning_effort_%')",
                     [&denied],
                     |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
                 )
@@ -520,6 +522,7 @@ fn serve_connection(mut socket: TcpStream, sockets: &AtomicUsize, report: mpsc::
             let request: Value = serde_json::from_str(frame.as_str()).unwrap();
             assert_eq!(request["type"], "response.create");
             let lane = request.get("stream_id").cloned();
+            let model = request["model"].clone();
             let compact = request["input"]
                 .as_array()
                 .unwrap()
@@ -544,7 +547,7 @@ fn serve_connection(mut socket: TcpStream, sockets: &AtomicUsize, report: mpsc::
             let mut event = json!({
                 "type": "response.completed", "response": {
                     "object": "response", "id": format!("resp_effort_{index}_{sequence}"),
-                    "status": "completed", "model": MODEL,
+                    "status": "completed", "model": model,
                     "output": if compact { compaction() } else { json!([]) },
                     "usage": usage()
                 }

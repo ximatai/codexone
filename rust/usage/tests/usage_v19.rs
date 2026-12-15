@@ -709,13 +709,33 @@ async fn performance_uses_filtered_success_samples_without_imputing_missing_delt
     let db = fixture.db.connection();
     db.execute("UPDATE attempts SET outcome_json=json_set(outcome_json,
         '$.firstEventMilliseconds',0,'$.firstTokenMilliseconds',0,'$.firstTextMilliseconds',350) WHERE id='complete'",[]).unwrap();
-    db.execute("UPDATE attempts SET identity='second',admission_json=json_set(admission_json,'$.model','other'),
-        outcome_json=json_set(outcome_json,'$.firstTokenMilliseconds',200) WHERE id='price-unavailable'",[]).unwrap();
+    db.execute("UPDATE attempts SET identity='second',key_id='archived',admission_json=json_set(admission_json,'$.model','other'),
+        outcome_json=json_set(outcome_json,'$.firstTokenMilliseconds',200),
+        usage_json=json_set(usage_json,'$.cachedTokens',0) WHERE id='price-unavailable'",[]).unwrap();
+    db.execute(
+        "UPDATE attempts SET admission_json=json_set(admission_json,'$.selectedReasoningEffort','disabled')
+        WHERE id='complete'",
+        [],
+    ).unwrap();
     let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
     let path = format!("/api/usage/performance?start={START}&end={}", START + DAY);
     let result = get(&usage, &path).await;
     let total = &result["overall"];
     assert_eq!(total["requests"], 4);
+    assert_eq!(total["cacheSamples"], 2);
+    assert_eq!(total["cacheHitPercent"], 20.0);
+    assert_eq!(result["trend"][0]["values"]["cacheSamples"], 2);
+    assert_eq!(result["trend"][0]["values"]["cacheHitPercent"], 20.0);
+    for dimension in ["accounts", "models", "keys"] {
+        assert_eq!(result[dimension]["count"], 2);
+        assert!(
+            result[dimension]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["cacheHitPercent"] == 0.0 && row["cacheSamples"] == 1)
+        );
+    }
     assert_eq!(total["succeeded"], 2);
     assert_eq!(total["tokenMedian"], 100.0);
     assert_eq!(total["tokenP95"], 200.0);
@@ -737,6 +757,13 @@ async fn performance_uses_filtered_success_samples_without_imputing_missing_delt
         .unwrap();
     assert_eq!(row["firstTokenMilliseconds"], 0);
     assert_eq!(row["firstTextMilliseconds"], 350);
+    assert_eq!(row["reasoningEffort"], "low");
+    assert_eq!(row["selectedReasoningEffort"], "disabled");
+    let rows = page["rows"].as_array().unwrap();
+    for id in ["price-unavailable", "reject"] {
+        let row = rows.iter().find(|row| row["id"] == id).unwrap();
+        assert!(row["selectedReasoningEffort"].is_null());
+    }
 }
 
 #[tokio::test]

@@ -119,6 +119,7 @@ impl StaticImageTarget {
                     mode: codexone_execution::Mode::Generation,
                     references: Vec::new(),
                     reasoning_effort: None,
+                    selected_reasoning_effort: None,
                     service_tier: request.service_tier,
                 },
             )

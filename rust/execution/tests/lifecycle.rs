@@ -186,6 +186,7 @@ async fn request(service: &ExecutionService, id: &str, secret: &str) -> Admissio
         requirements: request.requirements,
         references: request.references,
         reasoning_effort: request.reasoning_effort,
+        selected_reasoning_effort: request.selected_reasoning_effort,
         reasoning_context: request.reasoning_context,
         service_tier: request.service_tier,
         policy_version: request.policy_version,
@@ -205,6 +206,7 @@ fn operation(id: &str, key: AuthenticatedKey) -> ManagedAdmissionRequest {
         requirements: Requirements::default(),
         references: vec![],
         reasoning_effort: Some("high".into()),
+        selected_reasoning_effort: Some("high".into()),
         reasoning_context: Some(vec!["high"]),
         service_tier: None,
         policy_version: "synthetic-policy".into(),
@@ -299,8 +301,9 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
     let service = fixture.open(4, 0).await;
     let mut turn = request(&service, "effort-catalog", SECRET).await;
     turn.reasoning_context = Some(vec!["medium", "high"]);
+    turn.selected_reasoning_effort = Some("medium".into());
 
-    // The Key permits both values, but the saved model route permits only the top value.
+    // The Key permits both values, but the route excludes the selected update.
     assert_eq!(
         service.admit(turn.clone()).await.err(),
         Some(ExecutionError::Unauthorized)
@@ -309,19 +312,26 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
         service.snapshot("effort-catalog").await.err(),
         Some(ExecutionError::UnknownAttempt)
     );
-    db.execute(
-        "UPDATE model_directory_routes SET reasoning_efforts=?1 WHERE model=?2",
-        params![r#"["medium","high","persistent"]"#, MODEL],
-    )
-    .unwrap();
+    // The same history is permitted when the active update is supported.
+    turn.selected_reasoning_effort = Some("high".into());
     let accepted = service.admit(turn.clone()).await.unwrap();
+    assert_eq!(
+        accepted.admission().selected_reasoning_effort.as_deref(),
+        Some("high")
+    );
     assert_eq!(
         accepted.admission().reasoning_effort.as_deref(),
         Some("high")
     );
     drop(accepted);
 
+    db.execute(
+        "UPDATE model_directory_routes SET reasoning_efforts=?1 WHERE model=?2",
+        params![r#"["medium","high","persistent"]"#, MODEL],
+    )
+    .unwrap();
     let mut persistent = request(&service, "effort-persistent", SECRET).await;
+    persistent.selected_reasoning_effort = Some("disabled".into());
     persistent.reasoning_effort = Some("disabled".into());
     persistent.reasoning_context = Some(vec!["persistent"]);
     let accepted = service.admit(persistent).await.unwrap();
@@ -365,6 +375,7 @@ async fn effort_policy_rechecks_current_revision_and_context_before_intent() {
     );
 
     current.reasoning_context = None;
+    current.selected_reasoning_effort = None;
     assert_eq!(
         service.admit(current).await.err(),
         Some(ExecutionError::Unauthorized)

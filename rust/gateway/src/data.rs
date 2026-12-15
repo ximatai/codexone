@@ -846,6 +846,10 @@ pub(crate) fn prepare_admission(
         },
         references: response::bindings(request.references.clone()),
         reasoning_effort: request.reasoning_effort.clone(),
+        selected_reasoning_effort: reasoning_context
+            .and_then(protocol::ReasoningContext::selected)
+            .map(codexone_wire::reasoning::wire_effort)
+            .map(str::to_owned),
         service_tier: request.service_tier.clone(),
     };
     let usage = protocol::UsageConfig {

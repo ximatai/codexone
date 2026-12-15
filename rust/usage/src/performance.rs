@@ -55,6 +55,9 @@ struct Group {
     total: Vec<f64>,
     rates: Vec<f64>,
     generation_rates: Vec<f64>,
+    cache_samples: usize,
+    cache_input: u128,
+    cache_hit: u128,
 }
 
 #[derive(Clone, Copy)]
@@ -65,11 +68,17 @@ struct Sample {
     total: Option<f64>,
     rate: Option<f64>,
     generation_rate: Option<f64>,
+    cache: Option<(u64, u64)>,
 }
 
 impl Group {
     fn add(&mut self, sample: Sample) {
         self.requests += 1;
+        if let Some((input, hit)) = sample.cache {
+            self.cache_samples += 1;
+            self.cache_input += u128::from(input);
+            self.cache_hit += u128::from(hit);
+        }
         if sample.succeeded {
             self.succeeded += 1;
             self.tokens.extend(sample.token);
@@ -91,6 +100,9 @@ impl Group {
             "totalSamples": self.total.len(), "totalMedian": median(&mut self.total),
             "generationSamples":self.generation_rates.len(),"generationMedian":median(&mut self.generation_rates),
             "rateSamples": self.rates.len(), "rateMedian": median(&mut self.rates),
+            "cacheSamples": self.cache_samples,
+            "cacheHitPercent": (self.cache_input > 0)
+                .then(|| 100.0 * self.cache_hit as f64 / self.cache_input as f64),
         })
     }
 }
@@ -120,7 +132,10 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
          json_extract(outcome_json,'$.firstTokenMilliseconds'),
          json_extract(outcome_json,'$.firstTextMilliseconds'),
          json_extract(outcome_json,'$.totalMilliseconds'),output_rate,created_at_epoch,
-         CASE WHEN json_extract(usage_json,'$.completeness')='complete' THEN json_extract(usage_json,'$.outputTokens') END
+         CASE WHEN json_extract(usage_json,'$.completeness')='complete' THEN json_extract(usage_json,'$.outputTokens') END,
+         key_id,
+         CASE WHEN json_type(usage_json,'$.inputTokens')='integer' THEN json_extract(usage_json,'$.inputTokens') END,
+         CASE WHEN json_type(usage_json,'$.cachedTokens')='integer' THEN json_extract(usage_json,'$.cachedTokens') END
          FROM attempts WHERE {} AND {ELIGIBLE}
          ORDER BY created_at_epoch DESC,rowid DESC LIMIT {}",
         predicate.sql(),
@@ -130,6 +145,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
     let mut all = Group::default();
     let mut models = Groups::new();
     let mut accounts = Groups::new();
+    let mut keys = Groups::new();
     let interval = if query.end - query.start <= 2 * crate::DAY {
         3600
     } else {
@@ -151,7 +167,13 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
             .and_then(|((start, end), tokens)| {
                 (end > start && tokens > 0.0).then(|| tokens * 1000.0 / (end - start))
             });
+        let input: Option<i64> = row.get(10)?;
+        let hit: Option<i64> = row.get(11)?;
+        let cache = input.zip(hit).and_then(|(input, hit)| {
+            (input > 0 && hit >= 0 && hit <= input).then_some((input as u64, hit as u64))
+        });
         let sample = Sample {
+            cache,
             generation_rate,
             succeeded: row.get(2)?,
             token,
@@ -167,6 +189,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         trend.entry(bucket).or_default().add(sample);
         all.add(sample);
         accounts.entry(row.get(0)?).or_default().add(sample);
+        keys.entry(row.get(9)?).or_default().add(sample);
         models.entry(row.get(1)?).or_default().add(sample);
     }
     let series: Vec<_> = trend
@@ -175,6 +198,6 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         .collect();
     Ok(json!({
         "truncated":truncated, "overall":all.document(None), "intervalSeconds":interval,"trend":series,
-        "models":breakdown(models), "accounts":breakdown(accounts),
+        "models":breakdown(models), "accounts":breakdown(accounts), "keys":breakdown(keys),
     }))
 }
