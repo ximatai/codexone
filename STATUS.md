@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.68](https://github.com/ximatai/codexone/releases/tag/v1.26.68)**（2026-12-15），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.70](https://github.com/ximatai/codexone/releases/tag/v1.26.70)**（2026-12-15），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.70 新增套餐成本与 API 等值费用比较、额度预测和 Key 异常提醒。宿主备份脚本修复在线目录分类，新增组件检查与合成恢复演练。旧安装请按[备份指南](docs/guide/backup-upgrade.md)同步宿主脚本。v1.26.69 未发布。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.70)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49465688991)和[费用说明](docs/guide/faq.md)。
 
 v1.26.68 将内置客户端兼容版本更新到 0.177.4。管理台可按 Key 核对模型目录体积和档位，区分顶层请求档位与本轮选中档位，查看缓存命中率及在线备份清单。离线备份轮换需在宿主机单独启用。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.68)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49446908620)和[备份保留说明](docs/guide/backup-upgrade.md#宿主机备份保留)。
 
