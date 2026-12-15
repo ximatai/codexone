@@ -106,6 +106,12 @@ class DrillDiagnostics(unittest.TestCase):
 
 
 def actual_drill(binary):
+    # The release shard starts as root. Drop privileges in this verifier
+    # before creating the private state directory, as required by the drill.
+    if os.geteuid() == 0:
+        os.setgroups([])
+        os.setgid(10001)
+        os.setuid(10001)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         command = [sys.executable, str(DEPLOY / 'restore-drill.py'), '--state-dir', str(root)]
