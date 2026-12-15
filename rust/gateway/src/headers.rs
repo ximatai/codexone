@@ -2,7 +2,7 @@ use codexone_config::{ClientFingerprint, Model};
 use codexone_responses::{JsonValue, ProtocolError, request_turn_state};
 use http::{HeaderMap, HeaderValue, header};
 
-pub(crate) const CODEX_VERSION: &str = "0.177.3";
+pub(crate) const CODEX_VERSION: &str = "0.177.4";
 
 fn compatible_version<'a>(versions: impl Iterator<Item = &'a str>) -> &'a str {
     versions
@@ -124,6 +124,7 @@ pub(crate) fn is_native(headers: &HeaderMap) -> bool {
         "codex_vscode",
         "Codex Desktop",
         "Codex ",
+        "ccodex-internal/",
     ];
     const NATIVE_ORIGINATORS: &[&str] = &[
         "codex_cli_rs",
@@ -132,6 +133,7 @@ pub(crate) fn is_native(headers: &HeaderMap) -> bool {
         "codex_exec",
         "codex_chatgpt_desktop",
         "Codex Desktop",
+        "ccodex-internal",
     ];
 
     values(headers, "user-agent")
@@ -187,7 +189,7 @@ pub(crate) fn request_client(
             "codex_sdk_ts" => Kind::Sdk,
             "codex_vscode" => Kind::Vscode,
             "codex_chatgpt_desktop" | "Codex Desktop" => Kind::Desktop,
-            "Codex" => Kind::OtherCodex,
+            "Codex" | "ccodex-internal" => Kind::OtherCodex,
             _ => return None,
         })
     }
@@ -247,6 +249,43 @@ mod tests {
         let native = forward(&incoming, &fp);
         assert_eq!(native["user-agent"], "codex_exec/0.170.0");
         assert!(!native.contains_key("version"));
+    }
+
+    #[test]
+    fn ccodex_fingerprint_preserves_only_allowed_headers() {
+        let fingerprint = ClientFingerprint {
+            version: Some("0.163.0".into()),
+            ..Default::default()
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("originator", HeaderValue::from_static("ccodex-internal"));
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer synthetic"),
+        );
+        headers.insert("chatgpt-account-id", HeaderValue::from_static("synthetic"));
+        headers.insert(
+            "user-agent",
+            HeaderValue::from_static("ccodex-internal/0.159.3 (synthetic)"),
+        );
+        let result = client(&headers, &JsonValue::Null, &fingerprint, &[], None).unwrap();
+        assert_eq!(result["originator"], "ccodex-internal");
+        assert_eq!(result["user-agent"], headers["user-agent"]);
+        assert!(!result.contains_key("authorization"));
+        assert!(!result.contains_key("chatgpt-account-id"));
+        headers.remove("originator");
+        assert!(is_native(&headers));
+        headers.insert(
+            "user-agent",
+            HeaderValue::from_static("ccodex-internal-extra/0.159.3"),
+        );
+        assert!(!is_native(&headers));
+
+        let document =
+            JsonValue::decode(br#"{"client_metadata":{"originator":"ccodex-internal"}}"#).unwrap();
+        let result = client(&HeaderMap::new(), &document, &fingerprint, &[], None).unwrap();
+        assert_eq!(result["originator"], "codex_cli_rs");
+        assert_eq!(result["version"], "0.163.0");
     }
 
     #[test]

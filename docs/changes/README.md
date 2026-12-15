@@ -69,6 +69,8 @@
 - [overload-pacing](overload-pacing/proposal.md) · [任务](overload-pacing/tasks.md)
 - [key-self-service](key-self-service/proposal.md) · [任务](key-self-service/tasks.md)
 
+- [v1.26.68 客户端协议](v12668-protocol/proposal.md) · [任务](v12668-protocol/tasks.md)
+
 ## 相关文档
 
 [文档导航](../README.md)

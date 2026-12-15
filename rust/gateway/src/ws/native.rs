@@ -55,7 +55,9 @@ impl Upgrade {
             budget: super::budget(self.session.images.configuration().budget, false),
         };
         let socket = websocket::downstream_socket(TokioIo::new(io), self.bodies);
-        websocket::serve_native(socket, self.session, options, draining).await;
+        let began = Instant::now();
+        let end = websocket::serve_native(socket, self.session, options, draining).await;
+        diagnostics::websocket_session_end(end, began.elapsed());
     }
 }
 
@@ -545,6 +547,7 @@ impl Session {
             turn_state.as_deref(),
         )?;
         let encoded_bytes = frame.len();
+        diagnostics::request_shape(request_id, "websocket", encoded_bytes, &request);
         if encoded_bytes > websocket::WS_ROUTING_BYTES {
             super::record_size(SizePath::Native, encoded_bytes);
             return Err(ProtocolError::new(413, "conversation_too_large"));

@@ -446,6 +446,7 @@ impl DataPlane {
             },
             image_models(configuration, &image_ids),
         )?;
+        crate::diagnostics::request_shape(request_id, "http", body.len(), &request);
         drop(body);
         if authorization
             .as_ref()

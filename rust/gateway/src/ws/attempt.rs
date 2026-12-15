@@ -158,6 +158,7 @@ impl Attempt {
             provider,
             size_refusal,
         );
+        diagnostics::compact_failure(lease.admission(), outcome.failure);
         (lease, outcome)
     }
 

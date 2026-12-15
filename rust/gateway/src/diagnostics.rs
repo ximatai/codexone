@@ -37,6 +37,9 @@ impl<const LIMIT: u16> Gate<LIMIT> {
 
 static REJECTIONS: Gate<16> = Gate::new();
 static SETUP: Gate<16> = Gate::new();
+static REQUEST_SHAPES: Gate<16> = Gate::new();
+static COMPACT_FAILURES: Gate<16> = Gate::new();
+static WEBSOCKET_ENDS: Gate<16> = Gate::new();
 static UPLOAD_TIMEOUTS: Gate<16> = Gate::new();
 static EXTENSION_LOGS: Gate<128> = Gate::new();
 static MISSING_STREAM_TYPE: AtomicBool = AtomicBool::new(false);
@@ -52,6 +55,102 @@ pub(crate) fn body_size_bucket(bytes: usize) -> &'static str {
         17..=24 => "16_to_24_mib",
         25..=32 => "24_to_32_mib",
         _ => "over_32_mib",
+    }
+}
+
+fn tool_count(fields: &JsonValue) -> usize {
+    let tools = fields
+        .get("tools")
+        .and_then(JsonValue::as_array)
+        .unwrap_or_default();
+    tools.len()
+        + tools
+            .iter()
+            .filter(|tool| tool.get("type").and_then(JsonValue::as_str) == Some("namespace"))
+            .map(tool_count)
+            .sum::<usize>()
+}
+
+fn tool_count_bucket(count: usize) -> &'static str {
+    match count {
+        0 => "none",
+        1..=16 => "1_to_16",
+        17..=64 => "17_to_64",
+        65..=128 => "65_to_128",
+        _ => "over_128",
+    }
+}
+
+pub(crate) fn request_shape(
+    request_id: &str,
+    ingress: &'static str,
+    bytes: usize,
+    request: &codexone_responses::Request,
+) {
+    use codexone_responses::Mode;
+    let Some(id) = safe_request_id(request_id) else {
+        return;
+    };
+    let document = request.document();
+    let items = document
+        .get("input")
+        .and_then(JsonValue::as_array)
+        .unwrap_or_default();
+    let tools = tool_count(document)
+        + items
+            .iter()
+            .filter(|item| item.get("type").and_then(JsonValue::as_str) == Some("additional_tools"))
+            .map(tool_count)
+            .sum::<usize>();
+    let compact = request.mode == Mode::Compact;
+    if (bytes >= codexone_websocket::WS_ROUTING_BYTES
+        || request.vision_input
+        || tools > 64
+        || compact)
+        && REQUEST_SHAPES.admit()
+    {
+        let size = body_size_bucket(bytes);
+        let tool_bucket = tool_count_bucket(tools);
+        eprintln!(
+            "Responses request shape request_id={id} ingress={ingress} size_bucket={size} input_image={} tool_count_bucket={tool_bucket} compact={compact}",
+            request.vision_input
+        );
+    }
+}
+
+pub(crate) fn compact_failure(
+    admission: &codexone_execution::Admission,
+    failure: Option<codexone_execution::Failure>,
+) {
+    if admission.mode == Some(Mode::Compact)
+        && let Some(failure) = failure
+        && let Some(id) = admission.request_id.as_deref().and_then(safe_request_id)
+        && COMPACT_FAILURES.admit()
+    {
+        eprintln!("Responses compact failed request_id={id} failure={failure:?}");
+    }
+}
+
+pub(crate) fn websocket_session_end(end: codexone_websocket::NativeEnd, elapsed: Duration) {
+    use codexone_websocket::NativeEnd;
+    let reason = match end {
+        NativeEnd::Idle => "idle",
+        NativeEnd::Lifetime => "lifetime",
+        NativeEnd::TurnTimeout { .. } => "turn_timeout",
+        NativeEnd::Upstream(SocketEnd::MessageTooLarge) => "upstream_message_too_large",
+        NativeEnd::Downstream(SocketEnd::MessageTooLarge) => "downstream_message_too_large",
+        NativeEnd::Upstream(_) => "upstream_disconnect",
+        NativeEnd::Downstream(_) => "downstream_disconnect",
+        NativeEnd::Protocol(_) | NativeEnd::Cancelled => return,
+    };
+    if WEBSOCKET_ENDS.admit() {
+        let elapsed = match elapsed.as_secs() {
+            0..=59 => "under_1_minute",
+            60..=599 => "1_to_10_minutes",
+            600..=3599 => "10_to_60_minutes",
+            _ => "at_least_1_hour",
+        };
+        eprintln!("Responses WebSocket session ended reason={reason} elapsed_bucket={elapsed}");
     }
 }
 
@@ -481,12 +580,18 @@ pub fn websocket_close(
     let Some(id) = safe_request_id(request_id) else {
         return;
     };
-    let (reason, code) = match socket {
+    let (reason, code, error_code) = match socket {
         SocketEnd::Close(code) => (
             "upstream_websocket_close",
             Some(code).filter(|code| (1000..=4999).contains(code)),
+            "execution_indeterminate",
         ),
-        SocketEnd::Eof => ("upstream_websocket_eof", None),
+        SocketEnd::Eof => ("upstream_websocket_eof", None, "execution_indeterminate"),
+        SocketEnd::MessageTooLarge => (
+            "upstream_websocket_message_too_large",
+            None,
+            "upstream_event_too_large",
+        ),
         _ => return,
     };
     if REJECTIONS.admit() {
@@ -494,7 +599,7 @@ pub fn websocket_close(
             format!(" upstream_ws_close_code={code}")
         });
         eprintln!(
-            "warning codexone.protocol: Protocol request rejected code=execution_indeterminate status=502 request_id={id} reason={reason}{code}"
+            "warning codexone.protocol: Protocol request rejected code={error_code} status=502 request_id={id} reason={reason}{code}"
         );
     }
     if !first_event && SETUP.admit() {

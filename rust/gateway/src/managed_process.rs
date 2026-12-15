@@ -2345,8 +2345,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.3 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.3"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.4 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.4"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(
