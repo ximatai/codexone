@@ -95,7 +95,8 @@ export function systemReport(status: Maintenance, sample: StorageSample) {
       },
       backup: backup && {
         enabled: backup.enabled,
-        retainedCount: backup.retainedCount,
+        retainedCount:
+          backup.inventoryAvailable === false ? null : backup.retainedCount,
         verifiedThisRun: backup.lastVerificationSucceeded ?? null,
         lastFailure: backup.lastFailure,
       },

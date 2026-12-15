@@ -28,12 +28,39 @@ python3 codexone-ctl.py upgrade --image "$image"
 
 - `check` 核对唯一安装标识、卷名、运行镜像、平台、构建信息、启动时间对应的容器和健康状态。指定已核验的 GHCR digest 时会拉取目标镜像并用无网络的临时容器读取版本与结构，也可使用已在本机的 `sha256:…` 镜像 ID。普通标签和 `latest` 不可用。此步骤不切换服务。
 - `upgrade` 仅接受更高版本，包含同一版本的候选版到正式版。工具独占本次维护，发起本地暂停，等待在途归零再停机。v1.26.64 等旧版还没有排空接口，必须在反代和所有直连入口停止新流量，确认在途全部结束后，改用 `python3 codexone-ctl.py upgrade --image "$image" --traffic-stopped`。验收通过后才重新开放入口。该参数不能跳过新版排空。
-- `backup` 单独执行排空、停机、完整离线备份与校验，然后重新启动原镜像。每次切换也会自动执行备份和校验，在备份卷中生成独立的 `upgrade-…` 目录，输出可用于异地归档的 bundle 路径。离线副本不受在线七份轮换管理，须另行管理空间和异地留存。
+- `backup` 单独执行排空、停机、完整离线备份与校验，然后重新启动原镜像。每次切换也会自动执行备份和校验，在备份卷中生成独立的 `upgrade-…` 目录，输出可用于异地归档的 bundle 路径。离线副本的轮换需要单独启用下述宿主任务。
 - 工具只替换 `.env` 的 `CODEXONE_IMAGE` 一行，先检查配置，再核对新容器、卷、运行版本、管理面存活与数据面就绪。排空和启动等待默认各 120 秒，可用 `--timeout` 调整。已有暂停、排空超时、容器替换或重启时不会继续切换。
 - `python3 codexone-ctl.py rollback` 使用 `.codexone-rollback.json` 中最近一次成功切换前的本地镜像，仍先备份当前库。若将切回 v1.26.64，请先在管理台把调度改为继承服务配置。旧版不使用动态调度，写目录时会忽略并丢弃新字段。回退没有降库或自动恢复快照。
 - 备份或校验明确失败时，工具尝试重新启动原镜像。目标检查或启动明确失败时，确认可安全停止目标后尝试切回原镜像，并以非零状态报告本次切换失败。命令中断、超时或容器状态不明时应保持入口隔离，检查 `python3 compose-install.py ps --all`、`.env`、备份、暂停状态及 `.codexone-pending.json`。尚有待处理记录会阻止下一次切换。按下文核对实际运行镜像和账本，完成手工处理后将记录移出安装目录归档。不能确认结果时不要强停、清卷或反复切换。
 
 本地维护命令可通过 `python3 compose-install.py exec -T gateway /usr/local/bin/codexone --drain-status` 检查，`--drain` 暂停，`--resume` 仅解除宿主机暂停。避免在工具执行中并行运行这些写命令。重启会清除进程内暂停，不能替代反代停流。
+
+## 宿主机备份保留
+
+适用于可信的 Linux 本机 Docker 卷和标准私有安装。以 root 在安装目录运行。已有安装先从匹配版本的源码复制 `deploy/backup-retention.py`，权限设为 0600。保留安装目录中的 `.codexone-retention.json`，迁移或替换安装目录时一并转移。
+
+`python3 backup-retention.py list` 只读列出离线副本的完整清单 SHA-256、分类、创建时间（Unix 秒）和数据库字节数，末行显示预计回收的数据库字节数。按时间保留最近三份升级备份（`upgrade`），当前回退副本（`rollback`）即使更早也保留。`expired` 将在下次清理时删除。未登记的手工备份（`manual`）永久保留。锁定（`locked`）还阻止工具手动删除，不限制宿主机管理员直接操作文件。
+
+```sh
+# ID 为 list 输出的第一列，每条命令单独按需使用
+python3 backup-retention.py lock "$ID"
+python3 backup-retention.py unlock "$ID"
+python3 backup-retention.py delete "$ID" --confirm-delete "$ID"
+```
+
+旧版独立备份也使用 `upgrade-` 前缀。仅对已查证用途的历史升级副本执行 `python3 backup-retention.py register "$ID"`，登记后即参与轮换。先查看列表，再运行 `python3 backup-retention.py prune`。删除不可撤销。当前回退记录会随清理自动登记。若暂停任务期间连续切换，多次切换间遗漏的副本按手工备份保留，须另行核对。
+
+启用自动任务前，确认安装目录、其中的宿主维护脚本、私有安装配置均由 root 所有，路径各级均不可由其他用户写入。运行时卷和运行时读取的密钥文件继续由 Compose 配置的非 root UID 管理。将源码 `deploy/codexone-backups.{service,path,timer}` 三个模板中的 `@INSTALL_DIR@` 替换为安装目录绝对路径（使用字母、数字、斜线、点、下划线和短横线），以同名文件安装到 `/etc/systemd/system/`。执行以下命令。
+
+```sh
+systemctl daemon-reload
+systemctl enable codexone-backups.path codexone-backups.timer
+systemctl start codexone-backups.path codexone-backups.timer
+systemctl list-timers codexone-backups.timer
+journalctl -u codexone-backups.service -n 20
+```
+
+回退记录变更时检查，开机五分钟后及此后每小时补查。任务失败时检查日志、未完成切换、登记表与卷内容，保留隔离目录供核对。停用时先 stop 再 disable 上述 path 与 timer，等待正在执行的任务结束。网关约每 30 秒重新扫描备份目录，宿主清理后的目录占用和容量提醒随下一次成功扫描刷新。在线备份执行期间，扫描在该轮结束后继续。管理台显示在线备份的下一次计划和预计回收量。宿主任务计划、离线校验、锁定与回退状态以宿主命令输出为准。
 
 ## 人工升级
 

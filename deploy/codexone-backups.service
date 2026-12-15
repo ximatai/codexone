@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply CodexOne upgrade backup retention
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=@INSTALL_DIR@
+UMask=0077
+Nice=15
+Environment=PYTHONIOENCODING=utf-8 LANG=en_US.utf8 LC_ALL=en_US.utf8
+ExecStartPre=/bin/sleep 3
+ExecStart=/usr/bin/python3 @INSTALL_DIR@/backup-retention.py prune
+TimeoutStartSec=30min

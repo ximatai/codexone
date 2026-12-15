@@ -1,0 +1,10 @@
+[Unit]
+Description=Check CodexOne backup retention hourly
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+Unit=codexone-backups.service
+
+[Install]
+WantedBy=timers.target

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::{self, DirEntry};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
@@ -39,9 +40,27 @@ pub struct BackupObservation {
     pub last_skipped_unix_seconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_pressure: Option<BackupPressure>,
+    pub inventory_available: bool,
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_run_unix_seconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_reclaim_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundles: Option<Vec<BackupBundle>>,
     pub retained_count: usize,
     pub total_bytes: u64,
     pub largest_bundle_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupBundle {
+    pub id: String,
+    pub created_unix_seconds: i64,
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_unix_seconds: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -87,6 +106,14 @@ impl BackupStatus {
         self.0.cancelled.store(true, Ordering::Relaxed);
     }
 
+    pub fn schedule(&self, delay: Option<Duration>, running: bool) {
+        self.update(|status| {
+            status.running = running;
+            status.next_run_unix_seconds =
+                delay.and_then(|delay| now().ok()?.checked_add(delay.as_secs() as i64));
+        });
+    }
+
     fn update(&self, update: impl FnOnce(&mut BackupObservation)) {
         update(&mut self.0.observation.lock().expect("backup observation"));
     }
@@ -117,6 +144,7 @@ pub struct OnlineBackup {
     source: DatabaseBackupSource,
     protection: Option<Arc<AccountCredentialCipher>>,
     status: BackupStatus,
+    verified: BTreeMap<(String, String), i64>,
     #[cfg(feature = "backup-test-support")]
     after_first_batch: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -128,11 +156,12 @@ impl OnlineBackup {
         protection: Option<Arc<AccountCredentialCipher>>,
     ) -> Self {
         let root = files::normalized_leaf(&root).unwrap_or(root);
-        let backup = Self {
+        let mut backup = Self {
             root,
             source,
             protection,
             status: BackupStatus::default(),
+            verified: BTreeMap::new(),
             #[cfg(feature = "backup-test-support")]
             after_first_batch: None,
         };
@@ -217,7 +246,11 @@ impl OnlineBackup {
         }
     }
 
-    fn perform_checked(&self, check: &mut SnapshotCheck, phase: &mut BackupFailure) -> Result<()> {
+    fn perform_checked(
+        &mut self,
+        check: &mut SnapshotCheck,
+        phase: &mut BackupFailure,
+    ) -> Result<()> {
         check.run()?;
         validate_root(&self.root)?;
         let (mut count, owned) = self.owned_entries()?;
@@ -255,6 +288,10 @@ impl OnlineBackup {
         *phase = BackupFailure::SnapshotFailed;
         fs::rename(&partial, self.root.join(name))?;
         files::sync_directory(&self.root)?;
+        if let Ok(at) = now() {
+            self.verified
+                .insert((manifest.id, manifest.database_sha256), at);
+        }
         self.status.update(|status| {
             status.last_success_unix_seconds = Some(manifest.created_unix_seconds)
         });
@@ -295,19 +332,22 @@ impl OnlineBackup {
         validate_root(&self.root)?;
         let mut entries = Vec::new();
         let (_, owned) = self.owned_entries()?;
+        let mut ids = BTreeSet::new();
         for entry in owned.into_iter().filter(|entry| !entry.partial) {
             files::private_directory(&entry.path)?;
             let bytes = files::read_bounded(&entry.path.join("manifest.json"), 8192)?;
             let manifest: SnapshotManifest = serde_json::from_slice(&bytes)?;
             if manifest.format != 1
                 || !is_uuid(&manifest.id)
-                || manifest.created_unix_seconds <= 0
+                || !ids.insert(manifest.id.clone())
+                || !(1..253_402_300_800).contains(&manifest.created_unix_seconds)
                 || !(1..=MAX_DATABASE_BYTES).contains(&manifest.database_bytes)
             {
                 return Err(Error::Invalid);
             }
             entries.push(Entry {
                 path: entry.path,
+                identity: (manifest.id, manifest.database_sha256),
                 created: manifest.created_unix_seconds,
                 bytes: manifest.database_bytes as u64 + bytes.len() as u64,
             });
@@ -316,10 +356,37 @@ impl OnlineBackup {
         Ok(entries)
     }
 
-    fn refresh_inventory(&self) -> Result<()> {
-        let entries = self.inventory()?;
-        let total_bytes = directory_bytes(&self.root, &self.status)?;
+    pub fn refresh_inventory(&mut self) -> Result<()> {
+        let sampled = self.sample_inventory();
+        let (entries, total_bytes) = match sampled {
+            Ok(sample) => sample,
+            Err(error) => {
+                self.status.update(|status| {
+                    status.inventory_available = false;
+                    status.bundles = None;
+                    status.estimated_reclaim_bytes = None;
+                });
+                return Err(error);
+            }
+        };
+        self.verified
+            .retain(|identity, _| entries.iter().any(|e| &e.identity == identity));
+        let excess = (entries.len() + 1).saturating_sub(RETAINED_BUNDLES);
+        let reclaim = entries.iter().take(excess).map(|entry| entry.bytes).sum();
+        let bundles = entries
+            .iter()
+            .rev()
+            .map(|entry| BackupBundle {
+                id: entry.identity.0.clone(),
+                created_unix_seconds: entry.created,
+                bytes: entry.bytes,
+                verified_unix_seconds: self.verified.get(&entry.identity).copied(),
+            })
+            .collect();
         self.status.update(|status| {
+            status.inventory_available = true;
+            status.estimated_reclaim_bytes = Some(reclaim);
+            status.bundles = Some(bundles);
             status.retained_count = entries.len();
             status.total_bytes = total_bytes;
             status.last_success_unix_seconds = entries.last().map(|entry| entry.created);
@@ -328,10 +395,17 @@ impl OnlineBackup {
         });
         Ok(())
     }
+
+    fn sample_inventory(&self) -> Result<(Vec<Entry>, u64)> {
+        let entries = self.inventory()?;
+        let total_bytes = directory_bytes(&self.root, &self.status)?;
+        Ok((entries, total_bytes))
+    }
 }
 
 struct Entry {
     path: PathBuf,
+    identity: (String, String),
     created: i64,
     bytes: u64,
 }
@@ -484,6 +558,40 @@ mod tests {
             snapshot::verify_backup(&entry.path, None).unwrap();
         }
         snapshot::verify_backup(&manual, None).unwrap();
+    }
+
+    #[test]
+    fn inventory_refresh_updates_size_and_reports_unavailable_scan() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let database = Database::open_or_create(root.join("core.sqlite")).unwrap();
+        let directory = root.join("backups");
+        files::create_directory(&directory).unwrap();
+        let offline = directory.join("offline");
+        snapshot::backup_locked(database.connection(), database.path(), &offline, None).unwrap();
+        let mut job = OnlineBackup::new(directory.clone(), database.backup_source(), None);
+        job.perform(normal);
+        let before = job.status().observation();
+        assert!(before.inventory_available);
+        assert!(
+            before.bundles.as_ref().unwrap()[0]
+                .verified_unix_seconds
+                .is_some()
+        );
+        assert_eq!(before.estimated_reclaim_bytes, Some(0));
+
+        fs::remove_dir_all(offline).unwrap();
+        job.refresh_inventory().unwrap();
+        let after = job.status().observation();
+        assert!(after.total_bytes < before.total_bytes);
+        assert_eq!(after.retained_count, 1);
+
+        fs::rename(&directory, root.join("moved")).unwrap();
+        assert!(job.refresh_inventory().is_err());
+        let unavailable = job.status().observation();
+        assert!(!unavailable.inventory_available);
+        assert!(unavailable.bundles.is_none());
+        assert!(unavailable.estimated_reclaim_bytes.is_none());
     }
 
     #[test]
