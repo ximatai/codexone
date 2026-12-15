@@ -186,6 +186,7 @@ impl StaticIdentity {
             requirements: Some(request.requirements),
             references: Some(request.references),
             reasoning_effort: request.reasoning_effort.map(sanitize_metadata),
+            selected_reasoning_effort: request.selected_reasoning_effort.map(sanitize_metadata),
             service_tier: request.service_tier.map(sanitize_metadata),
             client: request.client,
             routing_reason: None,
@@ -217,5 +218,6 @@ pub struct StaticAdmissionRequest {
     pub requirements: Requirements,
     pub references: Vec<ObjectBinding>,
     pub reasoning_effort: Option<String>,
+    pub selected_reasoning_effort: Option<String>,
     pub service_tier: Option<String>,
 }

@@ -1050,6 +1050,7 @@ export function UsageOverview({
             <PerformanceComparison
               filters={scope}
               accounts={accounts.data}
+              keyLabels={labels}
               onUnauthorized={onUnauthorized}
             />
           )}

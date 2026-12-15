@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [档位重放与缓存分析](v12668-effort/proposal.md) · [任务](v12668-effort/tasks.md)
+
 - [账号池、诊断和维护](pool-insights/proposal.md) · [任务](pool-insights/tasks.md)
 
 - [首次输出延迟与性能对比](output-latency/proposal.md) · [任务](output-latency/tasks.md)

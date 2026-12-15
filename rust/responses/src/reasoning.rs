@@ -5,6 +5,8 @@ use codexone_wire::reasoning::{EFFORTS, policy_effort};
 const DENIED: ProtocolError = ProtocolError::new(403, "reasoning_effort_not_allowed");
 const CONTEXT_UNAVAILABLE: ProtocolError =
     DENIED.with_detail("reasoning_effort_context_unavailable");
+const MODEL_DENIED: ProtocolError = DENIED.with_detail("reasoning_effort_model_not_allowed");
+const KEY_DENIED: ProtocolError = DENIED.with_detail("reasoning_effort_key_not_allowed");
 const INVALID_UPDATE: ProtocolError = DENIED.with_detail("reasoning_effort_update_invalid");
 
 /// Complete, bounded facts about a response context. No request items are retained.
@@ -57,10 +59,16 @@ pub(crate) fn evaluate(
         return Ok(facts.ok());
     }
     let facts = facts?;
-    if facts.efforts().any(|effort| {
-        !model_efforts.contains(&effort) || key_efforts.is_some_and(|key| !key.contains(&effort))
-    }) {
-        return Err(DENIED);
+    if facts
+        .baseline
+        .into_iter()
+        .chain(facts.selected())
+        .any(|effort| !model_efforts.contains(&effort))
+    {
+        return Err(MODEL_DENIED);
+    }
+    if key_efforts.is_some_and(|key| facts.efforts().any(|effort| !key.contains(&effort))) {
+        return Err(KEY_DENIED);
     }
     Ok(Some(facts))
 }
@@ -168,11 +176,12 @@ mod tests {
         let turn = |effort| request(effort, "[]", false, Mode::Generation);
         let facts = model.validate(&turn("disabled"), None).unwrap().unwrap();
         assert_eq!(facts.selected(), Some("persistent"));
-        for effort in ["persistent", "max", "medium"] {
-            assert_eq!(model.validate(&turn(effort), None), Err(DENIED));
+        assert_eq!(model.validate(&turn("persistent"), None), Err(DENIED));
+        for effort in ["max", "medium"] {
+            assert_eq!(model.validate(&turn(effort), None), Err(KEY_DENIED));
         }
         model.effective_reasoning_efforts = &["ultra"];
-        assert_eq!(model.validate(&turn("disabled"), None), Err(DENIED));
+        assert_eq!(model.validate(&turn("disabled"), None), Err(MODEL_DENIED));
     }
 
     #[test]
@@ -190,7 +199,7 @@ mod tests {
         assert_eq!(facts.selected(), Some("medium"));
         assert_eq!(facts.efforts().collect::<Vec<_>>(), ALL);
         let reduced = policy(Some(&["low", "medium"]));
-        assert_eq!(reduced.validate(&first, None), Err(DENIED));
+        assert_eq!(reduced.validate(&first, None), Err(KEY_DENIED));
 
         let continuation = request("low", "[]", true, Mode::Generation);
         let inherited = policy(Some(ALL))
@@ -198,7 +207,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(inherited.selected(), Some("medium"));
-        assert_eq!(reduced.validate(&continuation, Some(facts)), Err(DENIED));
+        assert_eq!(
+            reduced.validate(&continuation, Some(facts)),
+            Err(KEY_DENIED)
+        );
         assert_eq!(
             reduced.validate(&continuation, None).unwrap_err().detail,
             Some("reasoning_effort_context_unavailable")
@@ -208,6 +220,23 @@ mod tests {
         let facts = reduced.validate(&fresh, Some(facts)).unwrap().unwrap();
         assert_eq!(facts.selected(), Some("low"));
         assert_eq!(facts.efforts().collect::<Vec<_>>(), ["low"]);
+    }
+
+    #[test]
+    fn switched_model_accepts_superseded_updates_but_keeps_key_checks() {
+        let updates = r#"[
+            {"type":"configuration_update","reasoning":{"effort":"disabled"}},
+            {"type":"message","role":"user","content":"synthetic"},
+            {"type":"configuration_update","reasoning":{"effort":"high"}}
+        ]"#;
+        let model = policy(Some(&["persistent", "low", "high"]));
+        let request = request("low", updates, false, Mode::Generation);
+        let facts = model.validate(&request, None).unwrap().unwrap();
+        assert_eq!(facts.selected(), Some("high"));
+        assert_eq!(
+            policy(Some(&["low", "high"])).validate(&request, None),
+            Err(KEY_DENIED)
+        );
     }
 
     #[test]
@@ -244,7 +273,10 @@ mod tests {
             ..policy(None)
         };
         let wrong_level = request("xhigh", "[]", false, Mode::Generation);
-        assert_eq!(explicit_directory.validate(&wrong_level, None), Err(DENIED));
+        assert_eq!(
+            explicit_directory.validate(&wrong_level, None),
+            Err(MODEL_DENIED)
+        );
     }
 
     #[test]
@@ -269,8 +301,8 @@ mod tests {
             false,
             Mode::Warmup,
         );
-        assert_eq!(policy.validate(&update, None), Err(DENIED));
+        assert_eq!(policy.validate(&update, None), Err(KEY_DENIED));
         let explicit = request("high", "[]", false, Mode::Warmup);
-        assert_eq!(policy.validate(&explicit, None), Err(DENIED));
+        assert_eq!(policy.validate(&explicit, None), Err(KEY_DENIED));
     }
 }

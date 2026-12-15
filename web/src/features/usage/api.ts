@@ -109,6 +109,7 @@ export interface UsageReport {
     dispatchStarted?: boolean | null;
     httpFallback?: boolean | null;
     reasoningEffort?: string | null;
+    selectedReasoningEffort?: string | null;
     serviceTier?: string | null;
     actualServiceTier?: string | null;
     upstreamIncompleteReason?: (typeof incompleteReasons)[number] | null;
@@ -245,6 +246,7 @@ function parseRows(list: unknown[], start: number, end: number): UsageRow[] {
       throw invalid();
     return {
       reasoningEffort: metadataValue(item.reasoningEffort),
+      selectedReasoningEffort: metadataValue(item.selectedReasoningEffort),
       serviceTier: metadataValue(item.serviceTier),
       actualServiceTier: metadataValue(item.actualServiceTier),
       upstreamIncompleteReason:
@@ -766,10 +768,18 @@ function performanceGroup(raw: unknown) {
     totalSamples = integer(row.totalSamples, succeeded),
     rateSamples = integer(row.rateSamples, succeeded),
     generationSamples = integer(row.generationSamples ?? 0, succeeded);
+  const cacheSamples = integer(row.cacheSamples ?? 0, requests);
+  const cacheHitPercent =
+    row.cacheHitPercent === undefined && cacheSamples === 0
+      ? null
+      : metric("cacheHitPercent", cacheSamples);
+  if (cacheHitPercent !== null && cacheHitPercent > 100) throw invalid();
   return {
     name: nullableText(row.name),
     requests,
     succeeded,
+    cacheSamples,
+    cacheHitPercent,
     tokenSamples,
     textSamples,
     totalSamples,
@@ -831,6 +841,8 @@ export async function fetchPerformance(
     truncated: data.truncated,
     intervalSeconds,
     trend,
+    keys:
+      data.keys === undefined ? { count: 0, rows: [] } : breakdown(data.keys),
     models: breakdown(data.models),
     accounts: breakdown(data.accounts),
   };

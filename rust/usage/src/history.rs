@@ -277,14 +277,15 @@ fn page(
           json_extract(outcome_json,'$.metrics.queueMilliseconds'),json_extract(outcome_json,'$.metrics.preparationMilliseconds'),
           json_extract(outcome_json,'$.metrics.connectMilliseconds'),json_extract(outcome_json,'$.metrics.connectionReused'),
           json_extract(outcome_json,'$.metrics.dispatchStarted'),json_extract(outcome_json,'$.metrics.httpFallback'),
-          json_extract(outcome_json,'$.cooldownSeconds')
+          json_extract(outcome_json,'$.cooldownSeconds'),
+          json_extract(admission_json,'$.selectedReasoningEffort')
          FROM (SELECT * FROM attempts WHERE {} {older_admissions}
                ORDER BY created_at_epoch DESC,id DESC LIMIT {count})
         UNION ALL
         SELECT 'rejected','r:'||request_id,request_id,at_epoch,key_id,model,mode,NULL,request_id,NULL,'failed',failure,NULL,
           NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
           reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL,
-          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
          FROM (SELECT * FROM request_diagnostics WHERE {} {older_rejections}
                ORDER BY at_epoch DESC,request_id DESC LIMIT {count})) h
         LEFT JOIN managed_keys k ON k.id=h.key_id",
@@ -350,7 +351,8 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         "svgAuthorModel": text(32)?, "usageMissingReasons": missing,
         "upstreamIncompleteReason": text(34)?.filter(|value| INCOMPLETE.contains(&value.as_str())),
         "rejectionStage": reason.as_deref().and_then(rejection_stage), "rejectionReason": reason,
-        "principal": text(50)?, "displayName": text(51)?,
+        "selectedReasoningEffort": text(50)?,
+        "principal": text(51)?, "displayName": text(52)?,
         "clientKind": optional_enum(row,39,CLIENTS)?,
         "clientVersion": text(40)?.filter(|s|valid_version(s)),
         "transport": optional_enum(row,41,TRANSPORTS)?,

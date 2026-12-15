@@ -733,6 +733,8 @@ it("loads comparisons on demand for the report window and masks account names", 
     rateMedian: null,
     generationSamples: 0,
     generationMedian: null,
+    cacheSamples: 1,
+    cacheHitPercent: 0,
   };
   vi.mocked(api.fetchPerformance).mockResolvedValueOnce({
     truncated: false,
@@ -741,6 +743,7 @@ it("loads comparisons on demand for the report window and masks account names", 
     overall: group,
     models: { count: 1, rows: [{ ...group, name: "comparison-model" }] },
     accounts: { count: 1, rows: [{ ...group, name: "accttest" }] },
+    keys: { count: 1, rows: [{ ...group, name: "synthetic-key" }] },
   });
   const view = render(
     <PrivacyMask.Provider value={true}>
@@ -765,6 +768,10 @@ it("loads comparisons on demand for the report window and masks account names", 
   const table = within(screen.getByText("首 Token P95").closest("table")!);
   expect(table.getByLabelText("已隐藏")).toBeVisible();
   expect(table.queryByText(/accttest/)).toBeNull();
+  fireEvent.click(screen.getByText("按 Key"));
+  expect(table.getByRole("columnheader", { name: "Key" })).toBeVisible();
+  expect(table.getAllByText("0.0%")).toHaveLength(2);
+  expect(table.queryByText("synthetic-key")).toBeNull();
   expect(api.fetchPerformance).toHaveBeenCalledTimes(1);
   view.unmount();
 });
@@ -790,9 +797,12 @@ it("explains an empty performance selection", async () => {
       rateMedian: null,
       generationSamples: 0,
       generationMedian: null,
+      cacheSamples: 0,
+      cacheHitPercent: null,
     },
     models: empty,
     accounts: empty,
+    keys: empty,
   });
   render(
     <UsageOverview selection={null} paused={false} onUnauthorized={vi.fn()} />,

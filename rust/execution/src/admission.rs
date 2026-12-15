@@ -370,7 +370,12 @@ fn catalog_allows(
         &request.model,
         request.mode == Mode::Warmup,
         request.reasoning_effort.as_deref().map(policy_effort),
-        request.reasoning_context.as_deref(),
+        request.reasoning_context.as_ref().map(|_| {
+            request
+                .selected_reasoning_effort
+                .as_deref()
+                .map(policy_effort)
+        }),
     )
 }
 
@@ -380,22 +385,19 @@ fn catalog_supports(
     model: &str,
     warmup: bool,
     reasoning: Option<&str>,
-    context: Option<&[&str]>,
+    selected: Option<Option<&str>>,
 ) -> Result<bool> {
-    let context = context.map(serde_json::to_string).transpose()?;
     let denied: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM model_directory WHERE singleton=1)
           AND NOT EXISTS (
             SELECT 1 FROM model_directory_routes r WHERE model=?1 AND (account IS NULL OR account=?2)
              AND (reasoning_efforts IS NULL OR (
                ((?4 IS NULL AND ?3) OR ?4 IN (SELECT value FROM json_each(r.reasoning_efforts)))
-               AND ?5 IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM json_each(?5) AS seen
-                   WHERE NOT EXISTS (SELECT 1 FROM json_each(r.reasoning_efforts) AS allowed
-                                     WHERE allowed.value = seen.value))
+               AND ?5
+               AND (?6 IS NULL OR ?6 IN (SELECT value FROM json_each(r.reasoning_efforts)))
              ))
           )",
-        params![model, account, warmup, reasoning, context],
+        params![model, account, warmup, reasoning, selected.is_some(), selected.flatten()],
         |row| row.get(0),
     )?;
     Ok(!denied)
@@ -692,7 +694,7 @@ pub(crate) fn admit_priming(
         &request.model,
         false,
         Some(policy_effort(&request.reasoning_effort)),
-        Some(&[policy_effort(&request.reasoning_effort)]),
+        Some(Some(policy_effort(&request.reasoning_effort))),
     )? {
         return Err(Error::Conflict);
     }
@@ -719,6 +721,7 @@ pub(crate) fn admit_priming(
         requirements: Some(Requirements::default()),
         references: None,
         reasoning_effort: Some(request.reasoning_effort),
+        selected_reasoning_effort: None,
         service_tier: None,
         client: None,
         routing_reason: None,
@@ -798,7 +801,7 @@ pub(crate) fn preview(
                 &input.model,
                 false,
                 input.effort.as_deref(),
-                Some(&context),
+                Some(input.effort.as_deref()),
             )
         },
     )
@@ -929,6 +932,7 @@ fn managed_intent(
         requirements: Some(request.requirements.clone()),
         references: Some(request.references.clone()),
         reasoning_effort: request.reasoning_effort.clone().map(sanitize_metadata),
+        selected_reasoning_effort: request.selected_reasoning_effort.clone(),
         client: request.client.clone(),
         service_tier: request.service_tier.clone().map(sanitize_metadata),
         routing_reason: None,

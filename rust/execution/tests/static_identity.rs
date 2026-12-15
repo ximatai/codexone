@@ -84,6 +84,7 @@ fn request(attempt: &str, previous_response_id: Option<&str>) -> StaticAdmission
         requirements: Requirements::default(),
         references: previous_response_id.into_iter().map(response).collect(),
         reasoning_effort: None,
+        selected_reasoning_effort: None,
         service_tier: None,
     }
 }
