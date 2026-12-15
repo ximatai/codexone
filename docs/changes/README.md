@@ -8,7 +8,6 @@
 
 - [用量价值与运行保障](v127/proposal.md) · [验收](v127/tasks.md)
 
-- [套餐与 API 费用试算](subscription-comparison/proposal.md) · [验收](subscription-comparison/tasks.md)
 
 - [Codex 自动发现兼容性诊断](v12668-catalog/proposal.md) · [任务](v12668-catalog/tasks.md)
 - [备份分类保留](backup-retention/proposal.md) · [验收](backup-retention/tasks.md)
