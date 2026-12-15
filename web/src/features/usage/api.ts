@@ -870,6 +870,7 @@ const costMetrics = [
   "apiPicos",
   "cacheReadSavingsPicos",
   "cacheWritePremiumPicos",
+  "longContextPremiumPicos",
   "cachedTokens",
   "write30mTokens",
   "write12hTokens",
@@ -881,14 +882,45 @@ function costTotals(raw: unknown) {
   const metrics = {} as Record<(typeof costMetrics)[number], string>;
   for (const name of costCounts) counts[name] = integer(value[name], 100000);
   for (const name of costMetrics) {
-    const raw = text(value[name], 40);
-    if (!/^\d+$/.test(raw)) throw invalid();
-    metrics[name] = raw;
+    metrics[name] = costDecimal(value[name]);
   }
   return { ...counts, ...metrics };
 }
 
 export type CostTotals = ReturnType<typeof costTotals>;
+
+function costDecimal(value: unknown) {
+  const raw = text(value, 40);
+  if (!/^\d+$/.test(raw)) throw invalid();
+  return raw;
+}
+
+function costRepricing(raw: unknown) {
+  const value = object(raw);
+  function weights(raw: unknown): [string, string, string, string] {
+    if (!Array.isArray(raw) || raw.length !== 4) throw invalid();
+    return [
+      costDecimal(raw[0]),
+      costDecimal(raw[1]),
+      costDecimal(raw[2]),
+      costDecimal(raw[3]),
+    ];
+  }
+  const rates = value.defaultRates;
+  if (rates !== null && (!Array.isArray(rates) || rates.length !== 3))
+    throw invalid();
+  const defaultRates: [string, string, string] | null =
+    rates === null
+      ? null
+      : [costDecimal(rates[0]), costDecimal(rates[1]), costDecimal(rates[2])];
+  return {
+    requests: integer(value.requests, 100000),
+    weights: weights(value.weights),
+    longContextWeights: weights(value.longContextWeights),
+    defaultRates,
+  };
+}
+export type CostRepricing = ReturnType<typeof costRepricing>;
 
 export async function fetchCostReport(
   filters: UsageFilters,
@@ -908,13 +940,17 @@ export async function fetchCostReport(
   )
     throw invalid();
 
-  function groups(raw: unknown) {
+  function groups<T>(
+    raw: unknown,
+    parse: (entry: Record<string, unknown>) => T,
+  ) {
     if (!Array.isArray(raw) || raw.length > 128) throw invalid();
     return raw.map((group) => {
       const entry = object(group);
       return {
         name: nullableText(entry.name),
         totals: costTotals(entry.totals),
+        ...parse(entry),
       };
     });
   }
@@ -926,7 +962,9 @@ export async function fetchCostReport(
     archived: value.archived,
     historicalWithoutTime: value.historicalWithoutTime,
     totals: costTotals(value.totals),
-    byModel: groups(value.byModel),
-    byKey: groups(value.byKey),
+    byModel: groups(value.byModel, (entry) => ({
+      repricing: costRepricing(entry.repricing),
+    })),
+    byKey: groups(value.byKey, () => ({})),
   };
 }

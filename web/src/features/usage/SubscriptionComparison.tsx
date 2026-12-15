@@ -9,6 +9,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
+import { businessDate, timezone } from "../../shared/business-day";
 import { ManagementError } from "../../shared/management";
 import { usePrivacyMask } from "../../shared/privacy-mask";
 import { fetchCostReport, type CostTotals, type UsageFilters } from "./api";
@@ -16,7 +17,13 @@ import { UsageDisclosure } from "./UsageDisclosure";
 import {
   comparisonDefaults,
   loadComparisonPreferences,
-  planForWindow,
+  compareCost,
+  customAmounts,
+  cycleFraction,
+  monthlyCycle,
+  rateInputs,
+  readRate,
+  type RateInputs,
   readCycle,
   readFee,
   saveComparisonPreferences,
@@ -47,6 +54,11 @@ export function SubscriptionComparison(props: Props) {
 
 function Calculator({ filters, labels, onUnauthorized }: Props) {
   const [preferences, setPreferences] = useState(loadComparisonPreferences);
+  const [windowMode, setWindowMode] = useState<"filtered" | "cycle">(
+    "filtered",
+  );
+  const [overrides, setOverrides] = useState<Record<string, RateInputs>>({});
+  const [selectedModel, setSelectedModel] = useState<string | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [dimension, setDimension] = useState<"model" | "key">("model");
   const [loading, setLoading] = useState(false);
@@ -54,10 +66,34 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
+  const fee = readFee(preferences.fee);
+  const days = readCycle(preferences.cycleDays);
+  const renewalDay = readCycle(preferences.renewalDay);
+  const offset = filters.offsetMinutes ?? 0;
+  const cycle =
+    preferences.cycleMode === "monthly" && renewalDay !== null
+      ? monthlyCycle(Math.floor(Date.now() / 1000), renewalDay, offset)
+      : null;
+  const window = windowMode === "cycle" && cycle ? cycle : filters.window;
+
   function changePlan(patch: Partial<typeof comparisonDefaults>) {
     const next = { ...preferences, ...patch };
     setPreferences(next);
-    if (readFee(next.fee) !== null && readCycle(next.cycleDays) !== null)
+    if (
+      windowMode === "cycle" &&
+      (patch.cycleMode !== undefined || patch.renewalDay !== undefined)
+    ) {
+      cancel();
+      setReport(null);
+      setError("");
+      if (next.cycleMode === "fixed" || readCycle(next.renewalDay) === null)
+        setWindowMode("filtered");
+    }
+    if (
+      readFee(next.fee) !== null &&
+      readCycle(next.cycleDays) !== null &&
+      readCycle(next.renewalDay) !== null
+    )
       saveComparisonPreferences(next);
   }
 
@@ -75,7 +111,10 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
     setReport(null);
     setLoading(true);
     try {
-      const result = await fetchCostReport(filters, controller.signal);
+      const result = await fetchCostReport(
+        { ...filters, window },
+        controller.signal,
+      );
       if (!controller.signal.aborted) setReport(result);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -95,12 +134,15 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
     }
   }
 
-  const fee = readFee(preferences.fee);
-  const days = readCycle(preferences.cycleDays);
-  const plan =
-    report && fee && days && report.endUnixSeconds > report.startUnixSeconds
-      ? planForWindow(fee, days, report.startUnixSeconds, report.endUnixSeconds)
-      : null;
+  const fraction = report
+    ? cycleFraction(
+        preferences,
+        offset,
+        report.startUnixSeconds,
+        report.endUnixSeconds,
+      )
+    : null;
+  const plan = fee !== null && fraction !== null ? fee * fraction : null;
   const totals = report?.totals;
   const gaps = totals ? coverage(totals) : [];
   const scopeIsFiltered = !!(
@@ -119,16 +161,61 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
     filters.failedOnly ||
     filters.rejectedOnly
   );
-  const complete =
-    totals &&
-    totals.priced > 0 &&
-    gaps.length === 0 &&
-    !report?.archived &&
-    !report?.historicalWithoutTime;
-  const saving =
-    complete && !scopeIsFiltered && plan !== null
-      ? amount(totals.apiPicos) - plan
+  const windowHasUnlocatedUsage =
+    report?.archived || report?.historicalWithoutTime;
+  const defaultComparison =
+    totals?.priced && !windowHasUnlocatedUsage
+      ? compareCost(amount(totals.apiPicos), fee, fraction)
       : null;
+  const sampleOnly = gaps.length > 0 || scopeIsFiltered;
+  const models = report?.byModel ?? [];
+  const adjustable = models.flatMap((model) =>
+    model.name && model.repricing.requests
+      ? [{ ...model, name: model.name }]
+      : [],
+  );
+  const editing =
+    adjustable.find(({ name }) => name === selectedModel) ?? adjustable[0];
+  const inputs = editing
+    ? Object.hasOwn(overrides, editing.name)
+      ? overrides[editing.name]
+      : rateInputs(editing.repricing)
+    : null;
+
+  const custom = models.some(
+    ({ name }) => name !== null && Object.hasOwn(overrides, name),
+  )
+    ? models.reduce(
+        (result, model) => {
+          const rates =
+            model.name && Object.hasOwn(overrides, model.name)
+              ? overrides[model.name]
+              : undefined;
+          const custom = rates && customAmounts(model.repricing, rates);
+          if (rates && !custom) result.invalid = true;
+          if (custom) {
+            result.priced += model.repricing.requests;
+            result.quarters += custom.quarters;
+            result.longContextQuarters += custom.longContextQuarters;
+          } else {
+            result.priced += model.totals.priced;
+            result.quarters += BigInt(model.totals.apiPicos) * 4n;
+            result.longContextQuarters +=
+              BigInt(model.totals.longContextPremiumPicos) * 4n;
+          }
+          return result;
+        },
+        { invalid: false, priced: 0, quarters: 0n, longContextQuarters: 0n },
+      )
+    : null;
+  const customApi =
+    custom && !custom.invalid && custom.priced
+      ? Number(custom.quarters) / 4e12
+      : null;
+  const customComparison =
+    customApi === null || windowHasUnlocatedUsage
+      ? null
+      : compareCost(customApi, fee, fraction);
 
   return (
     <Stack gap="sm">
@@ -146,20 +233,50 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
             fee === null ? "请输入正数，最多 7 位整数和 6 位小数" : undefined
           }
         />
-        <TextInput
-          label="续费周期（天）"
+        <Select
+          label="续费方式"
           size="xs"
-          inputMode="numeric"
-          value={preferences.cycleDays}
-          onChange={(e) => changePlan({ cycleDays: e.currentTarget.value })}
-          error={days === null ? "请输入 1 至 31 的整数" : undefined}
+          allowDeselect={false}
+          value={preferences.cycleMode}
+          onChange={(value) =>
+            changePlan({ cycleMode: value === "monthly" ? "monthly" : "fixed" })
+          }
+          data={[
+            { value: "fixed", label: "固定天数" },
+            { value: "monthly", label: "每月指定日" },
+          ]}
         />
+        {preferences.cycleMode === "monthly" ? (
+          <TextInput
+            label="每月续费日"
+            size="xs"
+            inputMode="numeric"
+            value={preferences.renewalDay}
+            onChange={(e) => changePlan({ renewalDay: e.currentTarget.value })}
+            error={renewalDay === null ? "请输入 1 至 31 的整数" : undefined}
+          />
+        ) : (
+          <TextInput
+            label="续费周期（天）"
+            size="xs"
+            inputMode="numeric"
+            value={preferences.cycleDays}
+            onChange={(e) => changePlan({ cycleDays: e.currentTarget.value })}
+            error={days === null ? "请输入 1 至 31 的整数" : undefined}
+          />
+        )}
         <Button
           size="xs"
           variant="subtle"
           onClick={() => {
             saveComparisonPreferences();
             setPreferences(comparisonDefaults);
+            if (windowMode === "cycle") {
+              cancel();
+              setWindowMode("filtered");
+              setReport(null);
+              setError("");
+            }
           }}
         >
           重置套餐偏好
@@ -174,6 +291,31 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
           </Button>
         )}
       </Group>
+      {cycle && (
+        <Group>
+          <Text size="xs" c="dimmed">
+            当前续费周期 {businessDate(cycle.start, offset)} 至{" "}
+            {businessDate(cycle.end, offset)} 零时
+            {" · "}
+            {timezone(offset)} · 短月在月底续费
+          </Text>
+          <Button
+            size="compact-xs"
+            variant="light"
+            onClick={() => {
+              cancel();
+              setReport(null);
+              setError("");
+              setWindowMode(windowMode === "cycle" ? "filtered" : "cycle");
+            }}
+          >
+            {windowMode === "cycle" ? "使用页面日期范围" : "使用当前续费周期"}
+          </Button>
+          {windowMode === "cycle" && (
+            <Text size="xs">分析范围已切换至当前续费周期。</Text>
+          )}
+        </Group>
+      )}
       {error && (
         <Text role="alert" c="red" size="sm">
           {error}
@@ -203,11 +345,13 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
                 .filter(Boolean)
                 .join(" · ")}
               。仅显示已覆盖费用。
+              {totals.missingWrites > 0 &&
+                "缺失写入证据的输入暂按普通输入计价。"}
             </Text>
           )}
           {scopeIsFiltered && (
             <Text size="xs" c="dimmed">
-              已筛选用量，套餐成本仍为全部账号同期成本。
+              选中范围的用量与全部账号的同期套餐成本比较。
             </Text>
           )}
           {!totals.admitted && (
@@ -215,11 +359,14 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
           )}
           <SimpleGrid cols={{ base: 2, lg: 4 }}>
             {[
-              ["API 等值费用", totals.priced ? money(totals.apiPicos) : "—"],
+              [
+                "默认费率 API 等值费用",
+                totals.priced ? money(totals.apiPicos) : "—",
+              ],
               ["同期套餐成本", plan === null ? "—" : usd.format(plan)],
               [
-                saving !== null && saving < 0 ? "同期套餐多付" : "同期套餐节省",
-                saving === null ? "—" : usd.format(Math.abs(saving)),
+                "长上下文额外费用",
+                totals.priced ? money(totals.longContextPremiumPicos) : "—",
               ],
               [
                 "缓存命中节省",
@@ -234,6 +381,12 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
               </div>
             ))}
           </SimpleGrid>
+          {defaultComparison && (
+            <ComparisonFigures
+              comparison={defaultComparison}
+              reference={sampleOnly}
+            />
+          )}
           {totals.priced > 0 && (
             <Text size="sm">
               普通输入 {money(totals.ordinaryPicos)} · 缓存读取{" "}
@@ -317,12 +470,120 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
               </Table.ScrollContainer>
             </>
           )}
+          {editing && inputs && (
+            <UsageDisclosure title="自定义模型单价" lazy>
+              <Stack gap="xs">
+                <Text size="xs" c="dimmed">
+                  美元 / 百万 Token · 此次面板内有效。未编辑模型使用默认费率。
+                  缓存写入使用普通输入自定义单价的 1.25 倍（30 分钟）或 2.5
+                  倍（12 小时）。
+                </Text>
+                {!editing.repricing.defaultRates && (
+                  <Text size="xs" c="dimmed">
+                    此模型暂无默认费率。自定义试算沿用通用长上下文和 Fast 倍率。
+                  </Text>
+                )}
+                <Group align="end">
+                  <Select
+                    label="编辑模型"
+                    size="xs"
+                    allowDeselect={false}
+                    value={editing.name}
+                    data={adjustable.map(({ name }) => name)}
+                    onChange={setSelectedModel}
+                  />
+                  {(["普通输入单价", "缓存读取单价", "输出单价"] as const).map(
+                    (label, index) => (
+                      <TextInput
+                        key={label}
+                        label={label}
+                        size="xs"
+                        inputMode="decimal"
+                        value={inputs[index]}
+                        onChange={(event) => {
+                          const next: RateInputs = [...inputs];
+                          next[index] = event.currentTarget.value;
+                          setOverrides((saved) => ({
+                            ...saved,
+                            [editing.name]: next,
+                          }));
+                        }}
+                        error={
+                          readRate(inputs[index]) === null &&
+                          Object.hasOwn(overrides, editing.name)
+                            ? "请输入非负数，最多 7 位整数和 6 位小数"
+                            : undefined
+                        }
+                      />
+                    ),
+                  )}
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    disabled={!Object.hasOwn(overrides, editing.name)}
+                    onClick={() =>
+                      setOverrides((saved) => {
+                        const next = { ...saved };
+                        delete next[editing.name];
+                        return next;
+                      })
+                    }
+                  >
+                    恢复此模型默认单价
+                  </Button>
+                </Group>
+                {custom?.invalid && (
+                  <Text size="sm">
+                    补齐已编辑模型的三项单价以更新自定义结果。
+                  </Text>
+                )}
+                {custom && customApi !== null && (
+                  <Text size="sm">
+                    自定义费率 API 等值费用 {usd.format(customApi)}
+                    {" · "}长上下文额外费用{" "}
+                    {usd.format(Number(custom.longContextQuarters) / 4e12)}
+                    {" · "}计入 {custom.priced.toLocaleString()} /{" "}
+                    {totals.admitted.toLocaleString()} 条
+                  </Text>
+                )}
+                {customComparison && (
+                  <ComparisonFigures comparison={customComparison} reference />
+                )}
+              </Stack>
+            </UsageDisclosure>
+          )}
           <Text size="xs" c="dimmed">
             美元 · 费率版本 {report.priceVersion} · 仅用于比较本窗口已观测用量
           </Text>
         </>
       )}
     </Stack>
+  );
+}
+
+function ComparisonFigures({
+  comparison,
+  reference,
+}: {
+  comparison: NonNullable<ReturnType<typeof compareCost>>;
+  reference: boolean;
+}) {
+  const ratio = comparison.percent.toLocaleString("zh-CN", {
+    maximumFractionDigits: 2,
+  });
+  const divisor = comparison.divisor.toLocaleString("zh-CN", {
+    maximumFractionDigits: 2,
+  });
+  return (
+    <Text size="sm">
+      {reference ? "已计入文本样本参考" : "完整窗口用量试算"}
+      {" · "}同期套餐成本占 API {ratio}%
+      {comparison.divisor >= 1 && `（相当于 API 的 1/${divisor}）`}
+      {" · "}
+      {comparison.difference >= 0 ? "API 费用高出" : "套餐成本高出"}{" "}
+      {usd.format(Math.abs(comparison.difference))}
+      {" · "}按已过时长折算一周期 API {usd.format(comparison.cycleApi)}
+    </Text>
   );
 }
 
