@@ -31,6 +31,7 @@ import { OverviewStats, OutputRateTrend } from "./OverviewStats";
 import { useManagementSession } from "../../shared/session";
 import { ManagementError } from "../../shared/management";
 import { localTime } from "../../shared/presentation";
+import { KeyAnomalyReminders } from "./KeyAnomalyReminders";
 import { KeyResults, keySummaryName } from "./KeyResults";
 import { KeyUsageShare } from "../../shared/ui/KeyUsageShare";
 import { businessDate } from "../../shared/business-day";
@@ -602,6 +603,18 @@ export function ActivityOverview({
               },
             }}
           />
+          {!masked &&
+            control.active &&
+            keyReport &&
+            !oldWindow &&
+            !keySummary.isError && (
+              <KeyAnomalyReminders
+                key={keyReport.startUnixSeconds}
+                report={keyReport}
+                sampledAt={keySummary.dataUpdatedAt / 1000}
+                now={Date.now() / 1000}
+              />
+            )}
         </Stack>
         {sidebar && (
           <aside className={styles.sidebar} aria-label="订阅额度与系统状态">
