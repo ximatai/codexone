@@ -51,8 +51,10 @@ def image(root, expected):
 
 def unit(name):
     properties = ('LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'FragmentPath',
-                  'DropInPaths', 'NeedDaemonReload', 'Result', 'ExecMainCode', 'ExecMainStatus',
-                  'ExecMainExitTimestamp')
+                  'DropInPaths', 'NeedDaemonReload')
+    # systemd 219 exits nonzero when asked for properties absent on the unit.
+    if name.endswith('.service'):
+        properties += ('Result', 'ExecMainCode', 'ExecMainStatus', 'ExecMainExitTimestamp')
     raw = ctl['call']('systemctl', '--system', '--no-pager', 'show', '--all',
                       *('--property=' + prop for prop in properties), name, timeout=10)
     return dict(line.split('=', 1) for line in raw.splitlines())
