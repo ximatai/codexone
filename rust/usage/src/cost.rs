@@ -61,11 +61,11 @@ impl Tier {
         }
     }
 
-    fn multiplier(self, price: &Price) -> Option<i128> {
+    fn multiplier(self, price: Option<&Price>) -> Option<i128> {
         match self {
             Self::Standard | Self::Unreported => Some(1),
             Self::Fast => Some(2),
-            Self::Ultrafast => price.ultrafast,
+            Self::Ultrafast => price.and_then(|price| price.ultrafast),
             Self::Unsupported => None,
         }
     }
@@ -101,6 +101,10 @@ struct Totals {
     #[serde(serialize_with = "decimal")]
     cache_write_premium_picos: i128,
     #[serde(serialize_with = "decimal")]
+    long_context_premium_picos: i128,
+    #[serde(skip)]
+    repricing: Repricing,
+    #[serde(serialize_with = "decimal")]
     cached_tokens: i128,
     #[serde(serialize_with = "decimal")]
     write_30m_tokens: i128,
@@ -113,6 +117,36 @@ fn decimal<S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     serializer.collect_str(value)
+}
+
+#[derive(Default)]
+struct Repricing {
+    requests: u32,
+    weights: [i128; 4],
+    long_context_weights: [i128; 4],
+}
+
+impl Repricing {
+    fn document(&self, price: Option<Price>) -> Value {
+        json!({
+            "requests": self.requests,
+            "weights": self.weights.map(|value| value.to_string()),
+            "longContextWeights": self.long_context_weights.map(|value| value.to_string()),
+            "defaultRates": price.map(|price| [price.input, price.cached, price.output].map(|rate| rate.to_string())),
+        })
+    }
+}
+
+// Ordinary input, cached reads, retention-weighted writes, output. Represent
+// fractional equivalent tokens in quarters so both pricing paths stay exact.
+fn charge(weights: [i128; 4], price: &Price) -> [i128; 4] {
+    let [ordinary, cached, write, output] = weights;
+    [
+        ordinary * price.input / 4,
+        cached * price.cached / 4,
+        write * price.input / 4,
+        output * price.output / 4,
+    ]
 }
 
 struct Attempt<'a> {
@@ -166,31 +200,56 @@ impl Totals {
         self.write_12h_tokens += extended;
         if input == 0 && output == 0 {
             self.priced += 1;
+            self.repricing.requests += 1;
             return;
         }
-        let Some(price) = attempt.model.and_then(|model| price(model, attempt.at)) else {
+        let price = attempt.model.and_then(|model| price(model, attempt.at));
+        let speed = attempt.tier.multiplier(price.as_ref());
+        if let Some(speed) = speed {
+            let input_factor = speed * if long { 2 } else { 1 };
+            let short_weights = [
+                (i128::from(uncached) - short - extended) * speed * 4,
+                i128::from(cached) * speed * 4,
+                (short + extended * 2) * speed * 5,
+                i128::from(output) * speed * 4,
+            ];
+            let extra = if long {
+                [
+                    short_weights[0],
+                    short_weights[1],
+                    short_weights[2],
+                    short_weights[3] / 2,
+                ]
+            } else {
+                [0; 4]
+            };
+            let weights = std::array::from_fn(|index| short_weights[index] + extra[index]);
+            self.repricing.requests += 1;
+            for (index, value) in weights.into_iter().enumerate() {
+                self.repricing.weights[index] += value;
+                self.repricing.long_context_weights[index] += extra[index];
+            }
+            if let Some(price) = price {
+                let [ordinary, cache_read, cache_write, output] = charge(weights, &price);
+                self.priced += 1;
+                self.ordinary_picos += ordinary;
+                self.cache_read_picos += cache_read;
+                self.cache_write_picos += cache_write;
+                self.output_picos += output;
+                self.api_picos += ordinary + cache_read + cache_write + output;
+                self.long_context_premium_picos += charge(extra, &price).iter().sum::<i128>();
+                self.cache_read_savings_picos +=
+                    i128::from(cached) * (price.input - price.cached) * input_factor;
+                self.cache_write_premium_picos +=
+                    cache_write - (short + extended) * price.input * input_factor;
+                return;
+            }
+        }
+        if price.is_none() {
             self.missing_price += 1;
-            return;
-        };
-        let Some(speed) = attempt.tier.multiplier(&price) else {
+        } else {
             self.unsupported_tier += 1;
-            return;
-        };
-        let input_factor = speed * if long { 2 } else { 1 };
-        let ordinary = (i128::from(uncached) - short - extended) * price.input * input_factor;
-        let cache_read = i128::from(cached) * price.cached * input_factor;
-        let cache_write = (short + extended * 2) * (price.input * 5 / 4) * input_factor;
-        let output = i128::from(output) * speed * (price.output / 2) * if long { 3 } else { 2 };
-        self.priced += 1;
-        self.ordinary_picos += ordinary;
-        self.cache_read_picos += cache_read;
-        self.cache_write_picos += cache_write;
-        self.output_picos += output;
-        self.api_picos += ordinary + cache_read + cache_write + output;
-        self.cache_read_savings_picos +=
-            i128::from(cached) * (price.input - price.cached) * input_factor;
-        self.cache_write_premium_picos +=
-            cache_write - (short + extended) * price.input * input_factor;
+        }
     }
 }
 
@@ -288,6 +347,17 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         params_from_iter(&untimed.values),
         |row| row.get(0),
     )?;
+    let by_model = models
+        .into_iter()
+        .map(|(name, totals)| {
+            let list_rates = name.as_deref().and_then(|model| price(model, now));
+            json!({
+                "repricing": totals.repricing.document(list_rates),
+                "name": name,
+                "totals": totals
+            })
+        })
+        .collect::<Vec<_>>();
     let groups = |map: BTreeMap<Option<String>, Totals>| {
         map.into_iter()
             .map(|(name, totals)| json!({"name": name, "totals": totals}))
@@ -300,7 +370,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         "archived": archived && end > query.start && !query.rejected_only,
         "historicalWithoutTime": historical_without_time,
         "totals": totals,
-        "byModel": groups(models),
+        "byModel": by_model,
         "byKey": groups(keys),
     }))
 }
@@ -329,6 +399,12 @@ mod tests {
         long.add(&attempt);
         assert_eq!(long.long_context, 1);
         assert_eq!(long.api_picos, 3_272_472_000_000);
+        assert_eq!(long.long_context_premium_picos, 1_634_736_000_000);
+        assert_eq!(long.repricing.weights, [6_523_824, 2400, 3000, 3600]);
+        assert_eq!(
+            long.repricing.long_context_weights,
+            [3_261_912, 1200, 1500, 1200]
+        );
         assert_eq!(long.cache_read_savings_picos, 1_140_000_000);
         assert_eq!(long.cache_write_premium_picos, 600_000_000);
 
@@ -347,5 +423,15 @@ mod tests {
         unsupported.add(&attempt);
         assert_eq!(unsupported.priced, 0);
         assert_eq!(unsupported.unsupported_tier, 1);
+        assert_eq!(unsupported.repricing.requests, 0);
+
+        attempt.model = Some("synthetic-private-model");
+        attempt.tier = Tier::Fast;
+        let mut custom = Totals::default();
+        custom.add(&attempt);
+        assert_eq!(custom.priced, 0);
+        assert_eq!(custom.missing_price, 1);
+        assert_eq!(custom.repricing.requests, 1);
+        assert_eq!(custom.repricing.weights, [4_349_216, 1600, 2000, 2400]);
     }
 }
