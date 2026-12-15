@@ -305,7 +305,7 @@ impl DataPlane {
             )?;
             return Ok(reply::json(
                 StatusCode::OK,
-                Bytes::from(document.to_string()),
+                catalog::encode(&document),
                 HeaderMap::new(),
                 request_id,
                 None,

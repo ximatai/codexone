@@ -113,6 +113,8 @@ Responses Lite允许在input原位置使用additional_tools包，包与其中工
 
 受信私有快照条目可提供 `upstream` JSON 对象，与 `catalog` 互斥；须有非空字符串 `base_instructions`，`slug` 若存在必须等于配置模型 ID，单条序列化上限 256 KiB，快照文件上限 4 MiB。未知成员（含嵌套对象）原样保留，不做字段白名单。目录以 upstream 为准，仅覆盖 slug 为配置 ID、priority 为配置顺序；visionInput 非 true 时从 input_modalities 删除 image；upstreamTransport 非 websocket 时设置 prefer_websockets=false；附加现有 codexone_profile 来源信息。所有模型均有完整 profile 才输出 Codex 目录，不输出部分目录。
 
+Codex CLI 0.177.4 对符合自动发现条件的自定义 HTTPS provider 的目录响应施加 1 MiB（1,048,576 字节）上限。显式 `model_catalog_url` 路径不应用该上限。管理台测量完整的目录 JSON 响应，包括 OpenAI 列表、Codex 条目和预算字段，达到上限的 90% 时预警。超过上限或缺少完整 profile 时单列结果。字节诊断不修改目录；数据面继续按上述完整性与授权规则响应。详见 [CLI 0.177.4](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/model-provider/src/models_endpoint.rs#L256-L279)。
+
 旧 `catalog` 为兼容合成路径，行为保持；部署内联 catalog 对快照条目作整体覆盖，覆盖后沿用合成路径。模型基础指导会替换客户端默认指导，管理员须针对模型/版本审核；网关不复制或发明客户端默认提示。目录不授予额外权限，不证明提供者已支持声明的能力。
 
 配置顺序决定 priority，目录内容（包括 upstream 及快照哈希）、指导与顺序进入策略版本；计价版本只包含模型 ID/费率，指导不进入核心持久库。实际版本须显式发现并采用目录和已配置指导，不得以 fallback 元数据下的生成成功充当目录验收。

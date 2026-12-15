@@ -89,8 +89,16 @@ pub(crate) fn authenticate(db: &Connection, digest: &str, now: i64) -> Result<Au
     if key.id != id {
         return Err(Error::StorageUnavailable);
     }
-    Ok(AuthenticatedKey {
-        id,
+    Ok(catalog_scope(key))
+}
+
+pub(crate) fn key_for_catalog(db: &Connection, id: &str, now: i64) -> Result<AuthenticatedKey> {
+    load_key(db, id, now).map(catalog_scope)
+}
+
+fn catalog_scope(key: Key) -> AuthenticatedKey {
+    AuthenticatedKey {
+        id: key.id,
         principal: key.principal,
         revision: key.revision,
         fast_mode: key.fast_mode,
@@ -101,7 +109,7 @@ pub(crate) fn authenticate(db: &Connection, digest: &str, now: i64) -> Result<Au
             image_models: key.policy.image_models.0,
             reasoning_efforts: key.policy.reasoning_efforts,
         },
-    })
+    }
 }
 
 pub(crate) fn credential(db: &Connection, account: &str) -> Result<AccountCredentialRecord> {

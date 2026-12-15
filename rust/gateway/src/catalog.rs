@@ -1,4 +1,5 @@
-use codexone_config::{Model, ResponsesConfiguration, UpstreamTransport};
+use bytes::Bytes;
+use codexone_config::{Model, REASONING_EFFORTS, ResponsesConfiguration, UpstreamTransport};
 use codexone_execution::AuthenticatedKey;
 use codexone_responses::ProtocolError;
 use http::Uri;
@@ -10,17 +11,7 @@ pub fn document(
     uri: &Uri,
     key: Option<&AuthenticatedKey>,
 ) -> Result<Value, ProtocolError> {
-    let models = active.iter().filter(|model| {
-        key.is_none_or(|key| {
-            key.allows_model(&model.id)
-                && key.reasoning_efforts(&model.id).is_none_or(|allowed| {
-                    model
-                        .effective_reasoning_efforts()
-                        .into_iter()
-                        .any(|effort| allowed.iter().any(|entry| entry == effort))
-                })
-        })
-    });
+    let models = visible_models(active, key);
     let vision_allowed = key.is_none_or(AuthenticatedKey::allows_vision);
     let images_allowed = config.image_generation.as_ref().is_some_and(|images| {
         images
@@ -71,6 +62,27 @@ pub fn document(
     }
     result["codexone_execution_budget"] = config.budget_summary();
     Ok(result)
+}
+
+pub fn encode(document: &Value) -> Bytes {
+    Bytes::from(document.to_string())
+}
+
+fn visible_models<'a>(
+    active: &'a [Model],
+    key: Option<&'a AuthenticatedKey>,
+) -> impl Iterator<Item = &'a Model> + Clone {
+    active.iter().filter(move |model| {
+        key.is_none_or(|key| {
+            key.allows_model(&model.id)
+                && key.reasoning_efforts(&model.id).is_none_or(|allowed| {
+                    model
+                        .effective_reasoning_efforts()
+                        .into_iter()
+                        .any(|effort| allowed.iter().any(|entry| entry == effort))
+                })
+        })
+    })
 }
 
 fn requires_profile(uri: &Uri) -> bool {
@@ -192,4 +204,122 @@ fn profile(
         });
     }
     Some(entry)
+}
+
+pub(crate) fn compatibility(
+    config: &ResponsesConfiguration,
+    active: &[Model],
+    key: &AuthenticatedKey,
+) -> Result<Value, ProtocolError> {
+    // The plain request yields the exact same body for complete catalogs and
+    // lets us identify incomplete profiles without treating the 503 as a body.
+    let document = document(config, active, &Uri::from_static("/models"), Some(key))?;
+    let profiles = document["models"].as_array();
+    let size = profiles.map(|_| encode(&document).len());
+    let visible = visible_models(active, Some(key));
+    let models: Vec<_> = visible
+        .enumerate()
+        .map(|(index, model)| {
+            let entry = profiles.and_then(|profiles| profiles.get(index));
+            let complete = model.upstream.is_some()
+                || model
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.base_instructions.is_some());
+            let source = match (model.profile_provenance.as_ref(), model.upstream.is_some(), complete) {
+                (Some(info), _, _) if info.overridden => "inline_override",
+                (Some(_), _, _) => "snapshot",
+                (None, true, _) => "discovery",
+                (None, false, true) => "inline",
+                _ => "missing",
+            };
+            let raw_default = entry.and_then(|entry| entry.get("default_reasoning_level"));
+            let default = raw_default
+                .and_then(Value::as_str)
+                .filter(|effort| REASONING_EFFORTS.contains(effort));
+            let efforts: Vec<_> = model
+                .effective_reasoning_efforts()
+                .into_iter()
+                .filter(|effort| {
+                    key.reasoning_efforts(&model.id)
+                        .is_none_or(|range| range.iter().any(|allowed| allowed == *effort))
+                })
+                .collect();
+            let upstream = model.upstream.as_ref();
+            json!({
+                "id": model.id,
+                "profileSource": source,
+                "snapshot": model.profile_provenance.as_ref().map(|info| json!({
+                    "source": info.source,
+                    "revision": info.revision,
+                    "capturedAt": info.captured_at_unix_seconds,
+                    "stale": info.captured_at_unix_seconds < crate::unix_time() - 2_592_000,
+                    "clientVersions": info.client_versions,
+                })),
+                "reasoningEfforts": efforts,
+                "defaultEffort": default,
+                "defaultValid": raw_default.filter(|value| !value.is_null()).map(|_| default.is_some_and(|effort| efforts.contains(&effort))),
+                "effortUpdates": upstream.and_then(|raw| raw["supports_reasoning_effort_updates"].as_bool()),
+                "fastAdvertised": upstream.and_then(fast_advertised),
+                "supportedInApi": entry.and_then(|raw| raw["supported_in_api"].as_bool()),
+                "pickerVisible": entry.and_then(|raw| match raw["visibility"].as_str()? {
+                    "list" => Some(true),
+                    "hide" | "none" => Some(false),
+                    _ => None,
+                }),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "catalogBytes": size,
+        "automaticLimitBytes": AUTOMATIC_LIMIT_BYTES,
+        "sizeStatus": size.map_or("unavailable", size_status),
+        "fastRequested": key.fast_mode(),
+        "keyRevision": key.revision(),
+        "models": models,
+    }))
+}
+
+const AUTOMATIC_LIMIT_BYTES: usize = 1024 * 1024;
+
+fn size_status(bytes: usize) -> &'static str {
+    if bytes > AUTOMATIC_LIMIT_BYTES {
+        "over_limit"
+    } else if bytes >= AUTOMATIC_LIMIT_BYTES * 9 / 10 {
+        "near_limit"
+    } else {
+        "within_limit"
+    }
+}
+
+fn fast_advertised(entry: &Value) -> Option<bool> {
+    let tiers = entry["service_tiers"].as_array();
+    let legacy = entry["additional_speed_tiers"].as_array();
+    if tiers.is_none() && legacy.is_none() {
+        return None;
+    }
+    Some(
+        tiers.is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+            || legacy.is_some_and(|tiers| tiers.iter().any(|tier| tier == "fast")),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_limit_counts_actual_json_bytes_and_warns_in_advance() {
+        let mut document = json!({"models":[{"base_instructions":"汉\n"}]});
+        let fixed = encode(&document).len();
+        document["models"][0]["base_instructions"] =
+            json!(format!("汉\n{}", "a".repeat(AUTOMATIC_LIMIT_BYTES - fixed)));
+        assert_eq!(encode(&document).len(), AUTOMATIC_LIMIT_BYTES);
+        assert_eq!(size_status(encode(&document).len()), "near_limit");
+        assert_eq!(size_status(encode(&document).len() + 1), "over_limit");
+        assert_eq!(
+            size_status(AUTOMATIC_LIMIT_BYTES * 9 / 10 - 1),
+            "within_limit"
+        );
+    }
 }
