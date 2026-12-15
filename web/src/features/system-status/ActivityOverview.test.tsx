@@ -2,7 +2,9 @@ import { keyReport } from "../../../tests/usage-reports";
 import { dailyReport } from "../../../tests/usage-reports";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { renderPrivate } from "../../../tests/render";
+import { render, renderPrivate } from "../../../tests/render";
+import { PrivacyMask } from "../../shared/privacy-mask";
+import { ManagementSession } from "../../shared/session";
 import { ActivityOverview } from "./ActivityOverview";
 import * as api from "./round2-api";
 import * as management from "../../shared/management";
@@ -206,4 +208,35 @@ it("renders only skeletons in KPI cards before the daily response", async () => 
   expect(kpis.querySelectorAll(".mantine-Skeleton-root")).toHaveLength(4);
   expect(kpis).not.toHaveTextContent("不可用");
   expect(kpis).not.toHaveTextContent("—");
+});
+
+it("hides the anomaly panel in privacy mode and starts fresh after leaving it", async () => {
+  vi.mocked(management.fetchSession).mockResolvedValue({
+    csrf: "synthetic-csrf",
+  });
+  vi.mocked(api.fetchDaily).mockResolvedValue(dailyReport([]));
+  vi.mocked(api.fetchInFlight).mockResolvedValue([]);
+  const start = Math.floor(Date.now() / 86_400_000) * 86_400;
+  vi.mocked(api.fetchKeySummary).mockResolvedValue({
+    ...keyReport([]),
+    startUnixSeconds: start,
+    endUnixSeconds: start + 86_400,
+  });
+  const page = (masked: boolean) => (
+    <ManagementSession>
+      <PrivacyMask.Provider value={masked}>
+        <ActivityOverview />
+      </PrivacyMask.Provider>
+    </ManagementSession>
+  );
+  const view = render(page(false));
+  expect(
+    await screen.findByRole("region", { name: "Key 异常提醒" }),
+  ).toHaveTextContent("正在积累本页观测");
+  view.rerender(page(true));
+  expect(screen.queryByRole("region", { name: "Key 异常提醒" })).toBeNull();
+  view.rerender(page(false));
+  expect(
+    screen.getByRole("region", { name: "Key 异常提醒" }),
+  ).toHaveTextContent("正在积累本页观测");
 });
