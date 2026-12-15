@@ -611,6 +611,9 @@ pub struct UsageEvidence {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cached_tokens: i64,
+    // Optional comparison metadata, excluded from quota and settlement counters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<[i64; 2]>,
     pub images: i64,
     pub estimated_micros: i64,
     pub completeness: Completeness,
@@ -697,6 +700,15 @@ impl UsageEvidence {
             return Err(ExecutionError::InvalidCommand);
         }
         Ok(())
+    }
+
+    pub(crate) fn same_revision(&self, other: &Self) -> bool {
+        if self.cache_write_tokens == other.cache_write_tokens {
+            return self == other;
+        }
+        let mut comparable = self.clone();
+        comparable.cache_write_tokens = other.cache_write_tokens;
+        &comparable == other
     }
 
     pub(crate) fn dominates(&self, older: &Self) -> bool {

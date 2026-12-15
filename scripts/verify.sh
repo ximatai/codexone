@@ -77,6 +77,7 @@ backend_scripts() {
   run_check scripts/verify_admin_round2.py --binary "$binary" --rust-probe "$probe"
   run_check scripts/verify_admin_assets.py --binary "$binary"
   run_check scripts/verify_upgrade.py
+  run_check scripts/verify_host_operations.py --binary "$binary"
   run_check scripts/verify_pool_config.py --binary "$binary"
   run_check scripts/verify_migration_cutback.py --binary "$binary"
 }

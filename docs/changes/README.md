@@ -6,6 +6,9 @@
 
 ## 活动提案
 
+- [用量价值与运行保障](v127/proposal.md) · [验收](v127/tasks.md)
+
+
 - [Codex 自动发现兼容性诊断](v12668-catalog/proposal.md) · [任务](v12668-catalog/tasks.md)
 - [备份分类保留](backup-retention/proposal.md) · [验收](backup-retention/tasks.md)
 - [档位重放与缓存分析](v12668-effort/proposal.md) · [任务](v12668-effort/tasks.md)

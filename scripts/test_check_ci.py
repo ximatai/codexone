@@ -155,6 +155,7 @@ class ChangedPathsTests(unittest.TestCase):
 
     def test_keeps_migrated_Rust_checks_in_all_shard_modes(self):
         replacements = {
+            'scripts/verify_host_operations.py',
             'scripts/verify_accounts.py', 'scripts/verify_admin_round2.py',
             'scripts/rust_compat/execution_recovery.py', 'scripts/verify_key_maintenance.py',
             'scripts/verify_storage_pressure.py', 'scripts/verify_upstream_proxy.py', 'scripts/rust_compat/readiness.py',

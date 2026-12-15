@@ -1502,7 +1502,7 @@ impl Execution {
                 };
             }
             if evidence.revision == previous.revision {
-                return if evidence == *previous {
+                return if evidence.same_revision(previous) {
                     Ok(())
                 } else {
                     Err(Error::Conflict)

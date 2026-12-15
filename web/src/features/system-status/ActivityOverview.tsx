@@ -31,6 +31,9 @@ import { OverviewStats, OutputRateTrend } from "./OverviewStats";
 import { useManagementSession } from "../../shared/session";
 import { ManagementError } from "../../shared/management";
 import { localTime } from "../../shared/presentation";
+import { SubscriptionComparison } from "../usage/SubscriptionComparison";
+import { defaults } from "../usage/api";
+import { KeyAnomalyReminders } from "./KeyAnomalyReminders";
 import { KeyResults, keySummaryName } from "./KeyResults";
 import { KeyUsageShare } from "../../shared/ui/KeyUsageShare";
 import { businessDate } from "../../shared/business-day";
@@ -361,6 +364,24 @@ export function ActivityOverview({
               loading={daily.isPending}
             />
           )}
+          {keyReport && !oldWindow && !keySummary.isError && !masked && (
+            <SubscriptionComparison
+              filters={{
+                ...defaults(keyReport.businessDay.offsetMinutes),
+                offsetMinutes: keyReport.businessDay.offsetMinutes,
+                window: {
+                  start: keyReport.startUnixSeconds - 6 * 86400,
+                  end: keyReport.endUnixSeconds,
+                },
+              }}
+              labels={
+                new Map(
+                  keyReport.keys.map((row) => [row.keyID, keySummaryName(row)]),
+                )
+              }
+              onUnauthorized={owner.invalidate}
+            />
+          )}
           <div className={styles.usageCharts}>
             <KeyUsageShare
               compact
@@ -602,6 +623,18 @@ export function ActivityOverview({
               },
             }}
           />
+          {!masked &&
+            control.active &&
+            keyReport &&
+            !oldWindow &&
+            !keySummary.isError && (
+              <KeyAnomalyReminders
+                key={keyReport.startUnixSeconds}
+                report={keyReport}
+                sampledAt={keySummary.dataUpdatedAt / 1000}
+                now={Date.now() / 1000}
+              />
+            )}
         </Stack>
         {sidebar && (
           <aside className={styles.sidebar} aria-label="订阅额度与系统状态">

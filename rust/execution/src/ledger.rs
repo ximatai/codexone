@@ -161,7 +161,7 @@ fn save_evidence(
         )
         .optional()?;
     if let Some(existing) = existing {
-        return if serde_json::from_str::<UsageEvidence>(&existing)? == *evidence {
+        return if serde_json::from_str::<UsageEvidence>(&existing)?.same_revision(evidence) {
             Ok(None)
         } else {
             Err(Error::Conflict)
@@ -171,7 +171,7 @@ fn save_evidence(
         let valid = match revision.cmp(&latest.revision) {
             std::cmp::Ordering::Less => latest.dominates(evidence),
             std::cmp::Ordering::Greater => evidence.dominates(latest),
-            std::cmp::Ordering::Equal => latest == evidence,
+            std::cmp::Ordering::Equal => latest.same_revision(evidence),
         };
         if !valid {
             return Err(Error::Conflict);
