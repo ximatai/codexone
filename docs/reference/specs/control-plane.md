@@ -94,6 +94,7 @@ CAS/结果不明后锁定变更，成功重新读取才解锁；读取仍失败�
 | GET /api/usage/daily | days=1..31（缺省7）、可选key/model | businessDay={offsetMinutes}、timezone、days、buckets（按日升序）：atUnixSeconds、requests、succeeded、failed、cancelled、failures（类别→次数）、metrics |
 | GET /api/usage/in-flight | limit=1..200（缺省200） | rows：id、keyID、principal、displayName、model、mode、accountID、accountDisplayName、startedAtUnixSeconds、elapsedSeconds、hasFirstEvent；按开始时间/id倒序 |
 | GET /api/usage/breakdown | 同用量时间和筛选，必填 by=model、key、account、client、clientVersion、transport 或 fault | by、rows，含组名、是否合并、组数、请求量、结果计数、计量不完整数、最近请求时间与 metrics |
+| GET /api/usage/cost | 同用量时间与筛选，不接受游标或分页模式 | 实际起止秒、priceVersion、archived、historicalWithoutTime、totals、byModel、byKey。模型另含 repricing 试算权重，见[费用口径](usage.md#套餐与-api-费用试算) |
 | GET /api/usage/performance | 同用量时间和筛选 | truncated、overall、models、accounts、intervalSeconds 与 trend，见[用量规范](usage.md) |
 | GET /api/usage | 原有start/end与筛选、limit=1..100、after | totals新增averageFirstEventMilliseconds、p95FirstEventMilliseconds、averageTotalMilliseconds；现有admitted/failed/cancelled/metrics即筛选合计 |
 | PUT /api/accounts/:id/display-name | JSON revision、displayName（字符串或null） | account（含displayName与新revision）；账号列表/其他变更返回同字段 |
