@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.67](https://github.com/ximatai/codexone/releases/tag/v1.26.67)**（2026-12-13），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.68](https://github.com/ximatai/codexone/releases/tag/v1.26.68)**（2026-12-15），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.68 将内置客户端兼容版本更新到 0.177.4。管理台可按 Key 核对模型目录体积和档位，区分顶层请求档位与本轮选中档位，查看缓存命中率及在线备份清单。离线备份轮换需在宿主机单独启用。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.68)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49446908620)和[备份保留说明](docs/guide/backup-upgrade.md#宿主机备份保留)。
 
 v1.26.67 统一模型发现与普通请求的内置客户端版本基线，保留较新的可信快照版本、显式配置和原生客户端标识。路由模拟会按模型与 Key 的共同许可预选推理档位。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.67)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49115548270)和[模型排查指南](docs/guide/faq.md)。
 
