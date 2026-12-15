@@ -1071,7 +1071,7 @@ export function UsageOverview({
               {scope && (
                 <SubscriptionComparison
                   filters={scope}
-                  expected={report.totals.admitted}
+                  labels={labels}
                   onUnauthorized={onUnauthorized}
                 />
               )}

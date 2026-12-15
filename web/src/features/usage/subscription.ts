@@ -1,136 +1,175 @@
-import { fetchExportPage, type UsageFilters, type UsageRow } from "./api";
+import type { CostRepricing } from "./api";
 
-// USD per million tokens. These are comparison presets, never admission prices.
-export type Prices = [string, string, string];
-export const presets = new Map<string, Prices>([
-  ["gpt-6.3-astra", ["8", "0.4", "40"]],
-  ["gpt-6.2-sol", ["2", "0.1", "10"]],
-  ["gpt-6.1-sol", ["2", "0.1", "10"]],
-  ["gpt-6.1-terra", ["1", "0.05", "5"]],
-  ["gpt-6-luna", ["0.1", "0.01", "0.5"]],
-]);
+export type PlanPreferences = {
+  fee: string;
+  cycleMode: "fixed" | "monthly";
+  cycleDays: string;
+  renewalDay: string;
+};
+export const comparisonDefaults: PlanPreferences = {
+  fee: "100",
+  cycleMode: "fixed",
+  cycleDays: "30",
+  renewalDay: "1",
+};
+const preferenceKey = "codexone.usage.subscription.v1";
 
-type Group = { count: number; input: bigint; cached: bigint; output: bigint };
-export function newSample() {
-  return {
-    groups: new Map<string, Group>(),
-    admitted: 0,
-    excluded: 0,
-    assumed: 0,
-    long: 0,
-    fast: 0,
-    ultra: 0,
-  };
-}
-export type Sample = ReturnType<typeof newSample>;
-
-export function addRow(sample: Sample, row: UsageRow) {
-  if (row.kind !== "admitted") return;
-  sample.admitted++;
-  const m = row.metrics;
-  const tier = row.actualServiceTier;
-  const speed =
-    tier === "priority" || tier === "fast"
-      ? 2
-      : tier === "ultrafast"
-        ? 3
-        : tier == null ||
-            tier === "default" ||
-            tier === "standard" ||
-            tier === "auto"
-          ? 1
-          : 0;
-  if (
-    row.transport === "images" ||
-    !row.model ||
-    !speed ||
-    row.completeness !== "complete" ||
-    m.inputTokens == null ||
-    m.outputTokens == null ||
-    m.cachedTokens == null ||
-    BigInt(m.cachedTokens) > BigInt(m.inputTokens) ||
-    BigInt(m.images ?? 0) > 0n ||
-    m.imageInputTokens != null ||
-    m.imageOutputTokens != null ||
-    row.svgAuthorModel ||
-    m.svgInputTokens != null ||
-    m.svgOutputTokens != null
-  ) {
-    sample.excluded++;
-    return;
-  }
-  if (!sample.groups.has(row.model) && sample.groups.size >= 64)
-    throw new SampleLimit();
-  const input = BigInt(m.inputTokens),
-    cached = BigInt(m.cachedTokens);
-  const long = input > 272000n;
-  if (long) sample.long++;
-  if (tier == null) sample.assumed++;
-  if (speed === 2) sample.fast++;
-  if (speed === 3) sample.ultra++;
-  const group = sample.groups.get(row.model) ?? {
-    count: 0,
-    input: 0n,
-    cached: 0n,
-    output: 0n,
-  };
-  // Half-token units keep the 1.5x long output multiplier exact until display.
-  const factor = BigInt(speed) * (long ? 4n : 2n);
-  group.input += (input - cached) * factor;
-  group.cached += cached * factor;
-  group.output += BigInt(m.outputTokens) * BigInt(speed) * (long ? 3n : 2n);
-  group.count++;
-  sample.groups.set(row.model, group);
-}
-
-export function dollars(value: string) {
+export function readRate(value: string) {
   if (!/^\d{1,7}(?:\.\d{1,6})?$/.test(value)) return null;
-  return Number(value);
-}
-export function cost(group: Group, prices: Prices) {
-  if (prices.some((value) => dollars(value) === null)) return null;
-  const [input, cached, output] = prices.map((value) =>
-    BigInt(Math.round(Number(value) * 1e6)),
-  );
-  return (
-    Number(
-      group.input * input + group.cached * cached + group.output * output,
-    ) / 2e12
-  );
+  const [whole, fractional = ""] = value.split(".");
+  return BigInt(whole) * 1_000_000n + BigInt(fractional.padEnd(6, "0"));
 }
 
-export class SampleLimit extends Error {}
-export async function collectSample(
-  filters: UsageFilters,
-  signal: AbortSignal,
-  progress: (n: number) => void,
-) {
-  const sample = newSample();
-  let cursor: string | null = null;
-  const seen = new Set<string>();
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
-  for (let page = 0; page < 200; page++) {
-    bounded.throwIfAborted();
-    const data = await fetchExportPage(filters, cursor, bounded);
-    bounded.throwIfAborted();
-    for (const row of data.rows) addRow(sample, row);
-    progress(page * 100 + data.rows.length);
-    if (!data.nextCursor) return sample;
-    if (seen.has(data.nextCursor)) throw new Error("repeated cursor");
-    cursor = data.nextCursor;
-    seen.add(cursor);
+export function readFee(value: string) {
+  const micros = readRate(value);
+  return micros ? Number(micros) / 1e6 : null;
+}
+
+export function readCycle(value: string) {
+  if (!/^\d{1,2}$/.test(value)) return null;
+  const days = Number(value);
+  return days >= 1 && days <= 31 ? days : null;
+}
+
+export function loadComparisonPreferences(): PlanPreferences {
+  try {
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(preferenceKey) ?? "null",
+    );
+    if (
+      saved &&
+      typeof saved === "object" &&
+      "fee" in saved &&
+      typeof saved.fee === "string" &&
+      readFee(saved.fee) !== null &&
+      "cycleDays" in saved &&
+      typeof saved.cycleDays === "string" &&
+      readCycle(saved.cycleDays) !== null
+    ) {
+      const renewalDay =
+        "renewalDay" in saved &&
+        typeof saved.renewalDay === "string" &&
+        readCycle(saved.renewalDay)
+          ? saved.renewalDay
+          : comparisonDefaults.renewalDay;
+      return {
+        fee: saved.fee,
+        cycleDays: saved.cycleDays,
+        cycleMode:
+          "cycleMode" in saved && saved.cycleMode === "monthly"
+            ? "monthly"
+            : "fixed",
+        renewalDay,
+      };
+    }
+  } catch {
+    // The plan can still be edited for the current view.
   }
-  throw new SampleLimit();
+  return comparisonDefaults;
 }
 
-export function compare(api: number, monthly: number, seconds: number) {
-  if (!(seconds > 0 && monthly > 0 && api > 0)) return null;
-  const fraction = seconds / (30 * 86400);
-  const plan = monthly * fraction;
+export function saveComparisonPreferences(preferences?: PlanPreferences) {
+  try {
+    if (preferences)
+      localStorage.setItem(preferenceKey, JSON.stringify(preferences));
+    else localStorage.removeItem(preferenceKey);
+  } catch {
+    // Browser settings may disable persistence.
+  }
+}
+
+export function monthlyCycle(
+  at: number,
+  renewalDay: number,
+  offsetMinutes: number,
+) {
+  const offset = offsetMinutes * 60;
+  const date = new Date((at + offset) * 1000);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  function boundary(month: number) {
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    return Date.UTC(year, month, Math.min(renewalDay, lastDay)) / 1000 - offset;
+  }
+  const currentBoundary = boundary(month);
+  return at < currentBoundary
+    ? { start: boundary(month - 1), end: currentBoundary }
+    : { start: currentBoundary, end: boundary(month + 1) };
+}
+
+export function cycleFraction(
+  preferences: PlanPreferences,
+  offsetMinutes: number,
+  from: number,
+  through: number,
+) {
+  if (through <= from) return null;
+  const days = readCycle(
+    preferences.cycleMode === "fixed"
+      ? preferences.cycleDays
+      : preferences.renewalDay,
+  );
+  if (days === null) return null;
+  if (preferences.cycleMode === "fixed")
+    return (through - from) / (days * 86400);
+
+  let fraction = 0;
+  for (let at = from; at < through;) {
+    const period = monthlyCycle(at, days, offsetMinutes);
+    const next = Math.min(period.end, through);
+    fraction += (next - at) / (period.end - period.start);
+    at = next;
+  }
+  return fraction;
+}
+
+export type RateInputs = [string, string, string];
+export function rateInputs(repricing: CostRepricing): RateInputs {
+  const rates = repricing.defaultRates;
+  return rates
+    ? [
+        String(Number(rates[0]) / 1e6),
+        String(Number(rates[1]) / 1e6),
+        String(Number(rates[2]) / 1e6),
+      ]
+    : ["", "", ""];
+}
+
+export function customAmounts(
+  repricing: CostRepricing,
+  [ordinary, cached, output]: RateInputs,
+) {
+  const inputRate = readRate(ordinary);
+  const cachedRate = readRate(cached);
+  const outputRate = readRate(output);
+  if (inputRate === null || cachedRate === null || outputRate === null)
+    return null;
+
+  const charge = ([input, reads, writes, output]: CostRepricing["weights"]) => {
+    return (
+      (BigInt(input) + BigInt(writes)) * inputRate +
+      BigInt(reads) * cachedRate +
+      BigInt(output) * outputRate
+    );
+  };
   return {
-    plan,
-    projected: api / fraction,
-    saving: api - plan,
-    ratio: api / plan,
+    quarters: charge(repricing.weights),
+    longContextQuarters: charge(repricing.longContextWeights),
+  };
+}
+
+export function compareCost(
+  api: number,
+  fee: number | null,
+  fraction: number | null,
+) {
+  if (api <= 0 || fee === null || fraction === null || fraction <= 0)
+    return null;
+  const plan = fee * fraction;
+  return {
+    percent: (plan / api) * 100,
+    divisor: api / plan,
+    difference: api - plan,
+    cycleApi: api / fraction,
   };
 }
