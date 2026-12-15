@@ -62,6 +62,33 @@ journalctl -u codexone-backups.service -n 20
 
 回退记录变更时检查，开机五分钟后及此后每小时补查。任务失败时检查日志、未完成切换、登记表与卷内容，保留隔离目录供核对。停用时先 stop 再 disable 上述 path 与 timer，等待正在执行的任务结束。网关约每 30 秒重新扫描备份目录，宿主清理后的目录占用和容量提醒随下一次成功扫描刷新。在线备份执行期间，扫描在该轮结束后继续。管理台显示在线备份的下一次计划和预计回收量。宿主任务计划、离线校验、锁定与回退状态以宿主命令输出为准。
 
+## 宿主维护健康检查
+
+在标准 Linux 安装的宿主机上，从已核验的发行源码包运行检查，并传入同版发行镜像在本机的不可变引用。使用已有 Docker 与 systemd 查询权限的账号。命令输出组件、镜像和轮换三组结果。
+
+```sh
+python3 deploy/host-health.py --install-dir "$INSTALL_DIR" --image "$IMAGE_ID"
+```
+
+脚本按发行文件核对 Compose 模板、启动器、维护工具和备份保留工具的 SHA-256。自定义模板也会被报为 `missing_or_changed`，请按所用版本核对差异。四项通过后才调用安装目录的 Compose 启动器。镜像检查比较预期镜像、安装清单所选镜像与当前网关容器的镜像 ID，并核对网关的具名卷和运行状态。
+
+轮换检查核对按本指南安装的三个 systemd 单元及其启用状态，使用 systemd 当前保留的服务退出状态和时间。两个触发器均停用时显示 `disabled`。已启用但尚未完成首轮、运行中、失败、单元变更或查询不可用时退出码非零。运行中可在该轮结束后复查。检查读取单元和 Docker 元数据，不启动任务、拉取镜像或打开卷里的数据库。
+
+## 合成隔离恢复演练
+
+在单独的验证机器上以普通用户运行。准备与待测发行版对应的可信本机 `codexone` 可执行文件。可使用适合本机架构的发行二进制，或按[贡献指南](../../CONTRIBUTING.md)构建。状态目录由当前用户所有，权限为 0700。
+
+```sh
+STATE_DIR="$HOME/.codexone-restore-drill"
+mkdir -m 700 "$STATE_DIR"
+python3 deploy/restore-drill.py --state-dir "$STATE_DIR" run --binary "$CODEXONE_BINARY"
+python3 deploy/restore-drill.py --state-dir "$STATE_DIR" status
+```
+
+`run` 生成合成 Key、账号、主密钥文件、备份和空恢复目标。它验证正确密钥可读，缺少主密钥、使用错误主密钥、修改快照字节都被拒绝且不会创建恢复目标。有效副本须恢复到 `restored_unreconciled`，能重新打开并通过 SQLite 完整性检查，旧 Key 停用且账号需要重新授权。演练只运行离线命令，不读取真实备份或密钥，也不启动网关或使用 Docker。合成通过后，实际异地备份仍须单独验收。
+
+正常完成、可处理的错误或中断都会清理本次在 `/tmp` 中生成的 `codexone-synthetic-drill-*` 目录。强制终止或掉电后可能留下合成目录。核对目录属于自己、对应演练已结束后再清理。状态目录只保留 `latest.json`。`status` 只读显示最近一次运行的状态、阶段和 Unix 秒时间。状态为 `interrupted` 表示结果尚未写完且演练已退出。
+
 ## 人工升级
 
 在私有安装目录执行：
