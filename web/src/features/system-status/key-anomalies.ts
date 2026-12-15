@@ -63,7 +63,7 @@ const percent = new Intl.NumberFormat("zh-CN", {
 });
 const perHour = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
-function cacheRate(before: Counters, after: Counters) {
+function cacheDelta(before: Counters, after: Counters) {
   if (
     before.input === null ||
     after.input === null ||
@@ -74,7 +74,7 @@ function cacheRate(before: Counters, after: Counters) {
   const input = after.input - before.input;
   const cached = after.cached - before.cached;
   return input >= 10000n && cached >= 0n && cached <= input
-    ? Number(cached) / Number(input)
+    ? { cached, input }
     : null;
 }
 
@@ -134,15 +134,21 @@ export function assessKeyAnomalies(history: Snapshot[]) {
     const observations: string[] = [];
     const baselineAdmissions = previous.admitted - initial.admitted;
     const recentAdmissions = current.admitted - previous.admitted;
-    const baselineHours = (middle.at - before.at) / 3600;
-    const recentHours = (last.at - middle.at) / 3600;
-    const baselineVolume = baselineAdmissions / baselineHours;
-    const recentVolume = recentAdmissions / recentHours;
+    // Query timestamps originate in milliseconds. Recover them before taking
+    // differences so subsecond snapshots keep exact elapsed times.
+    const beforeMs = Math.round(before.at * 1000);
+    const middleMs = Math.round(middle.at * 1000);
+    const lastMs = Math.round(last.at * 1000);
+    const baselineMs = middleMs - beforeMs;
+    const recentMs = lastMs - middleMs;
     if (
       baselineAdmissions >= 20 &&
       recentAdmissions >= 20 &&
-      recentVolume >= baselineVolume * 3
+      BigInt(recentAdmissions) * BigInt(baselineMs) >=
+        3n * BigInt(baselineAdmissions) * BigInt(recentMs)
     ) {
+      const baselineVolume = (baselineAdmissions * 3600000) / baselineMs;
+      const recentVolume = (recentAdmissions * 3600000) / recentMs;
       observations.push(
         `请求量上升 · 每小时 ${perHour.format(baselineVolume)} → ${perHour.format(recentVolume)} 次准入`,
       );
@@ -160,22 +166,35 @@ export function assessKeyAnomalies(history: Snapshot[]) {
     )
       comparable++;
     if (baselineTerminals >= 20 && recentTerminals >= 20 && recentFailed >= 5) {
-      const baselineRate = baselineFailed / baselineTerminals;
-      const recentRate = recentFailed / recentTerminals;
-      if (recentRate - baselineRate >= 0.15 && recentRate >= 2 * baselineRate) {
+      const baseline = BigInt(baselineFailed) * BigInt(recentTerminals);
+      const recent = BigInt(recentFailed) * BigInt(baselineTerminals);
+      const denominator = BigInt(baselineTerminals) * BigInt(recentTerminals);
+      if (
+        100n * (recent - baseline) >= 15n * denominator &&
+        recent >= 2n * baseline
+      ) {
+        const baselineRate = baselineFailed / baselineTerminals;
+        const recentRate = recentFailed / recentTerminals;
         observations.push(
           `失败率上升 · ${percent.format(baselineRate)} → ${percent.format(recentRate)}（${recentFailed}/${recentTerminals}）`,
         );
       }
     }
 
-    const baselineCache = cacheRate(initial, previous);
-    const recentCache = cacheRate(previous, current);
+    const baselineCache = cacheDelta(initial, previous);
+    const recentCache = cacheDelta(previous, current);
     if (cacheContinuous && baselineCache !== null && recentCache !== null) {
       cacheComparable++;
-      if (baselineCache - recentCache >= 0.2) {
+      const baseline = baselineCache.cached * recentCache.input;
+      const recent = recentCache.cached * baselineCache.input;
+      const denominator = baselineCache.input * recentCache.input;
+      if (100n * (baseline - recent) >= 20n * denominator) {
+        const baselineRate =
+          Number(baselineCache.cached) / Number(baselineCache.input);
+        const recentRate =
+          Number(recentCache.cached) / Number(recentCache.input);
         observations.push(
-          `缓存命中率下降 · ${percent.format(baselineCache)} → ${percent.format(recentCache)}`,
+          `缓存命中率下降 · ${percent.format(baselineRate)} → ${percent.format(recentRate)}`,
         );
       }
     }

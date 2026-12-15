@@ -27,8 +27,9 @@ export function KeyAnomalyReminders({
     now - sampledAt <= keyAnomalyFreshness;
 
   useEffect(() => {
-    if (!fresh) return;
-    setHistory((previous) => collectKeySnapshot(previous, report, sampledAt));
+    setHistory((previous) =>
+      fresh ? collectKeySnapshot(previous, report, sampledAt) : [],
+    );
   }, [fresh, report, sampledAt]);
 
   const assessment = assessKeyAnomalies(history);
