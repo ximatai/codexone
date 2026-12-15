@@ -15,7 +15,7 @@
 1. 在待合并变更中核对版本、锁文件、兼容性与升级注意，将 CHANGELOG 对应标题的“未发布”替换为发布日期，例如 `## 0.26.1（2026-11-01）`；预发布须有独立的 `0.26.2-rc.1` 段落。扫描分发材料中的凭证和私人数据。
 2. 合并到 `main`，确认常规 Verify 和受影响范围的验收通过。通常直接走下述 tag 发布步骤；需要提前验证发布产物或发布链路时，可选择 dry-run。
 3. 在 `main` 历史上的选定提交创建并推送标签，例如 `git tag -a v0.26.1 -m 'Release v0.26.1'`、`git push origin v0.26.1`。不要改写已有发布标签。标签工作流拒绝非法格式、非 main 历史的提交、缺失/重复版本段落或仍标为未发布的标题。
-4. 观察 Release 工作流：build job 使用默认 Rust 后端构建优化二进制和携带 SOURCE_REVISION/VERSION 的 runtime；四分片验证候选镜像的二进制，同时独立执行本地真实 TLS 反代及实际 Compose 安装；最终 verify gate 要求全部成功，核对原始镜像归档 hash 后转交同一镜像，发布 job 登录 GHCR、推送并生成来源证明，最后独立 job 创建 GitHub Release。相同标签串行且不取消在途发布。
+4. 观察 Release 工作流：build job 使用默认 Rust 后端构建优化二进制和携带 SOURCE_REVISION/VERSION 的 runtime；四分片验证候选镜像的二进制，同时独立执行本地真实 TLS 反代及实际 Compose 安装。安装检查另在隔离的 Linux 运行器上验证候选镜像的离线备份、备份卷身份、systemd 路径和定时触发及回退保护。最终 verify gate 要求全部成功，核对原始镜像归档 hash 后转交同一镜像，发布 job 登录 GHCR、推送并生成来源证明，最后独立 job 创建 GitHub Release。相同标签串行且不取消在途发布。
 5. **维护者首次发布后须在 GHCR 包设置中确认可见性为 Public，并确认关联 `ximatai/codexone` 仓库。** 镜像带 source 标签，但不能由工作流定义推断包可见性或现有包权限；若历史包不允许 GITHUB_TOKEN 写入，须先在包设置授予仓库 Actions 访问。组织设置默认可能禁止公开包，须先由组织管理员在 Packages 设置中允许 Public。检查未登录客户端能拉取精确版本。
 6. 核验附件、镜像和来源证明，再更新 STATUS 的实际可用状态。GitHub Private vulnerability reporting、fork PR 首次贡献者审批及 Actions/包权限设置仍须维护者核对。
 
