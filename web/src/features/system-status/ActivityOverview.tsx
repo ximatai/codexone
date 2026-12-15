@@ -31,6 +31,8 @@ import { OverviewStats, OutputRateTrend } from "./OverviewStats";
 import { useManagementSession } from "../../shared/session";
 import { ManagementError } from "../../shared/management";
 import { localTime } from "../../shared/presentation";
+import { SubscriptionComparison } from "../usage/SubscriptionComparison";
+import { defaults } from "../usage/api";
 import { KeyAnomalyReminders } from "./KeyAnomalyReminders";
 import { KeyResults, keySummaryName } from "./KeyResults";
 import { KeyUsageShare } from "../../shared/ui/KeyUsageShare";
@@ -360,6 +362,24 @@ export function ActivityOverview({
               timezone={daily.data?.timezone}
               offsetMinutes={daily.data?.businessDay.offsetMinutes}
               loading={daily.isPending}
+            />
+          )}
+          {keyReport && !oldWindow && !keySummary.isError && !masked && (
+            <SubscriptionComparison
+              filters={{
+                ...defaults(keyReport.businessDay.offsetMinutes),
+                offsetMinutes: keyReport.businessDay.offsetMinutes,
+                window: {
+                  start: keyReport.startUnixSeconds - 6 * 86400,
+                  end: keyReport.endUnixSeconds,
+                },
+              }}
+              labels={
+                new Map(
+                  keyReport.keys.map((row) => [row.keyID, keySummaryName(row)]),
+                )
+              }
+              onUnauthorized={owner.invalidate}
             />
           )}
           <div className={styles.usageCharts}>

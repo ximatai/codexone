@@ -1,3 +1,4 @@
+import { report, totals } from "../../../tests/subscription-fixture";
 import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "../../../tests/render";
@@ -24,52 +25,6 @@ afterEach(() => {
 const filters = {
   ...defaults(),
   window: { start: 86400, end: 172800 },
-};
-const totals = {
-  admitted: 24000,
-  priced: 24000,
-  missingUsage: 0,
-  media: 0,
-  missingPrice: 0,
-  unsupportedTier: 0,
-  unreportedTier: 0,
-  missingWrites: 0,
-  longContext: 100,
-  standard: 23900,
-  fast: 100,
-  ultrafast: 0,
-  ordinaryPicos: "10000000000000",
-  cacheReadPicos: "1000000000000",
-  cacheWritePicos: "1000000000000",
-  outputPicos: "1000000000000",
-  apiPicos: "13000000000000",
-  cacheReadSavingsPicos: "3000000000000",
-  cacheWritePremiumPicos: "500000000000",
-  longContextPremiumPicos: "2000000000000",
-  cachedTokens: "10000",
-  write30mTokens: "2000",
-  write12hTokens: "1000",
-};
-const report = {
-  startUnixSeconds: 86400,
-  endUnixSeconds: 172800,
-  priceVersion: "openai-api-usd-2026-12-15",
-  archived: false,
-  historicalWithoutTime: false,
-  totals,
-  byModel: [
-    {
-      name: "gpt-6.2-sol",
-      totals,
-      repricing: {
-        requests: totals.priced,
-        weights: ["20000000", "40000000", "2000000", "400000"],
-        longContextWeights: ["4000000", "0", "0", "0"],
-        defaultRates: ["2000000", "100000", "10000000"],
-      },
-    },
-  ],
-  byKey: [{ name: "synthetic-key", totals }],
 };
 async function openAnalysis() {
   fireEvent.click(screen.getByText("套餐价值与 API 费用"));

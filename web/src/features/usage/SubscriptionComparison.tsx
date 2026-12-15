@@ -220,7 +220,9 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
   return (
     <Stack gap="sm">
       <Text size="sm">
-        填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
+        分析范围 {businessDate(window.start, offset)} 至{" "}
+        {businessDate(window.end - 1, offset)}
+        （业务日）。填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
       </Text>
       <Group align="end">
         <TextInput
