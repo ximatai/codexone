@@ -3,129 +3,112 @@ import { afterEach, expect, it, vi } from "vitest";
 import { render } from "../../../tests/render";
 import { request } from "../../shared/management";
 import { PrivacyMask } from "../../shared/privacy-mask";
-import { defaults, parseUsage, type UsageRow } from "./api";
-import { reportFixture } from "./usage.test-data";
-import {
-  addRow,
-  collectSample,
-  compare,
-  cost,
-  newSample,
-  SampleLimit,
-} from "./subscription";
+import { defaults } from "./api";
 import { SubscriptionComparison } from "./SubscriptionComparison";
 
 vi.mock("../../shared/management", async (original) => ({
   ...(await original<typeof import("../../shared/management")>()),
   request: vi.fn(),
 }));
-afterEach(() => vi.mocked(request).mockReset());
+afterEach(() => {
+  vi.mocked(request).mockReset();
+  localStorage.clear();
+});
+
 const filters = {
   ...defaults(),
   window: { start: 86400, end: 172800 },
-  key: "synthetic",
 };
-const row: UsageRow = {
-  ...parseUsage(reportFixture()).rows[0],
-  atUnixSeconds: 90000,
-  model: "gpt-6.2-sol",
-  serviceTier: "priority",
-  actualServiceTier: "default",
-  metrics: {
-    inputTokens: "272000",
-    cachedTokens: "200000",
-    outputTokens: "1000",
-    estimatedMicros: "999999999",
-    images: "0",
-  },
+const totals = {
+  admitted: 24000,
+  priced: 24000,
+  missingUsage: 0,
+  media: 0,
+  missingPrice: 0,
+  unsupportedTier: 0,
+  unreportedTier: 0,
+  missingWrites: 0,
+  longContext: 100,
+  standard: 23900,
+  fast: 100,
+  ultrafast: 0,
+  ordinaryPicos: "10000000000000",
+  cacheReadPicos: "1000000000000",
+  cacheWritePicos: "1000000000000",
+  outputPicos: "1000000000000",
+  apiPicos: "13000000000000",
+  cacheReadSavingsPicos: "3000000000000",
+  cacheWritePremiumPicos: "500000000000",
+  cachedTokens: "10000",
+  write30mTokens: "2000",
+  write12hTokens: "1000",
 };
+const report = {
+  startUnixSeconds: 86400,
+  endUnixSeconds: 172800,
+  priceVersion: "openai-api-usd-2026-12-15",
+  archived: false,
+  historicalWithoutTime: false,
+  totals,
+  byModel: [{ name: "gpt-6.2-sol", totals }],
+  byKey: [{ name: "synthetic-key", totals }],
+};
+async function openAnalysis() {
+  fireEvent.click(screen.getByText("套餐价值与 API 费用"));
+  fireEvent.click(await screen.findByText("分析用量"));
+}
 
-it("prices the entire request only above the threshold, splitting cache and using the actual tier", () => {
-  const s = newSample();
-  addRow(s, row);
-  const group = s.groups.get(row.model!)!;
-  expect(cost(group, ["2", "0.1", "10"])).toBeCloseTo(0.174, 8);
-  const long = { ...row, metrics: { ...row.metrics, inputTokens: "272001" } };
-  addRow(s, { ...long, actualServiceTier: "priority" });
-  addRow(s, { ...long, actualServiceTier: "ultrafast" });
-  expect(cost(group, ["2", "0.1", "10"])).toBeCloseTo(
-    0.174 + 5 * (0.288004 + 0.04 + 0.015),
-    8,
-  );
-  expect(s).toMatchObject({ long: 2, fast: 1, ultra: 1 });
-  expect(cost(group, ["2", "", "10"])).toBeNull();
-  expect(compare(70, 30, 7 * 86400)).toEqual({
-    saving: 63,
-    ratio: 10,
-    projected: 300,
-    plan: 7,
-  });
-  expect(compare(0, 30, 86400)).toBeNull();
-});
-it("keeps unknown cache, partial usage, images and unsupported tiers out of the estimate", () => {
-  const s = newSample();
-  addRow(s, { ...row, kind: "rejected" });
-  addRow(s, { ...row, actualServiceTier: null });
-  addRow(s, { ...row, actualServiceTier: "other" });
-  addRow(s, { ...row, completeness: "partial" });
-  addRow(s, { ...row, transport: "images" });
-  for (const cachedTokens of [null, "272001"])
-    addRow(s, { ...row, metrics: { ...row.metrics, cachedTokens } });
-  expect(s).toMatchObject({ admitted: 6, excluded: 5, assumed: 1, fast: 0 });
-});
-it("does not extrapolate a truncated scan", async () => {
-  let calls = 0;
-  vi.mocked(request).mockImplementation(async () => ({
-    rows: Array(100).fill({ ...row, kind: "rejected", state: null }),
-    nextCursor: "next" + ++calls,
-  }));
-  await expect(
-    collectSample(filters, new AbortController().signal, () => {}),
-  ).rejects.toThrow(SampleLimit);
-  expect(calls).toBe(200);
-});
-it("reads only on demand, keeps the applied filter and reprices locally", async () => {
-  vi.mocked(request).mockResolvedValue({ rows: [row], nextCursor: null });
-  render(
-    <SubscriptionComparison
-      filters={filters}
-      expected={1}
-      onUnauthorized={vi.fn()}
-    />,
-  );
-  fireEvent.click(screen.getByText("套餐与 API 费用试算"));
+it("uses one aggregate request for a large window and stores only resettable plan values", async () => {
+  vi.mocked(request).mockResolvedValue(report);
+  render(<SubscriptionComparison filters={filters} onUnauthorized={vi.fn()} />);
   expect(request).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByText("开始试算"));
-  expect(await screen.findByText("$5.22")).toBeInTheDocument();
-  const path = vi.mocked(request).mock.calls[0][0];
-  expect(path).toContain("key=synthetic");
-  expect(path).toContain("pageOnly=true");
-  fireEvent.change(screen.getByLabelText("gpt-6.2-sol 缓存输入"), {
-    target: { value: "1" },
-  });
-  expect(screen.getByText("$10.62")).toBeInTheDocument();
+  await openAnalysis();
+  expect(await screen.findByText(/24,000 \/ 24,000 条/)).toBeInTheDocument();
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "/api/usage/cost?start=86400&end=172800",
+    { signal: expect.any(AbortSignal) },
+  );
   fireEvent.change(screen.getByLabelText("套餐月费（美元）"), {
     target: { value: "60" },
   });
-  expect(screen.getByText("$2.00")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("续费周期（天）"), {
+    target: { value: "20" },
+  });
+  expect(screen.getAllByText("$3.00").length).toBeGreaterThan(0);
+  expect(Object.values(localStorage)).toEqual([
+    '{"fee":"60","cycleDays":"20"}',
+  ]);
+  fireEvent.click(screen.getByText("重置套餐偏好"));
+  expect(screen.getByLabelText("续费周期（天）")).toHaveValue("30");
+  expect(localStorage.length).toBe(0);
   expect(request).toHaveBeenCalledTimes(1);
 });
-it("aborts a pending read on entering privacy mode", async () => {
+
+it("reports missing evidence and withholds the savings comparison", async () => {
+  vi.mocked(request).mockResolvedValue({
+    ...report,
+    totals: { ...totals, missingWrites: 1 },
+    archived: true,
+  });
+  render(<SubscriptionComparison filters={filters} onUnauthorized={vi.fn()} />);
+  await openAnalysis();
+  expect(
+    await screen.findByText(/缓存写入证据缺失 1 · 区间可能包含已归档/),
+  ).toBeInTheDocument();
+  expect(screen.getByText("同期套餐节省").nextSibling).toHaveTextContent("—");
+});
+
+it("aborts the read and hides cost results on entering privacy mode", async () => {
   vi.mocked(request).mockImplementation(() => new Promise(() => {}));
   const view = (masked: boolean) => (
     <PrivacyMask.Provider value={masked}>
-      <SubscriptionComparison
-        filters={filters}
-        expected={1}
-        onUnauthorized={vi.fn()}
-      />
+      <SubscriptionComparison filters={filters} onUnauthorized={vi.fn()} />
     </PrivacyMask.Provider>
   );
   const { rerender } = render(view(false));
-  fireEvent.click(screen.getByText("套餐与 API 费用试算"));
-  fireEvent.click(await screen.findByText("开始试算"));
+  await openAnalysis();
   const signal = vi.mocked(request).mock.calls[0][1]?.signal;
   rerender(view(true));
   expect(signal?.aborted).toBe(true);
-  expect(screen.queryByText("套餐与 API 费用试算")).toBeNull();
+  expect(screen.queryByText("套餐价值与 API 费用")).toBeNull();
 });

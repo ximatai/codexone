@@ -1,6 +1,7 @@
 import {
   Button,
   Group,
+  Select,
   SimpleGrid,
   Stack,
   Table,
@@ -10,132 +11,166 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { ManagementError } from "../../shared/management";
 import { usePrivacyMask } from "../../shared/privacy-mask";
-import type { UsageFilters } from "./api";
+import { fetchCostReport, type CostTotals, type UsageFilters } from "./api";
 import { UsageDisclosure } from "./UsageDisclosure";
 import {
-  collectSample,
-  compare,
-  cost,
-  dollars,
-  presets,
-  SampleLimit,
-  type Prices,
-  type Sample,
+  comparisonDefaults,
+  loadComparisonPreferences,
+  planForWindow,
+  readCycle,
+  readFee,
+  saveComparisonPreferences,
 } from "./subscription";
 
 type Props = {
   filters: UsageFilters & { window: { start: number; end: number } };
   onUnauthorized: () => void;
-  expected: number;
+  labels?: ReadonlyMap<string, string>;
 };
+type Report = Awaited<ReturnType<typeof fetchCostReport>>;
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
 });
-const labels = ["普通输入", "缓存输入", "输出"];
+const amount = (picos: string) => Number(picos) / 1e12;
+const money = (picos: string) => usd.format(amount(picos));
 
 export function SubscriptionComparison(props: Props) {
   const masked = usePrivacyMask();
   if (masked) return null;
   return (
-    <UsageDisclosure title="套餐与 API 费用试算" lazy>
+    <UsageDisclosure title="套餐价值与 API 费用" lazy>
       <Calculator key={JSON.stringify(props.filters)} {...props} />
     </UsageDisclosure>
   );
 }
 
-function Calculator({ filters, onUnauthorized, expected }: Props) {
-  const [fee, setFee] = useState("100");
-  const [rates, setRates] = useState(() => new Map(presets));
-  const [result, setResult] = useState<{
-    sample: Sample;
-    seconds: number;
-  } | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
+function Calculator({ filters, labels, onUnauthorized }: Props) {
+  const [preferences, setPreferences] = useState(loadComparisonPreferences);
+  const [report, setReport] = useState<Report | null>(null);
+  const [dimension, setDimension] = useState<"model" | "key">("model");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+
+  function changePlan(patch: Partial<typeof comparisonDefaults>) {
+    const next = { ...preferences, ...patch };
+    setPreferences(next);
+    if (readFee(next.fee) !== null && readCycle(next.cycleDays) !== null)
+      saveComparisonPreferences(next);
+  }
+
   function cancel() {
     active.current?.abort();
     active.current = null;
-    setProgress(null);
+    setLoading(false);
   }
+
   async function run() {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    setResult(null);
     setError("");
-    setProgress(0);
-    const seconds =
-      Math.min(Math.floor(Date.now() / 1000), filters.window.end) -
-      filters.window.start;
+    setReport(null);
+    setLoading(true);
     try {
-      if (seconds <= 0) {
-        setError("请选择已经开始的时间范围。");
-        return;
-      }
-      if (expected > 20000) throw new SampleLimit();
-      const sample = await collectSample(
-        filters,
-        controller.signal,
-        setProgress,
-      );
-      if (!controller.signal.aborted) setResult({ sample, seconds });
-    } catch (e) {
+      const result = await fetchCostReport(filters, controller.signal);
+      if (!controller.signal.aborted) setReport(result);
+    } catch (error) {
       if (controller.signal.aborted) return;
-      if (e instanceof ManagementError && e.status === 401) onUnauthorized();
+      if (error instanceof ManagementError && error.status === 401)
+        onUnauthorized();
       else
         setError(
-          e instanceof SampleLimit
-            ? "超过 20,000 条记录或 64 个模型，请缩小范围后重试。"
-            : "试算未完成，请缩小范围或稍后重试。",
+          error instanceof ManagementError && error.status === 429
+            ? "用量查询正忙或超过处理上限。请稍后重试或缩小范围。"
+            : "费用分析暂不可用，请稍后重试。",
         );
     } finally {
       if (active.current === controller) {
         active.current = null;
-        setProgress(null);
+        setLoading(false);
       }
     }
   }
-  const monthly = dollars(fee);
-  const rows = Array.from(result?.sample.groups ?? [], ([model, group]) => {
-    const prices: Prices = rates.get(model) ?? ["", "", ""];
-    return { model, prices, count: group.count, amount: cost(group, prices) };
-  });
-  const total = rows.reduce((sum, r) => sum + (r.amount ?? 0), 0);
-  const covered = rows.reduce(
-    (sum, r) => sum + (r.amount === null ? 0 : r.count),
-    0,
-  );
-  const missing = rows.some((r) => r.amount === null);
-  const match = result?.sample.admitted === expected;
-  const summary =
-    result && monthly && match && !missing
-      ? compare(total, monthly, result.seconds)
+
+  const fee = readFee(preferences.fee);
+  const days = readCycle(preferences.cycleDays);
+  const plan =
+    report && fee && days && report.endUnixSeconds > report.startUnixSeconds
+      ? planForWindow(fee, days, report.startUnixSeconds, report.endUnixSeconds)
       : null;
+  const totals = report?.totals;
+  const gaps = totals ? coverage(totals) : [];
+  const scopeIsFiltered = !!(
+    filters.key ||
+    filters.model ||
+    filters.account ||
+    filters.client ||
+    filters.clientVersion ||
+    filters.transport ||
+    filters.reasoningEffort ||
+    filters.mode ||
+    filters.failure ||
+    filters.state ||
+    filters.fault ||
+    filters.outcome ||
+    filters.failedOnly ||
+    filters.rejectedOnly
+  );
+  const complete =
+    totals &&
+    totals.priced > 0 &&
+    gaps.length === 0 &&
+    !report?.archived &&
+    !report?.historicalWithoutTime;
+  const saving =
+    complete && !scopeIsFiltered && plan !== null
+      ? amount(totals.apiPicos) - plan
+      : null;
+
   return (
     <Stack gap="sm">
       <Text size="sm">
-        按当前筛选的文本用量，与全部套餐月费比较。每月按 30
-        天折算，今天只计已过时间。多账号请填写合计月费。
+        填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
       </Text>
       <Group align="end">
         <TextInput
           label="套餐月费（美元）"
           size="xs"
           inputMode="decimal"
-          value={fee}
-          onChange={(e) => setFee(e.currentTarget.value)}
-          error={!monthly ? "请输入正数，最多 7 位整数和 6 位小数" : undefined}
+          value={preferences.fee}
+          onChange={(e) => changePlan({ fee: e.currentTarget.value })}
+          error={
+            fee === null ? "请输入正数，最多 7 位整数和 6 位小数" : undefined
+          }
         />
-        {progress === null ? (
-          <Button size="xs" disabled={!monthly} onClick={run}>
-            {result ? "重新试算" : "开始试算"}
+        <TextInput
+          label="续费周期（天）"
+          size="xs"
+          inputMode="numeric"
+          value={preferences.cycleDays}
+          onChange={(e) => changePlan({ cycleDays: e.currentTarget.value })}
+          error={days === null ? "请输入 1 至 31 的整数" : undefined}
+        />
+        <Button
+          size="xs"
+          variant="subtle"
+          onClick={() => {
+            saveComparisonPreferences();
+            setPreferences(comparisonDefaults);
+          }}
+        >
+          重置套餐偏好
+        </Button>
+        {loading ? (
+          <Button size="xs" variant="light" onClick={cancel}>
+            取消分析
           </Button>
         ) : (
-          <Button size="xs" variant="light" onClick={cancel}>
-            取消读取（已读 {progress} 条）
+          <Button size="xs" onClick={run}>
+            {report ? "重新分析" : "分析用量"}
           </Button>
         )}
       </Group>
@@ -144,132 +179,164 @@ function Calculator({ filters, onUnauthorized, expected }: Props) {
           {error}
         </Text>
       )}
-      {result && (
+      {report && totals && (
         <>
           <Text size="sm" role="status">
-            已计入 {covered} / {result.sample.admitted} 条准入记录 · 长上下文{" "}
-            {result.sample.long} · Fast {result.sample.fast} · Ultrafast{" "}
-            {result.sample.ultra} · 未返回档位按标准价 {result.sample.assumed}{" "}
-            条
+            可试算 {totals.priced.toLocaleString()} /{" "}
+            {totals.admitted.toLocaleString()} 条准入记录
+            {" · "}长上下文 {totals.longContext.toLocaleString()}
+            {" · "}标准 {totals.standard.toLocaleString()}
+            {" · "}Fast {totals.fast.toLocaleString()}
+            {" · "}Ultrafast {totals.ultrafast.toLocaleString()}
           </Text>
-          {result.sample.excluded > 0 && (
+          {(gaps.length > 0 ||
+            report.archived ||
+            report.historicalWithoutTime) && (
             <Text size="sm" c="dimmed">
-              已排除 {result.sample.excluded}{" "}
-              条图片、用量不完整或档位不支持的记录。下方仅比较已计入的文本用量。
-            </Text>
-          )}
-          {!match && (
-            <Text size="sm">
-              明细数与汇总不一致，请刷新或缩小范围后重试。暂不推算月费。
-            </Text>
-          )}
-          {missing && (
-            <Text size="sm">请补齐单价。每项最多 7 位整数和 6 位小数。</Text>
-          )}
-          {!covered && !missing && (
-            <Text size="sm">这个范围内没有可试算的文本用量。</Text>
-          )}
-          {covered > 0 && (
-            <SimpleGrid cols={{ base: 2, md: 4 }}>
               {[
-                ["API 等值费用", usd.format(total)],
-                ["同期套餐成本", summary ? usd.format(summary.plan) : "—"],
-                [
-                  summary && summary.saving < 0 ? "套餐多付" : "同期节省金额",
-                  summary ? usd.format(Math.abs(summary.saving)) : "—",
-                ],
-                [
-                  "按 30 天折算 API",
-                  summary ? usd.format(summary.projected) : "—",
-                ],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <Text size="xs" c="dimmed">
-                    {label}
-                  </Text>
-                  <Text fw={600}>{value}</Text>
-                </div>
-              ))}
-            </SimpleGrid>
-          )}
-          {summary && (
-            <Text size="sm">
-              套餐成本约为 API 的{" "}
-              {(100 / summary.ratio).toLocaleString("zh-CN", {
-                maximumFractionDigits: 2,
-              })}
-              %
-              {summary.ratio >= 1
-                ? "，相当于 1 / " + summary.ratio.toFixed(2)
-                : "，按此用量直接调用更便宜"}
-              。
+                ...gaps,
+                report.archived ? "区间可能包含已归档的日汇总" : "",
+                report.historicalWithoutTime
+                  ? "存在无法定位到时间窗口的旧记录"
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+              。仅显示已覆盖费用。
             </Text>
           )}
-          {rows.length > 0 && (
-            <>
-              <Group justify="space-between">
-                <Text size="sm" fw={500}>
-                  试算单价（美元 / 百万 Token）
+          {scopeIsFiltered && (
+            <Text size="xs" c="dimmed">
+              已筛选用量，套餐成本仍为全部账号同期成本。
+            </Text>
+          )}
+          {!totals.admitted && (
+            <Text size="sm">这个范围内没有可分析的准入记录。</Text>
+          )}
+          <SimpleGrid cols={{ base: 2, lg: 4 }}>
+            {[
+              ["API 等值费用", totals.priced ? money(totals.apiPicos) : "—"],
+              ["同期套餐成本", plan === null ? "—" : usd.format(plan)],
+              [
+                saving !== null && saving < 0 ? "同期套餐多付" : "同期套餐节省",
+                saving === null ? "—" : usd.format(Math.abs(saving)),
+              ],
+              [
+                "缓存命中节省",
+                totals.priced ? money(totals.cacheReadSavingsPicos) : "—",
+              ],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <Text size="xs" c="dimmed">
+                  {label}
                 </Text>
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  onClick={() => setRates(new Map(presets))}
-                >
-                  恢复预设
-                </Button>
-              </Group>
-              <Table.ScrollContainer minWidth={620}>
+                <Text fw={600}>{value}</Text>
+              </div>
+            ))}
+          </SimpleGrid>
+          {totals.priced > 0 && (
+            <Text size="sm">
+              普通输入 {money(totals.ordinaryPicos)} · 缓存读取{" "}
+              {money(totals.cacheReadPicos)}
+              {" · "}已观测缓存写入 {money(totals.cacheWritePicos)}
+              （比普通输入多 {money(totals.cacheWritePremiumPicos)}）{" · "}输出{" "}
+              {money(totals.outputPicos)}
+              {" · "}写入 Token 30 分钟{" "}
+              {BigInt(totals.write30mTokens).toLocaleString()} / 12 小时{" "}
+              {BigInt(totals.write12hTokens).toLocaleString()}
+            </Text>
+          )}
+          {totals.admitted > 0 && (
+            <>
+              <Select
+                label="费用分组"
+                size="xs"
+                allowDeselect={false}
+                value={dimension}
+                data={[
+                  { value: "model", label: "按模型" },
+                  { value: "key", label: "按 Key" },
+                ]}
+                onChange={(value) =>
+                  setDimension(value === "key" ? "key" : "model")
+                }
+              />
+              <Table.ScrollContainer minWidth={580}>
                 <Table>
                   <Table.Thead>
                     <Table.Tr>
-                      <Table.Th>模型</Table.Th>
-                      <Table.Th>条数</Table.Th>
-                      {labels.map((label) => (
-                        <Table.Th key={label}>{label}</Table.Th>
-                      ))}
+                      <Table.Th>
+                        {dimension === "model" ? "模型" : "Key"}
+                      </Table.Th>
+                      <Table.Th>覆盖 / 准入</Table.Th>
                       <Table.Th>API 等值</Table.Th>
+                      <Table.Th>缓存命中节省</Table.Th>
+                      <Table.Th>缓存写入费用</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
-                    {rows.map(({ model, prices, count, amount }) => (
-                      <Table.Tr key={model}>
-                        <Table.Td>{model}</Table.Td>
-                        <Table.Td>{count}</Table.Td>
-                        {prices.map((value, index) => (
-                          <Table.Td key={index}>
-                            <TextInput
-                              size="xs"
-                              aria-label={model + " " + labels[index]}
-                              inputMode="decimal"
-                              value={value}
-                              error={dollars(value) === null}
-                              onChange={(e) => {
-                                const next: Prices = [...prices];
-                                next[index] = e.currentTarget.value;
-                                setRates(new Map(rates).set(model, next));
-                              }}
-                            />
+                    {(dimension === "model" ? report.byModel : report.byKey)
+                      .slice()
+                      .sort(
+                        (a, b) =>
+                          amount(b.totals.apiPicos) - amount(a.totals.apiPicos),
+                      )
+                      .map(({ name, totals }) => (
+                        <Table.Tr key={name ?? ""}>
+                          <Table.Td>
+                            {name && dimension === "key"
+                              ? (labels?.get(name) ?? name)
+                              : (name ?? "未记录")}
+                            {coverage(totals).length > 0 && (
+                              <Text size="xs" c="dimmed">
+                                {coverage(totals).join(" · ")}
+                              </Text>
+                            )}
                           </Table.Td>
-                        ))}
-                        <Table.Td>
-                          {amount === null ? "—" : usd.format(amount)}
-                        </Table.Td>
-                      </Table.Tr>
-                    ))}
+                          <Table.Td>
+                            {totals.priced.toLocaleString()} /{" "}
+                            {totals.admitted.toLocaleString()}
+                          </Table.Td>
+                          <Table.Td>
+                            {totals.priced ? money(totals.apiPicos) : "—"}
+                          </Table.Td>
+                          <Table.Td>
+                            {totals.priced
+                              ? money(totals.cacheReadSavingsPicos)
+                              : "—"}
+                          </Table.Td>
+                          <Table.Td>
+                            {totals.priced
+                              ? money(totals.cacheWritePicos)
+                              : "—"}
+                          </Table.Td>
+                        </Table.Tr>
+                      ))}
                   </Table.Tbody>
                 </Table>
               </Table.ScrollContainer>
             </>
           )}
+          <Text size="xs" c="dimmed">
+            美元 · 费率版本 {report.priceVersion} · 仅用于比较本窗口已观测用量
+          </Text>
         </>
       )}
-      <Text size="xs" c="dimmed">
-        仅在点击试算时读取明细，最多 20,000 条、64
-        个模型。月费与单价仅用于本次试算，不影响账本和额度。预设按 2026-12-15
-        标准价。输入超过 272,000 Token 时整笔输入与缓存按 2 倍、输出按 1.5
-        倍计算。实际 Fast 按 2 倍、Ultrafast 按 3 倍计算。未计缓存写入附加费用。
-      </Text>
     </Stack>
+  );
+}
+
+function coverage(totals: CostTotals) {
+  return (
+    [
+      ["用量缺失", totals.missingUsage],
+      ["图片或 SVG", totals.media],
+      ["未有模型费率", totals.missingPrice],
+      ["档位费率未覆盖", totals.unsupportedTier],
+      ["档位未报告，暂用标准价", totals.unreportedTier],
+      ["缓存写入证据缺失", totals.missingWrites],
+    ] as const
+  ).flatMap(([label, count]) =>
+    count ? [label + " " + count.toLocaleString()] : [],
   );
 }

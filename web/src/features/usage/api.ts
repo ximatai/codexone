@@ -847,3 +847,86 @@ export async function fetchPerformance(
     accounts: breakdown(data.accounts),
   };
 }
+
+const costCounts = [
+  "admitted",
+  "priced",
+  "missingUsage",
+  "media",
+  "missingPrice",
+  "unsupportedTier",
+  "unreportedTier",
+  "missingWrites",
+  "longContext",
+  "standard",
+  "fast",
+  "ultrafast",
+] as const;
+const costMetrics = [
+  "ordinaryPicos",
+  "cacheReadPicos",
+  "cacheWritePicos",
+  "outputPicos",
+  "apiPicos",
+  "cacheReadSavingsPicos",
+  "cacheWritePremiumPicos",
+  "cachedTokens",
+  "write30mTokens",
+  "write12hTokens",
+] as const;
+
+function costTotals(raw: unknown) {
+  const value = object(raw);
+  const counts = {} as Record<(typeof costCounts)[number], number>;
+  const metrics = {} as Record<(typeof costMetrics)[number], string>;
+  for (const name of costCounts) counts[name] = integer(value[name], 100000);
+  for (const name of costMetrics) {
+    const raw = text(value[name], 40);
+    if (!/^\d+$/.test(raw)) throw invalid();
+    metrics[name] = raw;
+  }
+  return { ...counts, ...metrics };
+}
+
+export type CostTotals = ReturnType<typeof costTotals>;
+
+export async function fetchCostReport(
+  filters: UsageFilters,
+  signal?: AbortSignal,
+) {
+  const params = usageParameters(filters);
+  params.delete("limit");
+  const value = object(await request("/api/usage/cost?" + params, { signal }));
+  const startUnixSeconds = integer(value.startUnixSeconds);
+  const endUnixSeconds = integer(value.endUnixSeconds);
+  if (
+    startUnixSeconds !== Number(params.get("start")) ||
+    endUnixSeconds < startUnixSeconds ||
+    endUnixSeconds > Number(params.get("end")) ||
+    typeof value.archived !== "boolean" ||
+    typeof value.historicalWithoutTime !== "boolean"
+  )
+    throw invalid();
+
+  function groups(raw: unknown) {
+    if (!Array.isArray(raw) || raw.length > 128) throw invalid();
+    return raw.map((group) => {
+      const entry = object(group);
+      return {
+        name: nullableText(entry.name),
+        totals: costTotals(entry.totals),
+      };
+    });
+  }
+
+  return {
+    priceVersion: text(value.priceVersion, 64),
+    startUnixSeconds,
+    endUnixSeconds,
+    archived: value.archived,
+    historicalWithoutTime: value.historicalWithoutTime,
+    totals: costTotals(value.totals),
+    byModel: groups(value.byModel),
+    byKey: groups(value.byKey),
+  };
+}
