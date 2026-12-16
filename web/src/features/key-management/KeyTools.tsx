@@ -138,6 +138,7 @@ export function configuration(
   origin: string,
   model: string | null,
   effort?: string | null,
+  cliUsage = false,
 ) {
   if (
     !model ||
@@ -168,7 +169,7 @@ export function configuration(
   if (authority.replace(/:\d+$/, "") !== host) return null;
   if (
     url.protocol === "http:" &&
-    !/^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[::1\]|\[f[cd][a-f0-9]{2}:[a-f0-9:]+\])$/.test(
+    !/^(localhost$|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[::1\]|\[f[cd][a-f0-9]{2}:[a-f0-9:]+\])$/.test(
       host,
     )
   )
@@ -181,6 +182,10 @@ export function configuration(
     "[model_providers.codexone]",
     'name = "openai"',
     "base_url = " + JSON.stringify(url.origin + "/backend-api/codex"),
+    ...(cliUsage &&
+    (url.protocol === "https:" || /^(localhost$|127\.|\[::1\]$)/.test(host))
+      ? ["usage_url = " + JSON.stringify(url.origin + "/v1/usage/me")]
+      : []),
     'wire_api = "responses"',
     "supports_websockets = true",
     'env_key = "CODEXONE_API_KEY"',
@@ -201,6 +206,7 @@ function Setup({ item, models }: Props) {
     origin,
     allowed.includes(model ?? "") ? model : null,
     effort,
+    !!item.cliUsage,
   );
   if (!allowed.length)
     return (
@@ -257,6 +263,13 @@ function Setup({ item, models }: Props) {
           >
             {snippet}
           </Code>
+          {item.cliUsage && (
+            <Text size="xs" c="dimmed">
+              {snippet.includes("usage_url = ")
+                ? "仅使用可信的数据入口。CLI 会用此 Key 查询同一地址的月度估算，配置后由网关提供用量信息。"
+                : "已省略 usage_url。CLI 费用查询需要 HTTPS 或本机回环 HTTP 地址。"}
+            </Text>
+          )}
           <CopyButton value={snippet}>
             {({ copy, copied }) => (
               <Button variant="light" onClick={copy}>

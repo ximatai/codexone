@@ -41,3 +41,29 @@ it("refuses embedded credentials, parser-normalized paths, public HTTP and multi
     ),
   ).toBeNull();
 });
+
+it("only emits same-origin CLI usage for opted-in keys", () => {
+  const origin = "https://gateway.example.invalid:8443/backend-api/codex";
+  expect(configuration(origin, "synthetic")).not.toContain("usage_url");
+  expect(configuration(origin, "synthetic", null, true)).toContain(
+    'usage_url = "https://gateway.example.invalid:8443/v1/usage/me"',
+  );
+  expect(
+    configuration(
+      "https://bad.example.invalid/?key=x",
+      "synthetic",
+      null,
+      true,
+    ),
+  ).toBeNull();
+});
+it("requires HTTPS outside loopback for the CLI usage endpoint", () => {
+  expect(
+    configuration("http://192.168.1.10:18080", "m", null, true),
+  ).not.toContain("usage_url");
+  for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+    expect(
+      configuration("http://" + host + ":18080", "m", null, true),
+    ).toContain("usage_url = ");
+  }
+});

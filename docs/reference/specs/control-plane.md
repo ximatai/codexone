@@ -185,6 +185,12 @@ unknownReconciliation 返回 count、beforeUnixSeconds（两者同快照）、pe
 
 options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从可信配置 catalog.defaultReasoningEffort 或 upstream.default_reasoning_level 提取，不在线请求上游。明细表的“推理”列在准入行显示显式档位或“默认”，目录有值时显示“默认 · high”等，历史元数据缺失时显示“—”。拒绝行显示记录的档位，或“未提交”“无效”“未记录”。详情显示请求推理强度、请求服务档位和实际服务档位。实际档位报告 `fast` 或 `priority` 时显示 Fast，缺失时显示“未确认”。默认值仅说明当前目录设置。
 
+## 按 Key 开启 CLI 费用查询
+
+托管 Key 默认关闭。开启时列表和详情返回可选的 `cliUsage` 对象，`monthlyBudgetCents` 为 null 或 1 至 999999999 的整数美分。关闭时省略对象。它独立于 `policy.limits`，不影响准入和结算。设置接口为 `PUT /api/keys/:id/cli-usage`，必填 `revision`、布尔 `enabled` 和 `monthlyBudgetCents`，关闭时金额必须为 null。沿用管理认证、CSRF、修订冲突、归档只读、容量和审计约束，成功在同一事务中递增修订并写 `cli_usage` 事件。轮换密钥保留设置，旧凭证立即失效。离线恢复禁用全部 Key 时移除查询授权。
+
+管理台独立保存此设置，截图隐私模式不显示编辑器。接入向导仅对已开启且适用的 HTTPS 或回环 HTTP 入口添加同源 `usage_url`。不从管理地址推导数据地址。
+
 ## 按 Key 请求 Fast
 
 托管 Key 的创建结果、列表和更新结果返回布尔字段 `fastMode`。现有记录缺失该字段时按关闭处理，新建默认关闭。修改使用 `PUT /api/keys/:id/fast-mode`，正文必填 `revision` 和布尔值 `fastMode`，沿用管理认证、Origin、CSRF、CAS 和普通审计容量。成功返回含新 revision 的 `key` 并记录 `fast_mode` 审计。过期 revision 返回 409 `revision_conflict`，归档 Key 拒绝修改。Key 的创建和策略更新保持原有请求体。

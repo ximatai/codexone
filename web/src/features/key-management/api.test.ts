@@ -8,6 +8,7 @@ import {
   updateKey,
   setExpiration,
   setFastMode,
+  setCliUsage,
   setDisplayName,
 } from "./api";
 const csrf = "ac1_" + "a".repeat(43);
@@ -294,4 +295,34 @@ it("all combines both paginated scopes and rejects partial reads", async () => {
       : Promise.resolve(reply({ keys: [key], nextCursor: null })),
   );
   await expect(fetchKeys(undefined, "all")).rejects.toThrow();
+});
+
+it("keeps CLI spending opt-in separate from admission limits", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValue(
+      reply({
+        key: { ...key, revision: 8, cliUsage: { monthlyBudgetCents: null } },
+      }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  expect(parseKey(key).cliUsage).toBeUndefined();
+  for (const cents of [undefined, -5, 1.5, 0, 1e9, "500"]) {
+    expect(() =>
+      parseKey({ ...key, cliUsage: { monthlyBudgetCents: cents } }),
+    ).toThrow();
+  }
+  expect((await setCliUsage(key, true, null, csrf)).cliUsage).toEqual({
+    monthlyBudgetCents: null,
+  });
+  expect(fetch.mock.calls[0][0]).toBe("/api/keys/key-1/cli-usage");
+  expect(fetch.mock.calls[0][1]).toMatchObject({
+    method: "PUT",
+    body: JSON.stringify({
+      revision: 7,
+      enabled: true,
+      monthlyBudgetCents: null,
+    }),
+    headers: { "X-CodexOne-CSRF": csrf },
+  });
 });

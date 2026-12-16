@@ -273,6 +273,12 @@ Responses 所有入口统一回传修正：保留未知 usage 根成员及嵌套
 
 Responses 首个上游事件前失败时，可记录有界诊断，包含连接或握手阶段、已知上游状态、固定原因和准入凭证版本。该日志不包含上游原文，不改变认证、刷新或转发行为。
 
+## Codex 客户端月度用量
+
+仅数据面精确处理 `GET /v1/usage/me`，不接受 query 和正文。每次请求使用数据 Bearer 重新认证。仅当前有效且已开启的托管 Key 可查询自身。无此能力时返回 404，超出只读容量时返回 429，读取失败为 503。管理凭证不可替代数据 Key。无上游访问、无准入与计量。响应禁止客户端缓存。
+
+按 [Codex 0.178.0 契约](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/codex-api/src/endpoint/usage.rs) 返回 `reached` 和仅含一项的 `usage_periods`。周期 `month` 以 UTC 月初到下个月初的 Unix 秒表示。当前费用 `current_usage_amount` 和参考预算 `effective_usage_limit` 的单位为 usd，金额用带 2 至 9 位小数的字符串，无预算显式返回 null。达到预算时仅输出提醒标志。口径见[用量规范](usage.md)。
+
 ## 相关文档
 
 [文档导航](../../README.md)

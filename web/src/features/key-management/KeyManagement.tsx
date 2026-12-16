@@ -18,6 +18,7 @@ import {
 import { IconSearch, IconPlus, IconRefresh } from "@tabler/icons-react";
 import styles from "./keys.module.css";
 import * as api from "./api";
+import { CliUsageSettings } from "./CliUsageSettings";
 import { KeyTools } from "./KeyTools";
 import { KeyEditor } from "./KeyEditor";
 import { useKeys } from "./useKeys";
@@ -487,6 +488,29 @@ export function KeyManagement() {
                   );
                 }}
               />
+              {!masked && (
+                <CliUsageSettings
+                  key={
+                    detail.id +
+                    ":" +
+                    (detail.cliUsage
+                      ? (detail.cliUsage.monthlyBudgetCents ?? "uncapped")
+                      : "off")
+                  }
+                  item={detail}
+                  disabled={
+                    state.disabled || detail.archivedAtUnixSeconds != null
+                  }
+                  save={(enabled, budget) =>
+                    state.mutate(
+                      (csrf, signal) =>
+                        api.setCliUsage(detail, enabled, budget, csrf, signal),
+                      enabled ? "CLI 费用设置已保存。" : "CLI 费用查询已关闭。",
+                      { keepDetails: true },
+                    )
+                  }
+                />
+              )}
               <section aria-label="权限与限制">
                 {detail.archivedAtUnixSeconds != null ? (
                   <Stack>
