@@ -1,5 +1,5 @@
 import { Button, Group, Stack, Switch, Text, TextInput } from "@mantine/core";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ManagedKey } from "./api";
 
 function parseCents(raw: string) {
@@ -14,18 +14,23 @@ export function CliUsageSettings({
   item,
   disabled,
   save,
+  onDirtyChange,
 }: {
   item: ManagedKey;
   disabled: boolean;
   save: (enabled: boolean, budget: number | null) => Promise<boolean>;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const initial = item.cliUsage?.monthlyBudgetCents;
+  const initialAmount = initial == null ? "" : (initial / 100).toFixed(2);
   const [enabled, setEnabled] = useState(!!item.cliUsage);
-  const [amount, setAmount] = useState(
-    initial == null ? "" : (initial / 100).toFixed(2),
-  );
+  const [amount, setAmount] = useState(initialAmount);
   const cents = enabled ? parseCents(amount) : null;
   const changed = enabled !== !!item.cliUsage || (enabled && cents !== initial);
+  useEffect(() => {
+    onDirtyChange(changed);
+    return () => onDirtyChange(false);
+  }, [changed, onDirtyChange]);
   return (
     <Stack gap="xs">
       <Switch
@@ -52,7 +57,7 @@ export function CliUsageSettings({
             }
           />
           <Text size="xs" c="dimmed">
-            预算仅供客户端提醒，达到后仍可使用。保存后在客户端配置向导复制配置，在
+            预算仅供客户端提醒，网关不会因此限流。保存后在客户端配置向导复制配置，在
             Codex 0.178.0 及以上使用 /status 查看估算。
           </Text>
         </>
@@ -69,9 +74,17 @@ export function CliUsageSettings({
           >
             保存 CLI 设置
           </Button>
-          <Text size="xs" c="dimmed">
-            单独保存后生效
-          </Text>
+          <Button
+            size="xs"
+            variant="subtle"
+            disabled={disabled}
+            onClick={() => {
+              setEnabled(!!item.cliUsage);
+              setAmount(initialAmount);
+            }}
+          >
+            撤销 CLI 修改
+          </Button>
         </Group>
       )}
     </Stack>

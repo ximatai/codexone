@@ -48,6 +48,7 @@ export function KeyManagement() {
   const positionedLocation = useRef<string | null>(null);
   const [params, setParams] = useSearchParams();
   const [selectedDetailID, setDetailID] = useState<string | null>(null);
+  const [cliDirty, setCliDirty] = useState(false);
   const linkedDetailID = params.get("detail");
   const detailID = selectedDetailID ?? linkedDetailID;
   const closeDetails = useCallback(() => {
@@ -503,6 +504,7 @@ export function KeyManagement() {
                       : "off")
                   }
                   item={detail}
+                  onDirtyChange={setCliDirty}
                   disabled={
                     state.disabled || detail.archivedAtUnixSeconds != null
                   }
@@ -562,11 +564,13 @@ export function KeyManagement() {
                     disabled={state.disabled}
                     close={closeDetails}
                     submit={(draft) =>
-                      state.mutate(
-                        (csrf, signal) =>
-                          state.saveEdit(detail, draft, csrf, signal),
-                        "密钥设置已更新。",
-                      )
+                      cliDirty
+                        ? Promise.resolve(false)
+                        : state.mutate(
+                            (csrf, signal) =>
+                              state.saveEdit(detail, draft, csrf, signal),
+                            "密钥设置已更新。",
+                          )
                     }
                   />
                 )}
@@ -579,12 +583,17 @@ export function KeyManagement() {
               </div>
             </Stack>
             <section aria-label="管理操作" className={styles.manageActions}>
+              {cliDirty && (
+                <Text size="xs" c="dimmed" role="status" mb="xs">
+                  请先保存或撤销 CLI 设置
+                </Text>
+              )}
               <Group gap="xs" className={styles.footerButtons}>
                 {detail.archivedAtUnixSeconds == null && (
                   <Button
                     type="submit"
                     form="key-detail-editor"
-                    disabled={state.disabled}
+                    disabled={state.disabled || cliDirty}
                     className={styles.footerSave}
                   >
                     保存修改

@@ -28,8 +28,24 @@ test("Key owner saves the CLI estimate separately and receives an eligible URL",
   });
   await page.goto("/#/keys?detail=" + encodeURIComponent(key.id));
   const drawer = page.getByRole("dialog", { name: "密钥详情" });
+  const displayName = drawer.getByLabel("显示名", { exact: true });
+  const saveKey = drawer.getByRole("button", { name: "保存修改" });
+  await displayName.fill("待保存的名称");
+  await drawer.getByRole("switch", { name: "允许 CLI 查看月度费用" }).check();
+  await drawer.getByLabel("月度参考预算（美元）").fill("0.001");
+  await expect(
+    drawer.getByRole("button", { name: "保存 CLI 设置" }),
+  ).toBeDisabled();
+  await expect(saveKey).toBeDisabled();
+  await drawer.getByRole("button", { name: "撤销 CLI 修改" }).click();
+  await expect(saveKey).toBeEnabled();
+  await expect(drawer.getByLabel("月度参考预算（美元）")).toHaveCount(0);
+  expect(update).toBeUndefined();
   await drawer.getByRole("switch", { name: "允许 CLI 查看月度费用" }).check();
   await drawer.getByLabel("月度参考预算（美元）").fill("125");
+  await expect(saveKey).toBeDisabled();
+  await expect(drawer.getByText("请先保存或撤销 CLI 设置")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
   await drawer.getByText("保存 CLI 设置", { exact: true }).click();
   await expect(drawer.getByText("保存 CLI 设置", { exact: true })).toHaveCount(
     0,
@@ -39,6 +55,8 @@ test("Key owner saves the CLI estimate separately and receives an eligible URL",
     monthlyBudgetCents: 12500,
     revision: key.revision - 1,
   });
+  await expect(displayName).toHaveValue("待保存的名称");
+  await expect(saveKey).toBeEnabled();
   await drawer.getByText("客户端配置向导", { exact: true }).click();
   const origin = drawer.getByLabel("数据服务地址");
   await origin.fill("https://gateway.example.invalid");
