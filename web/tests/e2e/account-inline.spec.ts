@@ -1,18 +1,28 @@
+import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 import { reviewFixture } from "./ui-review-fixture";
+
+// Keep the account alert only. The Key alert requires the full 204-Key fixture.
+async function accountFixture(page: Page) {
+  const state = await reviewFixture(page);
+  state.alerts = 1;
+  state.keys.splice(4);
+  return state;
+}
 
 test("overview opens account details in place and preserves scroll, navigation and history", async ({
   page,
 }) => {
   test.setTimeout(30_000);
-  await reviewFixture(page);
-  await page.setViewportSize({ width: 1920, height: 1680 });
+  await accountFixture(page);
+  await page.setViewportSize({ width: 1920, height: 720 });
   await page.goto("/");
   const link = page
     .getByLabel("订阅额度与系统状态")
     .getByRole("link", { name: "合成账号 3", exact: true });
   await link.scrollIntoViewIfNeeded();
   const top = await page.evaluate(() => scrollY);
+  expect(top).toBeGreaterThan(0);
   await link.click();
   const drawer = page.getByRole("dialog", { name: "账号详情" });
   await expect(drawer).toContainText("合成账号 3");
@@ -42,7 +52,7 @@ test("overview account deep links survive reload and report missing accounts ins
   page,
 }) => {
   test.setTimeout(30_000);
-  await reviewFixture(page);
+  await accountFixture(page);
   await page.goto("/#/?account=synthetic-account-2&extra=keep");
   const drawer = page.getByRole("dialog", { name: "账号详情" });
   await expect(drawer).toContainText("合成账号 2", { timeout: 10_000 });
@@ -58,9 +68,8 @@ test("overview account deep links survive reload and report missing accounts ins
 test("unconfigured account management reports its state inside the overview drawer", async ({
   page,
 }) => {
-  const state = await reviewFixture(page);
+  const state = await accountFixture(page);
   state.alerts = 0;
-  state.keys.splice(1);
   state.failures["/api/accounts"] = 404;
   await page.goto("/#/?account=synthetic-account-1");
   await expect(page.getByRole("dialog", { name: "账号详情" })).toContainText(
@@ -72,7 +81,7 @@ test("unconfigured account management reports its state inside the overview draw
 test("editing an account inside the overview refreshes its account card without navigating", async ({
   page,
 }) => {
-  const state = await reviewFixture(page);
+  const state = await accountFixture(page);
   const account = state.accounts[3];
   await page.route(
     "**/api/accounts/synthetic-account-3/display-name",
