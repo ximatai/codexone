@@ -43,6 +43,16 @@ class HostDiagnostics(unittest.TestCase):
                                     installation=lambda _: nullcontext(inst))):
                 self.assertEqual(HEALTH['image'](Path('/synthetic'), expected), result)
 
+    def test_only_service_queries_request_process_exit_properties(self):
+        with patch.dict(HEALTH['ctl'], {'call': lambda *args, **kw: '\n'.join(
+                arg[11:] + '=value' for arg in args if arg.startswith('--property='))}):
+            for name in HEALTH['UNITS']:
+                with self.subTest(unit=name):
+                    properties = HEALTH['unit'](name)
+                    self.assertIn('ActiveState', properties)
+                    for field in ('ExecMainCode', 'ExecMainStatus', 'ExecMainExitTimestamp'):
+                        self.assertEqual(field in properties, name.endswith('.service'))
+
     def test_rotation_distinguishes_failures_disabled_first_run_and_unit_drift(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
