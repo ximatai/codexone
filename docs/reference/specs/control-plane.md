@@ -249,6 +249,9 @@ lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结�
 
 - `PUT /api/models/routing` 提交 revision、strategy 及 priority。可选策略为 `inherit`、`balanced`、`soonest_reset` 和 `priority`，最后一项要求非空、不重复的账号 ID 顺序，其他策略使用空数组。版本冲突返回 409。首次保存沿用目录接管规则，见[路由顺序](identity.md)。
 - `POST /api/models/preview` 提交 revision、key（仅 ID）、model、kind（text、vision 或 images），对话可选 effort。返回 selected、reason 和 candidates，候选包含 id、reason、active 与 until。被拒绝时没有选中项。仅模拟新请求，运行时负载、亲和和实际凭证准备均可能改变最终结果。
+- `GET /api/usage/model-evidence?key=...&model=...` 要求管理员会话、Key ID 与模型 ID。仅返回近 24 小时内同一 Key 和模型在各账号的最近成功和最近失败证据，见[计量范围](usage.md)。查询失败时保留独立的本次选路结果，禁止沿用上次历史。
+
+模型页从 Key 实际可见目录判断模型和档位交集，手动模拟指定档位的新文本请求。按账号分别呈现发现快照、选路原因、限流或退避截止时间与历史结果。未发现、证据缺失或短暂故障不会导致移除模型。隐私模式隐藏调用诊断，切换对象或关闭面板释放上次结果，不轮询、不探测上游。
 
 明细增加可空客户端、传输、分段耗时、连接及故障字段。`pageOnly=true` 仅返回 rows 和 nextCursor，供逐页导出。分布和性能拒绝游标、`rejectedOnly=true` 与 `pageOnly=true`，分页大小不影响样本。日统计增加最后一日的 `lastDayFirstToken`。见[计量范围](usage.md)。
 

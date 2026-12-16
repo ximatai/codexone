@@ -8,9 +8,8 @@ use rusqlite::{Connection, Row, params_from_iter};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{DAY, Error, Result, query::Query, sql::Predicate};
+use crate::{DAY, Error, MAX_ATTEMPTS, Result, query::Query, sql::Predicate};
 
-const MAX_ATTEMPTS: u32 = 100_000;
 const MAX_GROUPS: usize = 128;
 const PRICE_VERSION: &str = "openai-api-usd-2026-12-15";
 const LONG_CONTEXT: i64 = 272_000;

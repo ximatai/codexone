@@ -110,6 +110,17 @@ pub fn safe_metadata(value: &str) -> &str {
 
 pub type Parameters = BTreeMap<String, String>;
 
+fn valid_identifier(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.contains('\0')
+}
+
+pub fn required_id(values: &mut Parameters, name: &str, max: usize) -> Result<String> {
+    values
+        .remove(name)
+        .filter(|v| valid_identifier(v, max))
+        .ok_or(Error::Invalid)
+}
+
 pub fn parameters(query: Option<&str>, allowed: &[&str]) -> Result<Parameters> {
     let mut parameters = Parameters::new();
     for entry in query
@@ -213,8 +224,6 @@ impl Query {
         key: Option<String>,
         model: Option<String>,
     ) -> Result<Self> {
-        let valid_identifier =
-            |value: &str, max| !value.is_empty() && value.len() <= max && !value.contains('\0');
         if start < 0
             || end <= start
             || end > 1_000_000_000_000

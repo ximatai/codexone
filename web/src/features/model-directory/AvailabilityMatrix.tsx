@@ -8,6 +8,27 @@ import type { Directory } from "./api";
 import { accountBlock } from "../account-management/pool";
 
 type Props = { directory: Directory; accounts: Account[] };
+export function discovery(
+  directory: Directory,
+  account: Account,
+  model: string,
+  now: number,
+) {
+  const observation = directory.observations?.[account.id];
+  if (
+    !directory.imageModels.includes(model) &&
+    observation &&
+    observation.revision === account.revision &&
+    now >= observation.observedAt &&
+    now - observation.observedAt < (directory.observationTtlSeconds ?? 900)
+  ) {
+    return observation.models.includes(model)
+      ? (["已发现", "teal"] as const)
+      : (["未列出", "yellow"] as const);
+  }
+  return null;
+}
+
 export function availability(
   directory: Directory,
   account: Account,
@@ -23,21 +44,15 @@ export function availability(
   );
   if (cooldown)
     return [
-      "冷却至 " + localTime(cooldown.untilUnixSeconds),
+      (cooldown.failure === "rate_limited"
+        ? "限流冷却至 "
+        : cooldown.failure === "upstream_unavailable"
+          ? "上游退避至 "
+          : "冷却至 ") + localTime(cooldown.untilUnixSeconds),
       "orange",
     ] as const;
-  const observation = directory.observations?.[account.id];
-  if (
-    !directory.imageModels.includes(model) &&
-    observation &&
-    observation.revision === account.revision &&
-    now >= observation.observedAt &&
-    now - observation.observedAt < (directory.observationTtlSeconds ?? 900)
-  ) {
-    return observation.models.includes(model)
-      ? (["已发现", "teal"] as const)
-      : (["未列出", "yellow"] as const);
-  }
+  const found = discovery(directory, account, model, now);
+  if (found) return found;
   return [pin ? "固定至此 · 未核实" : "目录允许 · 未核实", "blue"] as const;
 }
 export function MatrixTable({ directory, accounts }: Props) {

@@ -484,3 +484,172 @@ test("diagnoses the selected Key's actual catalog and warns before discovery", a
   await expect(row.getByText("未知", { exact: true })).toBeVisible();
   await expectNoHorizontalOverflow(page);
 });
+
+test("separates Key visibility, fresh discovery, routing and settled outcomes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const state = await reviewFixture(page);
+  const [primary, , , secondary] = state.accounts;
+  primary.displayName = "主账号";
+  secondary.displayName = "备用账号";
+  state.accounts.splice(0, state.accounts.length, primary, secondary);
+  state.alerts = 0;
+  state.keys.splice(2);
+  const [device, other] = state.keys;
+  Object.assign(device, { displayName: "笔记本" });
+  Object.assign(other, { displayName: "平板" });
+  const now = Math.floor(Date.now() / 1000);
+  const permitted = "synthetic-text",
+    denied = "synthetic-other";
+  const requests: string[] = [];
+  await page.route("**/api/models", (route) =>
+    route.fulfill({
+      json: {
+        revision: 5,
+        active: [permitted, denied].map((id) => ({
+          id,
+          state: "enabled",
+          reasoningEfforts: ["low", "high"],
+          defaultReasoningEffort: "low",
+        })),
+        retired: [],
+        candidates: [],
+        imageModels: [],
+        account: null,
+        fetchedAt: null,
+        observations: {
+          [primary.id]: {
+            revision: 1,
+            observedAt: now - 50,
+            models: [permitted],
+          },
+          [secondary.id]: { revision: 1, observedAt: now - 50, models: [] },
+        },
+      },
+    }),
+  );
+  await page.route("**/api/models/compatibility", (route) =>
+    route.fulfill({
+      json: {
+        status: "measured",
+        revision: 5,
+        keyRevision: 1,
+        catalogBytes: 9520,
+        automaticLimitBytes: 1048576,
+        sizeStatus: "within_limit",
+        discoveryVersion: "0.178.0",
+        discoveryVersionSource: "built_in",
+        dataFallbackVersion: "0.178.0",
+        dataFallbackVersionSource: "built_in",
+        fastRequested: true,
+        models: [
+          {
+            id: permitted,
+            profileSource: "discovery",
+            snapshot: null,
+            reasoningEfforts: ["high"],
+            defaultEffort: "high",
+            defaultValid: true,
+            effortUpdates: true,
+            fastAdvertised: true,
+            supportedInApi: true,
+            pickerVisible: true,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/models/preview", (route) => {
+    const params = route.request().postDataJSON();
+    expect(params).toEqual({
+      revision: 5,
+      key: device.id,
+      model: permitted,
+      kind: "text",
+      effort: "high",
+    });
+    requests.push("preview");
+    return route.fulfill({
+      json: {
+        selected: primary.id,
+        reason: "only_ready",
+        candidates: [
+          { id: primary.id, reason: "selected", active: 1, until: null },
+          { id: secondary.id, reason: "pacing", active: 0, until: now + 45 },
+        ],
+      },
+    });
+  });
+  let busy = false;
+  await page.route("**/api/usage/model-evidence?*", (route) => {
+    expect(
+      Object.fromEntries(new URL(route.request().url()).searchParams),
+    ).toEqual({ key: device.id, model: permitted });
+    requests.push("history");
+    return busy
+      ? route.fulfill({
+          status: 429,
+          json: { error: { code: "usage_query_capacity" } },
+        })
+      : route.fulfill({
+          json: {
+            asOf: now,
+            accounts: [
+              {
+                id: primary.id,
+                successAt: now - 60,
+                failure: {
+                  at: now - 200,
+                  reason: "overloaded",
+                  usagePending: true,
+                },
+              },
+              {
+                id: secondary.id,
+                successAt: null,
+                failure: {
+                  at: now - 10,
+                  reason: "model_unavailable",
+                  usagePending: false,
+                },
+              },
+            ],
+          },
+        });
+  });
+  await page.goto("/#/models");
+  await page.getByRole("button", { name: "检查 Key 目录" }).click();
+  const select = async (label: string, value: string) => {
+    await page.getByRole("combobox", { name: label }).click();
+    await page.getByRole("option", { name: value, exact: true }).click();
+  };
+  await select("诊断 Key", "笔记本");
+  const simulate = page.getByRole("button", { name: "模拟新请求" });
+  await expect(simulate).toBeEnabled();
+  await select("检查模型", denied);
+  await expect(simulate).toBeDisabled();
+  await expect(page.getByText(/当前没有可用交集/)).toBeVisible();
+  await select("检查模型", permitted);
+  expect(requests).toEqual([]);
+  await simulate.click();
+  await expect(page.getByText(/1 \/ 2 个账号可选/)).toBeVisible();
+  await expect(page.getByText(/已发现 · 1 条在途/)).toBeVisible();
+  await expect(page.getByText(/未列出 · 0 条在途 · 预计至/)).toBeVisible();
+  await expect(page.getByText("上游退避中", { exact: true })).toBeVisible();
+  await expect(page.getByText(/上游过载 · 用量待核对/)).toBeVisible();
+  await expect(page.getByText("失败后已有成功请求")).toBeVisible();
+  await expect(page.getByText(/最近失败.*模型不可用/)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  busy = true;
+  await simulate.click();
+  await expect(page.getByText(/近期记录暂不可用/)).toBeVisible();
+  await expect(page.getByText(/1 \/ 2 个账号可选/)).toBeVisible();
+  await expect(page.getByText("失败后已有成功请求")).toHaveCount(0);
+  await select("诊断 Key", "平板");
+  await expect(simulate).toBeEnabled();
+  await expect(page.getByText(/1 \/ 2 个账号可选/)).toHaveCount(0);
+  await page.getByTitle("隐藏敏感信息").click();
+  await expect(page.getByText("调用诊断", { exact: true })).toHaveCount(0);
+  expect(requests.sort()).toEqual(["history", "history", "preview", "preview"]);
+});

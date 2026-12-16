@@ -2234,6 +2234,59 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     assert_eq!(status, 200, "{catalog}");
     assert_eq!(catalog["models"][1]["context_window"], 65_536);
     assert_eq!(catalog["models"][1]["default_reasoning_level"], "low");
+    // Exercise a real provider overload. A fresh request can recover after
+    // pacing without dropping the model or replaying the original request.
+    let (status, _, _) = request_with_headers(
+        data,
+        "POST",
+        "/v1/responses",
+        Some(key),
+        Some(json!({"model":"synth-text","input":"synthetic-overload"})),
+    );
+    assert_eq!(status, 503);
+    let (status, paced) = manage("POST", preview, Some(input.clone()));
+    assert_eq!(status, 200);
+    assert_eq!(paced["selected"], Value::Null);
+    assert_eq!(paced["candidates"][0]["reason"], "pacing", "{paced}");
+    let (status, unchanged) = request(
+        data,
+        "GET",
+        "/backend-api/codex/models?client_version=0.177.3",
+        Some(key),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(catalog, unchanged);
+    let until = paced["candidates"][0]["until"].as_i64().unwrap();
+    assert!(until <= unix_time() + 3);
+    let deadline = Instant::now() + WAIT;
+    while unix_time() < until {
+        assert!(
+            Instant::now() < deadline,
+            "waiting for the advertised deadline"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let (_, recovered) = manage("POST", preview, Some(input));
+    assert_eq!(recovered["selected"], "account-a", "{recovered}");
+    let evidence_path = format!(
+        "/api/usage/model-evidence?key={}&model=synth-text",
+        issued["key"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        request(admin, "GET", &evidence_path, Some(key), None).0,
+        401
+    );
+    assert_eq!(request(data, "GET", &evidence_path, Some(key), None).0, 404);
+    let (status, evidence) = manage("GET", &evidence_path, None);
+    assert_eq!(status, 200);
+    assert_eq!(evidence["accounts"][0]["id"], "account-a");
+    assert_eq!(
+        evidence["accounts"][0]["failure"]["reason"], "overloaded",
+        "{evidence}"
+    );
+    assert_eq!(evidence["accounts"][0]["failure"]["usagePending"], true);
+    assert_eq!(evidence["accounts"][0]["successAt"], Value::Null);
     assert_eq!(
         request(
             data,
@@ -2251,7 +2304,11 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
 
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let estimated: i64 = db
-        .query_row("SELECT estimated FROM attempts", [], |row| row.get(0))
+        .query_row(
+            "SELECT estimated FROM attempts WHERE json_extract(outcome_json,'$.kind')='succeeded'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(estimated, 11);
     drop(db);
@@ -2372,7 +2429,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         db.query_row("SELECT count(*) FROM attempts", [], |row| row
             .get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
     assert_eq!(
         db.query_row(
@@ -2452,7 +2509,14 @@ fn serve_directory(
             .unwrap()
             .parse()
             .unwrap();
-        reader.read_exact(&mut vec![0; length]).unwrap();
+        let mut bytes = vec![0; length];
+        reader.read_exact(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if body["input"][0]["content"] == "synthetic-overload" {
+            let error = r#"{"error":{"code":"server_is_overloaded","message":"synthetic"}}"#;
+            write!(socket,"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 3\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",error.len()).unwrap();
+            return;
+        }
         write_response(
             &mut socket,
             "200 OK",

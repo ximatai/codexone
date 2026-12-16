@@ -15,7 +15,9 @@ import { ManagementError } from "../../shared/management";
 import { localTime } from "../../shared/presentation";
 import { usePrivacyMask } from "../../shared/privacy-mask";
 import { fetchKeys } from "../key-management/api";
-import { inspectCatalog } from "./api";
+import type { Account } from "../account-management/api";
+import { inspectCatalog, type Directory } from "./api";
+import { ModelDiagnostics } from "./ModelDiagnostics";
 
 const sourceLabels = {
   inline: "内联配置",
@@ -35,12 +37,15 @@ function declaration(value: boolean | null) {
 }
 
 export function CatalogCompatibility({
-  revision,
+  directory,
+  accounts,
   csrf,
 }: {
-  revision: number;
+  directory: Directory;
+  accounts: Account[];
   csrf: string;
 }) {
+  const { revision } = directory;
   const masked = usePrivacyMask();
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -48,6 +53,8 @@ export function CatalogCompatibility({
     queryKey: ["catalog-compatibility-keys"],
     queryFn: ({ signal }) => fetchKeys(signal),
     enabled: open,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
   });
   const options = keys.data ?? [];
   const key = options.find((item) => item.id === selected);
@@ -56,6 +63,8 @@ export function CatalogCompatibility({
     queryFn: ({ signal }) =>
       inspectCatalog(selected ?? "", revision, csrf, signal),
     enabled: !!key && open,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
     retry: false,
   });
   const report = check.data?.status === "measured" ? check.data : null;
@@ -121,7 +130,7 @@ export function CatalogCompatibility({
             {check.data?.status === "key_unavailable" && (
               <Alert color="orange">该 Key 已停用、过期或不可用。</Alert>
             )}
-            {report && (
+            {report && !check.isFetching && !check.isError && (
               <>
                 {report.catalogBytes === null ? (
                   <Alert color="orange">
@@ -155,6 +164,16 @@ export function CatalogCompatibility({
                   档位更新指
                   configuration_update。账号可用性见下方，实际服务档位以请求记录为准。
                 </Text>
+                {!masked && key && directory.active.length > 0 && (
+                  <ModelDiagnostics
+                    key={[key.id, report.keyRevision, revision].join("/")}
+                    keyId={key.id}
+                    csrf={csrf}
+                    directory={directory}
+                    accounts={accounts}
+                    report={report}
+                  />
+                )}
                 {report.models.length === 0 ? (
                   <Alert color="orange">
                     此 Key 的目录没有可见的对话模型。

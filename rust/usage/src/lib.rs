@@ -8,6 +8,7 @@ pub use clients::{DataClient, DataClients};
 mod cost;
 pub use cost::CliSpend;
 mod history;
+mod model_evidence;
 mod overview;
 mod performance;
 mod query;
@@ -28,10 +29,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub use overview::{OverviewSection, OverviewSource, OverviewStamp, OverviewState};
-use query::{Query, boolean, number, parameters};
+use query::{Query, boolean, number, parameters, required_id};
 pub use reader::Reader;
 
 const DAY: i64 = 86_400;
+const MAX_ATTEMPTS: u32 = 100_000;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,6 +156,7 @@ enum Endpoint {
     Breakdown,
     Cost,
     Efficiency,
+    ModelEvidence,
     Daily,
     InFlight,
     Options,
@@ -169,6 +172,7 @@ impl Endpoint {
             "/api/usage/breakdown" => Self::Breakdown,
             "/api/usage/cost" => Self::Cost,
             "/api/usage/efficiency" => Self::Efficiency,
+            "/api/usage/model-evidence" => Self::ModelEvidence,
             "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
             "/api/usage/in-flight" => Self::InFlight,
@@ -242,15 +246,19 @@ impl Usage {
                     .read(move |db| performance::report(db, &query, now))
                     .await
             }
+            Endpoint::ModelEvidence => {
+                let mut values = parameters(raw, &["key", "model"])?;
+                let key = required_id(&mut values, "key", 256)?;
+                let model = required_id(&mut values, "model", 128)?;
+                self.reader
+                    .read(move |db| model_evidence::recent(db, key, model, now))
+                    .await
+            }
             Endpoint::Efficiency => {
                 let mut values = parameters(raw, &["account", "hours"])?;
-                let account = values.remove("account").ok_or(Error::Invalid)?;
+                let account = required_id(&mut values, "account", 128)?;
                 let hours = number(&values, "hours")?.ok_or(Error::Invalid)?;
-                if account.is_empty()
-                    || account.len() > 128
-                    || account.contains('\0')
-                    || !matches!(hours, 1 | 6 | 24)
-                {
+                if !matches!(hours, 1 | 6 | 24) {
                     return Err(Error::Invalid);
                 }
                 self.reader

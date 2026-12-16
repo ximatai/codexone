@@ -633,7 +633,8 @@ export function ModelDirectory() {
             </Alert>
           )}
           <CatalogCompatibility
-            revision={data.revision}
+            directory={data}
+            accounts={accounts.data ?? []}
             csrf={owner.session.csrf}
           />
           {accounts.data && accounts.data.length > 0 && (

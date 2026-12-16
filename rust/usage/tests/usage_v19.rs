@@ -1180,3 +1180,84 @@ async fn efficiency_uses_matching_account_and_anchors_and_rejects_ambiguous_comp
         400
     );
 }
+
+#[tokio::test]
+async fn model_evidence_requires_the_same_key_model_and_identity_and_final_generation() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    let path = "/api/usage/model-evidence?key=tablet&model=sol";
+    for account in ["a", "b", "c"] {
+        db.execute(
+            "INSERT INTO accounts VALUES (?1,?1,1,1,'enabled','ready','unused',NULL,?2,NULL)",
+            params![account, NOW - 2 * DAY],
+        )
+        .unwrap();
+    }
+    for (id, age, account, kind, fault) in [
+        ("too_old", DAY + 1, "c", "succeeded", ""),
+        ("boundary", DAY, "b", "succeeded", ""),
+        ("failed", 7200, "a", "failed", "overloaded"),
+        ("recovered", 60, "a", "succeeded", ""),
+        ("compact", 59, "a", "succeeded", ""),
+        ("warmup", 58, "a", "succeeded", ""),
+        ("priming", 57, "a", "failed", "rate_limited"),
+        ("other_key", 56, "a", "succeeded", ""),
+        ("other_model", 55, "a", "failed", "model_unavailable"),
+        ("untrusted", 54, "b", "failed", "synthetic_untrusted_code"),
+        ("cancelled", 53, "c", "cancelled", ""),
+        ("closed", 52, "a", "failed", "overloaded"),
+        ("not_settled", 51, "a", "succeeded", ""),
+        ("no_result", 48, "c", "failed", ""),
+        ("overload", 47, "c", "failed", "overloaded"),
+        ("wrong_identity", 50, "a", "succeeded", ""),
+        ("at_end", 0, "a", "succeeded", ""),
+    ] {
+        let key = if id == "other_key" {
+            "desktop"
+        } else {
+            "tablet"
+        };
+        let model = if id == "other_model" { "terra" } else { "sol" };
+        let mode = match id {
+            "compact" | "warmup" | "priming" => id,
+            _ => "generation",
+        };
+        let namespace = if id == "wrong_identity" { "b" } else { account };
+        let state = if matches!(id, "not_settled" | "no_result" | "overload") {
+            "unknown"
+        } else {
+            "settled"
+        };
+        let admission = json!({"model":model,"mode":mode});
+        let outcome = json!({"kind":kind,"fault":fault,"message":"synthetic upstream message"});
+        db.execute(
+            "INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,
+                reserved,state,admission_json,created_at_epoch,outcome_json,closed_unknown_at_epoch)
+             VALUES (?1,'device',?2,?3,?4,'window','policy','pricing',0,?5,?6,?7,?8,?9)",
+            params![id, key, namespace, account, state, admission.to_string(), NOW-age,
+                outcome.to_string(), (id=="closed").then_some(NOW-1)],
+        ).unwrap();
+    }
+    assert_eq!(
+        get(&usage, path).await,
+        json!({"asOf":NOW, "accounts":[
+            {"id":"a","successAt":NOW-60,"failure":{"at":NOW-7200,"reason":"overloaded","usagePending":false}},
+            {"id":"b","successAt":NOW-DAY,"failure":{"at":NOW-54,"reason":"other","usagePending":false}},
+            {"id":"c","successAt":null,"failure":{"at":NOW-47,"reason":"overloaded","usagePending":true}}
+        ]})
+    );
+    assert_eq!(
+        get(&usage, "/api/usage/model-evidence?key=unused&model=sol").await["accounts"],
+        json!([])
+    );
+    for invalid in [
+        "model=sol",
+        "key=tablet&model=",
+        "key=tablet&key=a&model=sol",
+        "key=a&model=b&start=10",
+    ] {
+        let path = format!("/api/usage/model-evidence?{invalid}");
+        assert_eq!(fetch(&usage, &path, Arc::default()).await.0, 400);
+    }
+}
