@@ -8,6 +8,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from socketserver import TCPServer
 import sqlite3
 import subprocess
 import tempfile
@@ -58,9 +59,17 @@ def login(fixture, *, cookie=None, origin=None):
     return name + '=' + token, csrf
 
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer normally resolves its own name. This numeric loopback
+        # fixture needs no reverse DNS, which can outlast browser setup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 @contextmanager
 def running_admin(binary, web_directory=None, account_master=False, business_day_offset=None, admin_live=None):
-    provider = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+    provider = LoopbackHTTPServer(('127.0.0.1', 0), Upstream)
     provider.daemon_threads = True
     provider.calls = 0
     provider.guard = threading.Lock()
