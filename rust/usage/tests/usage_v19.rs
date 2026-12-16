@@ -1080,6 +1080,48 @@ async fn cli_spend_uses_only_one_key_and_utc_calendar_month_with_explicit_nullab
 }
 
 #[tokio::test]
+async fn cli_spend_does_not_cache_a_busy_reader_or_report_a_truncated_total() {
+    let fixture = Fixture::new();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let reader = Reader::open(fixture.db.path(), Duration::from_secs(5), {
+        let allowed = allowed.clone();
+        move || allowed.load(Ordering::Relaxed)
+    })
+    .unwrap();
+    let cli = codexone_usage::CliSpend::new(reader);
+    let empty = cli.read("a", 1, None, NOW).await.unwrap().unwrap();
+    let doc: Value = serde_json::from_slice(&empty).unwrap();
+    assert_eq!(
+        doc["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.00"
+    );
+    allowed.store(false, Ordering::Relaxed);
+    assert_eq!(cli.read("a", 1, None, NOW + 29).await, Ok(Some(empty)));
+    for (key, revision, at) in [("a", 1, NOW + 30), ("a", 2, NOW + 1), ("b", 1, NOW + 1)] {
+        assert_eq!(
+            cli.read(key, revision, None, at).await,
+            Err(Error::Capacity)
+        );
+    }
+    allowed.store(true, Ordering::Relaxed);
+    let db = fixture.db.connection();
+    db.execute(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<129)
+         INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,
+             pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+         SELECT 'cli-'||i,'synthetic','a','ns','account','window','policy','pricing',0,'settled',
+             json_object('model','unpriced-'||i),?1,json_object('kind','succeeded'),
+             json_object('inputTokens',10,'cachedTokens',0,'outputTokens',0,'completeness','complete')
+         FROM seq",
+        [NOW],
+    ).unwrap();
+    assert_eq!(cli.read("a", 2, None, NOW + 2).await, Err(Error::Capacity));
+    db.execute("DELETE FROM attempts WHERE id='cli-129'", [])
+        .unwrap();
+    assert_eq!(cli.read("a", 2, None, NOW + 3).await, Ok(None));
+}
+
+#[tokio::test]
 async fn efficiency_uses_matching_account_and_anchors_and_rejects_ambiguous_comparisons() {
     let fixture = Fixture::new();
     let db = fixture.db.connection();

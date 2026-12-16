@@ -190,7 +190,7 @@ def fallback_edge(port, prefix, enabled):
 
 
 @contextmanager
-def app_server(codex, work, env):
+def app_server(codex, work, env, *, start_thread=True):
     with subprocess.Popen([codex, 'app-server', '--listen', 'stdio://'], cwd=work, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True) as client:
@@ -244,8 +244,10 @@ def app_server(codex, work, env):
         try:
             request('initialize', dict(clientInfo=dict(name='synthetic-test', version='1')), 1)
             send('initialized', {})
-            thread = request('thread/start', dict(ephemeral=True, sandbox='read-only',
-                             approvalPolicy='never'), 2)['thread']['id']
+            thread = None
+            if start_thread:
+                thread = request('thread/start', dict(ephemeral=True, sandbox='read-only',
+                                 approvalPolicy='never'), 2)['thread']['id']
             yield thread, request, until, replies
         finally:
             client.terminate()
@@ -255,6 +257,56 @@ def app_server(codex, work, env):
                 client.kill()
                 client.wait(timeout=5)
             reader.join(5)
+
+
+def verify_spend(binary, codex):
+    """Exercise the CLI's rate limit parser without opening a turn or dispatching upstream."""
+    from verify_admin import document, request, running_admin
+    from verify_keys import ADMIN, LIMITS
+
+    with running_admin(binary) as f:
+        def admin(method, path, body, status=200):
+            return document(request(f.ports['admin'], method, path, body,
+                                    headers={'Authorization': 'Bearer ' + ADMIN}), status)
+
+        created = admin('POST', '/api/keys', dict(principal='synthetic', models=None, limits=LIMITS), 201)
+        key = created['key']
+        f.secrets.append(created['secret'])
+        home, work = f.root / 'client', f.root / 'work'
+        home.mkdir(mode=0o700)
+        work.mkdir()
+        origin = f"http://127.0.0.1:{f.ports['data']}"
+        (home / 'config.toml').write_text(f'''model_provider = "codexone"
+model = "{MODEL}"
+[model_providers.codexone]
+name = "openai"
+base_url = "{origin}/backend-api/codex"
+usage_url = "{origin}/v1/usage/me"
+wire_api = "responses"
+supports_websockets = false
+env_key = "CODEXONE_API_KEY"
+requires_openai_auth = false
+http_headers = {{ "x-openai-actor-authorization" = "codexone" }}
+[analytics]
+enabled = false
+[feedback]
+enabled = false
+''')
+        env = dict(PATH=os.defpath, HOME=str(home), CODEX_HOME=str(home), OTEL_SDK_DISABLED='true',
+                   CODEXONE_API_KEY=created['secret'])
+        for cents, expected in [(125, '1.25'), (None, 'unlimited')]:
+            key = admin('PUT', '/api/keys/' + key['id'] + '/cli-usage',
+                        dict(revision=key['revision'], enabled=True, monthlyBudgetCents=cents))['key']
+            with app_server(codex, work, env, start_thread=False) as (_, rpc, _, _):
+                limits = rpc('account/rateLimits/read', {}, 2)['rateLimits']
+                limit = limits['individualLimit']
+                assert limit['unit'] == 'usd' and limit['used'] == '0.00'
+                assert limit['limit'] == expected and limit['remainingPercent'] == 100
+                assert limits['spendControlReached'] is False
+        assert f.provider.calls == 0
+        with closing(sqlite3.connect(f.root / 'state/core.sqlite')) as db:
+            assert db.execute('SELECT COUNT(*) FROM attempts').fetchone() == (0,)
+        print('PASS: CLI monthly USD estimate with and without a budget, no upstream calls or attempts')
 
 
 def start_turn(request, thread, prompt, request_id):
@@ -405,13 +457,16 @@ def main():
     parser.add_argument('--effort',choices=['persistent','ultra'],help='Check aliases with the explicit synthetic Astra catalog and text scenario')
     parser.add_argument('--require-lite',action='store_true')
     parser.add_argument('--transport',choices=['http','bridge','native','fallback','session-fallback'])
-    parser.add_argument('--scenario',choices=['text','tools','compact'])
+    parser.add_argument('--scenario',choices=['text','tools','compact','spend'])
     parser.add_argument('--catalog',choices=['default','explicit'])
     args=parser.parse_args();codex=shutil.which(args.codex)
     assert codex, 'An explicit fixed-version client is required; never silently skip'
     version=subprocess.check_output([codex,'--version'],text=True,timeout=10).strip().split()[-1]
     assert version==args.expected_version, 'Client version differs from the acceptance version'
     print(json.dumps(dict(clientVersion=version,syntheticOnly=True)),flush=True)
+    if args.scenario == 'spend':
+        assert not (args.transport or args.catalog or args.effort or args.require_lite), 'Use --scenario spend alone'
+        return verify_spend(str(args.binary.resolve()), codex)
     if args.effort:
         assert args.catalog == 'explicit' and args.scenario == 'text' and args.transport in ('http','native')
     if args.transport == 'session-fallback':
