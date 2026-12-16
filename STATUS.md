@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.70](https://github.com/ximatai/codexone/releases/tag/v1.26.70)**（2026-12-15），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.71](https://github.com/ximatai/codexone/releases/tag/v1.26.71)**（2026-12-16），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.71 在首页显示套餐价值摘要，新增独立费用分析页、额度效率比较和模型诊断。内置兼容版本更新到 Codex CLI 0.178.0。管理员可按 Key 开启 CLI 月度费用查询，默认关闭，参考预算仅用于提醒。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.71)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49704867285)和[接入指南](docs/guide/client-setup.md)。
 
 v1.26.70 新增套餐成本与 API 等值费用比较、额度预测和 Key 异常提醒。宿主备份脚本修复在线目录分类，新增组件检查与合成恢复演练。旧安装请按[备份指南](docs/guide/backup-upgrade.md)同步宿主脚本。v1.26.69 未发布。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.70)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49465688991)和[费用说明](docs/guide/faq.md)。
 
@@ -161,7 +163,6 @@ v0.26.10将订阅上游已知准入前 `unsupported_backend_parameter/400` 归�
 
 ## 路线图
 
-- 已在本地实现[首页套餐价值摘要和独立费用分析](docs/changes/cost-dashboard/proposal.md)，以及 [Codex CLI 0.178.0 月度费用查询、额度比较和模型诊断](docs/changes/cli-spend/proposal.md)。这些功能尚未发布，CLI 查询默认关闭。
 - 重置卡使用与空闲窗口预热的真实订阅验收（需维护者在场确认）。
 - [多账号路由治理](docs/requirements/account-routing-governance.md)与故障切换的完整兼容验收。
 - [Key 自助查询](docs/changes/key-self-service/proposal.md)仍计划提供设备的日限额、到期时间和近期用量。CLI 月度估算只覆盖当月已计价文本。
