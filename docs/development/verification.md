@@ -54,6 +54,8 @@ Rust 按 Cargo crate 运行单元和集成测试，网关还包含托管进程�
 
 默认客户端候选出口通过verify.sh的显式--client入口提供固定客户端路径及版本，缺少客户端或版本不符必须失败；不能以普通后端CI通过代替。脚本新建私有CODEX_HOME/空工作区、loopback合成身份及实际trial_provider序列化，分别验证默认内置目录/显式受信目录、文本三轮/工具往返/压缩续接与三种传输；断言客户端完成、实际传输无回退、上游次数与持久账本。普通文本三轮还检查持久化的 `exec` 分类、点分数字版本和 HTTP、桥接、原生 WS 入口是否与实际客户端一致。默认路径通过--require-lite要求实际覆盖Lite工具包（可在WS预热中出现）。仅未支持web_search显式关闭，压缩场景显式降低阈值；不读取个人登录或修改个人配置。这是固定CLI合成兼容证据，不能替代Desktop UI或真实提供者。
 
+原生 WebSocket 执行通过回环观察端逐轮记录 `response.create` 是否预热，逐项对照合成上游实际收到的次序和数量。[CLI 0.178.0 的预热](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/client.rs#L17-L27) 按启动时机尽力完成。每个独立 exec 进程可以不预热，或在第一条实际请求前发送一次 `generate=false`。普通生成、工具往返和压缩仍分别要求一、二和三条非预热请求。缺失、额外或错序预热均失败。需要预热的四项连续性测试会等待合成上游完成预热再提交首轮，10 秒未观察到即失败。
+
 另可显式选择 `--transport fallback --scenario tools`，在客户端开启 WS、合成网关仅提供 HTTP 的条件下核对同一工具轮的两次生成均走 HTTP，并核对真实写入次数及结算。另有 `--transport session-fallback --catalog default --scenario text`。本地测试入口对 WS 握手返回 426，固定客户端通过同一个 App Server 线程发三轮，断言首次 HTTP 成功后没有额外 WS 握手，并逐轮核对发往上游的有序用户和助手历史、客户端收到的助手回复、上游调用次数和每笔结算的用量。两项均不验证跨进程恢复后的传输策略。
 
 固定版本 CLI 的原生 WS 断线和中断验收使用 `scripts/verify_client_continuity.py`，分别传入 `--scenario prewarm-drop` 和 `--scenario late-interrupt`，两项都需要 `--binary`、`--codex` 和 `--expected-version`。第一项在预热后丢弃首个增量请求的上游连接，检查客户端在新连接重送开发者上下文、工具和用户输入，原执行保留未知。第二项通过 App Server 的 `turn/steer` 触发中断，测试中间层延迟实际客户端中断帧至原响应终态已到达，核对迟到回复、同一连接的后续响应和每笔用量。两项只使用回环合成上游。双账号后续轮 429 的 Rust 托管进程验证见[迁移记录](../changes/rust-backend/tasks.md)。

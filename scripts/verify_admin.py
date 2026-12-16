@@ -4,18 +4,16 @@ import argparse
 from contextlib import contextmanager
 import http.client
 from http.cookies import SimpleCookie
-from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-from socketserver import TCPServer
 import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
-from verify_protocol import Upstream, start, latest
+from verify_protocol import LoopbackHTTPServer, Upstream, start, latest
 from verify_keys import ADMIN, LIMITS, shutdown
 
 
@@ -57,14 +55,6 @@ def login(fixture, *, cookie=None, origin=None):
     assert len(token) == 47 and len(csrf) == 47 and token.encode() not in result[2] and ADMIN.encode() not in result[2]
     fixture.secrets.extend([token, csrf])
     return name + '=' + token, csrf
-
-
-class LoopbackHTTPServer(ThreadingHTTPServer):
-    def server_bind(self):
-        # HTTPServer normally resolves its own name. This numeric loopback
-        # fixture needs no reverse DNS, which can outlast browser setup.
-        TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
 
 
 @contextmanager

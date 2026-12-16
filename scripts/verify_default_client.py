@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Actual fixed-version client + actual trial serializer; isolated, synthetic, loopback only."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
 import os
@@ -16,8 +16,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from client_ws_edge import observe_edge
 from trial_provider import Handler, Server, TEXT, response_events
-from verify_protocol import TOKEN, start, stop
+from verify_protocol import LoopbackHTTPServer, TOKEN, start, stop
 
 MODEL='gpt-6.1-sol'
 LITE_KEY='ws_request_header_x_openai_internal_codex_responses_lite'
@@ -35,6 +36,10 @@ def declarations(document):
             result.extend((tool['name'],child) for child in tool['tools'])
         else:result.append((None,tool))
     return result
+
+
+class TrialServer(Server):
+    server_bind = LoopbackHTTPServer.server_bind
 
 
 class ObservedTrial(Handler):
@@ -174,7 +179,7 @@ def fallback_edge(port, prefix, enabled):
                 self.end_headers()
                 self.wfile.write(data)
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), Edge) as edge:
+    with LoopbackHTTPServer(('127.0.0.1', 0), Edge) as edge:
         worker = threading.Thread(target=edge.serve_forever)
         worker.start()
         try:
@@ -277,7 +282,7 @@ def run(args,codex,transport,catalog,scenario,prefix):
     profile = dict(baseInstructions='Synthetic isolated connectivity and tool test. Follow only the synthetic user request.')
     if args.effort:
         profile.update(reasoningEfforts=['low','max','ultra','persistent'], defaultReasoningEffort='low')
-    server=Server(('127.0.0.1',0),[model])
+    server=TrialServer(('127.0.0.1',0),[model])
     if transport == 'session-fallback':
         server.RequestHandlerClass = FallbackTrial
         server.fallback_history = []
@@ -295,7 +300,9 @@ def run(args,codex,transport,catalog,scenario,prefix):
             config.chmod(0o600)
             process,ports=start(str(args.binary.resolve()),config,root)
             try:
-                with fallback_edge(ports['data'], prefix, transport=='session-fallback') as (client_port, wire):
+                native = (observe_edge(ports['data'], prefix=prefix) if transport == 'native'
+                          else nullcontext((ports['data'], None)))
+                with native as (port, creates), fallback_edge(port, prefix, transport=='session-fallback') as (client_port, wire):
                     settings='[features]\napi_key_model_discovery = true\n' if catalog else ''
                     if args.effort:
                         settings = f'model_reasoning_effort = "{args.effort}"\n' + settings
@@ -334,6 +341,7 @@ enabled = false
                             prompt='Return the synthetic connectivity sentence. Do not use tools.' if scenario=='text' else 'Use clock.sleep once for 1 millisecond if available, otherwise exec_command once to print synthetic-tool-success, then return the synthetic connectivity sentence.'
                             command=[codex,'exec','--skip-git-repo-check','--json','--sandbox','read-only']
                             if thread_id:command+=['resume',thread_id]
+                            first = len(creates) if creates is not None else 0
                             result=subprocess.run(command+[prompt],cwd=work,env=env,capture_output=True,timeout=45)
                             events=[]
                             for line in result.stdout.splitlines():
@@ -343,12 +351,19 @@ enabled = false
                             errors=[e for e in events if e.get('type') in ('error','turn.failed')]
                             assert result.returncode==0 and not errors and 'turn.completed' in kinds, {'transport':transport,'catalog':catalog,'scenario':scenario,'turn':index,'exit':result.returncode,'events':kinds,'upstreamCalls':server.sequence}
                             assert TEXT.encode() in result.stdout, 'Actual trial response was not consumed'
+                            if creates is not None:
+                                # Startup prewarm is best effort. Each exec may send
+                                # one generate=false before its actual requests.
+                                frames = creates[first:]
+                                expected = [False] * {'text': 1, 'tools': 2, 'compact': 3}[scenario]
+                                assert frames in (expected, [True]+expected), ('Unexpected native create sequence', frames)
                             if not thread_id:thread_id=next(e['thread_id'] for e in events if e.get('type')=='thread.started')
                     observed=list(server.observed)
                     generated=[r for r in observed if not r['warmup'] and not r['compaction']]
                     assert len(generated)==(3 if scenario=='text' else 2), {'reason':'Repeated or skipped generation','observed':observed}
                     assert all(r['wire']==('POST' if transport in ('http','fallback','session-fallback') else 'GET') for r in observed), 'Unexpected transport fallback'
-                    assert sum(r['warmup'] for r in observed)==(turns if transport=='native' else 0), 'Native prewarm was skipped or repeated'
+                    expected = creates if creates is not None else [False] * len(observed)
+                    assert [r['warmup'] for r in observed] == expected, 'Gateway dropped, repeated or reordered a create'
                     if wire is not None:
                         history = []
                         for index, observed_history in enumerate(server.fallback_history):

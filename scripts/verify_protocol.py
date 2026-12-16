@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import selectors
 import socket
+from socketserver import TCPServer
 import sqlite3
 import subprocess
 import sys
@@ -48,6 +49,14 @@ def dump_gateway_failure(process, *, output=b""):
         captured = captured.replace(marker.encode(), b"[redacted]")
     tail = captured[-GATEWAY_OUTPUT_LIMIT:].decode(errors="replace")
     print(f"Gateway failure: process.poll()={status!r}; stdout/stderr tail (bounded):\n{tail}", file=sys.stderr)
+
+
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer normally resolves its own name. This numeric loopback
+        # fixture needs no reverse DNS, which can outlast browser setup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -335,7 +344,7 @@ def main():
     parser.add_argument("--web-smoke", action="store_true")
     args = parser.parse_args()
     verify_model_profiles(str(args.binary.resolve()))
-    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    upstream = LoopbackHTTPServer(("127.0.0.1", 0), Upstream)
     upstream.daemon_threads = True
     upstream.guard = threading.Lock()
     upstream.calls = 0
