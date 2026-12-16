@@ -6,6 +6,7 @@ mod breakdown;
 mod clients;
 pub use clients::{DataClient, DataClients};
 mod cost;
+pub use cost::CliSpend;
 mod history;
 mod overview;
 mod performance;

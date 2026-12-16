@@ -2742,3 +2742,97 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
 }
 
 mod cli_effort;
+
+#[test]
+fn cli_spend_requires_current_data_bearer_without_upstream_or_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("state")).unwrap();
+    private(&root.join("master"), &"88".repeat(32));
+    private(&root.join("admin"), ADMIN);
+    private(
+        &root.join("pool.json"),
+        &json!({
+            "models":[{"id":"synth-text","inputMicrosPerMillion":1,"outputMicrosPerMillion":1}],
+            "reservedMicros":10,"upstreamTransport":"http"
+        })
+        .to_string(),
+    );
+    let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    let (mut gateway, data, admin) = launch(root, upstream.local_addr().unwrap().port());
+    let (s, issued) = request(
+        admin,
+        "POST",
+        "/api/keys",
+        Some(ADMIN),
+        Some(json!({
+            "principal":"synthetic-cli","models":["synth-text"],"limits":{"tokens":1,"active":1}
+        })),
+    );
+    assert_eq!(s, 201);
+    let key = issued["secret"].as_str().unwrap();
+    let uri = format!("/api/keys/{}", issued["key"]["id"].as_str().unwrap());
+    let usage = "/v1/usage/me";
+    let read = |credential| request(data, "GET", usage, Some(credential), None).0;
+    assert_eq!(read(key), 404);
+    assert_eq!(read(ADMIN), 401);
+    assert_eq!(request(data, "GET", usage, None, None).0, 401);
+    let change = |revision, enabled| {
+        request(
+            admin,
+            "PUT",
+            &format!("{uri}/cli-usage"),
+            Some(ADMIN),
+            Some(json!({
+                "revision":revision,"enabled":enabled,"monthlyBudgetCents":null
+            })),
+        )
+    };
+    assert_eq!(change(1, true).0, 200);
+    let (s, headers, doc) = request_with_headers(data, "GET", usage, Some(key), None);
+    assert_eq!(s, 200, "{doc}");
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("cache-control: no-store")
+    );
+    assert_eq!(
+        doc["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.00"
+    );
+    assert_eq!(
+        request(data, "GET", "/v1/usage/me?key=other", Some(key), None).0,
+        400
+    );
+    assert_eq!(request(data, "POST", usage, Some(key), None).0, 405);
+    assert_eq!(
+        request(data, "GET", "/backend-api/codex/usage/me", Some(key), None).0,
+        404
+    );
+    let (s, rotated) = request(
+        admin,
+        "POST",
+        &format!("{uri}/rotate"),
+        Some(ADMIN),
+        Some(json!({"revision":2})),
+    );
+    assert_eq!(s, 201);
+    let new_key = rotated["secret"].as_str().unwrap();
+    assert_eq!(read(key), 401);
+    assert_eq!(read(new_key), 200);
+    assert_eq!(change(3, false).0, 200);
+    assert_eq!(read(new_key), 404);
+    gateway.terminate();
+    assert_eq!(
+        upstream.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let db = Connection::open(root.join("state/core.sqlite")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM attempts", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

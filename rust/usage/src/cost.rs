@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+mod cli;
+pub use cli::CliSpend;
+
 use rusqlite::{Connection, Row, params_from_iter};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -266,7 +269,16 @@ fn add_group(
     Ok(())
 }
 
-pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> {
+struct Report {
+    end: i64,
+    totals: Totals,
+    models: BTreeMap<Option<String>, Totals>,
+    keys: BTreeMap<Option<String>, Totals>,
+    archived: bool,
+    historical_without_time: bool,
+}
+
+fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool) -> Result<Report> {
     let predicate = Predicate::usage(query, false, true, now);
     // Check per-attempt context, version and coverage in one bounded cursor. The
     // reader applies its usual cancel/deadline hook to this scan as well.
@@ -326,7 +338,9 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         };
         totals.add(&attempt);
         add_group(&mut models, model, &attempt)?;
-        add_group(&mut keys, Some(key), &attempt)?;
+        if group_keys {
+            add_group(&mut keys, Some(key), &attempt)?;
+        }
     }
     // Archived daily totals cannot distinguish thresholds or terminal tiers.
     // Match any overlapping UTC day and use available identity filters. An
@@ -347,6 +361,25 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         params_from_iter(&untimed.values),
         |row| row.get(0),
     )?;
+    Ok(Report {
+        end,
+        totals,
+        models,
+        keys,
+        archived: archived && end > query.start && !query.rejected_only,
+        historical_without_time,
+    })
+}
+
+pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> {
+    let Report {
+        end,
+        totals,
+        models,
+        keys,
+        archived,
+        historical_without_time,
+    } = scan(db, query, now, true)?;
     let by_model = models
         .into_iter()
         .map(|(name, totals)| {
@@ -367,7 +400,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         "priceVersion": PRICE_VERSION,
         "startUnixSeconds": query.start,
         "endUnixSeconds": end,
-        "archived": archived && end > query.start && !query.rejected_only,
+        "archived": archived,
         "historicalWithoutTime": historical_without_time,
         "totals": totals,
         "byModel": by_model,

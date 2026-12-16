@@ -1026,3 +1026,55 @@ async fn cost_report_keeps_legacy_gaps_visible() {
     assert_eq!(report["totals"]["missingUsage"], 4);
     assert_eq!(report["totals"]["apiPicos"], "108400000");
 }
+
+#[tokio::test]
+async fn cli_spend_uses_only_one_key_and_utc_calendar_month_with_explicit_nullable_limit() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let start = 1_832_976_000i64; // 2028-02-01 UTC
+    let end = start + 29 * DAY;
+    let insert = |id: &str, key: &str, at: Option<i64>, tokens: i64| {
+        db.execute("INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+            VALUES(?1,'synthetic',?2,'ns','account','window','policy','pricing',0,'settled',?3,?4,?5,?6)",
+            params![id,key,json!({"model":"gpt-6.2-sol"}).to_string(),at,json!({"kind":"succeeded","actualServiceTier":"default"}).to_string(),json!({"inputTokens":tokens,"cachedTokens":0,"outputTokens":0,"completeness":"complete"}).to_string()]
+        ).unwrap();
+    };
+    insert("prior", "a", Some(start - 1), 100);
+    insert("first", "a", Some(start), 5000);
+    insert("last", "a", Some(end - 10), 1);
+    insert("next", "a", Some(end), 10000);
+    insert("unrelated", "b", Some(start + 60), 500);
+    insert("untimed", "c", None, 500);
+    let cli = codexone_usage::CliSpend::new(fixture.reader());
+    let parse = |body: Bytes| serde_json::from_slice::<Value>(&body).unwrap();
+    let doc = parse(cli.read("a", 2, Some(1), end - 1).await.unwrap().unwrap());
+    assert_eq!(
+        doc,
+        json!({"reached":true,"usage_periods":[{
+          "period":"month","period_start":start,"period_end":end,
+          "current_usage_amount":{"amount":"0.010002","unit":"usd"},
+          "effective_usage_limit":{"amount":"0.01","unit":"usd"}
+        }]})
+    );
+    let other = parse(cli.read("b", 2, None, end - 1).await.unwrap().unwrap());
+    assert_eq!(
+        other["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.001"
+    );
+    assert_eq!(
+        other["usage_periods"][0].get("effective_usage_limit"),
+        Some(&Value::Null)
+    );
+    assert!(!other["reached"].as_bool().unwrap());
+    assert!(cli.read("c", 1, None, end - 1).await.unwrap().is_none());
+    let new_month = parse(cli.read("a", 2, Some(1), end + 1).await.unwrap().unwrap());
+    assert_eq!(
+        new_month["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.02"
+    );
+    let revised = parse(cli.read("a", 3, Some(3), end + 2).await.unwrap().unwrap());
+    assert_eq!(revised["reached"], false);
+    db.execute("INSERT INTO usage_daily(day_epoch,key_id,model,mode,outcome,failure,completeness,usage_unknown,requests,last_used_epoch,price_unknown)
+    VALUES(?1,'a','model','generation','failed','indeterminate','partial',1,1,?1,1)",[end]).unwrap();
+    assert!(cli.read("a", 3, Some(3), end + 32).await.unwrap().is_none());
+}
