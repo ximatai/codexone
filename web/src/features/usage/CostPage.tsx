@@ -1,7 +1,6 @@
 import { Button, SegmentedControl, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { dayStart } from "../../shared/business-day";
 import { ManagementError } from "../../shared/management";
 import { usePrivacyMask } from "../../shared/privacy-mask";
 import { useManagementSession } from "../../shared/session";
@@ -24,7 +23,6 @@ function Analysis() {
     queryKey: ["cost-options"],
     queryFn: ({ signal }) => fetchUsageOptions(signal),
     refetchOnWindowFocus: false,
-    retry: false,
   });
   useEffect(() => {
     if (
@@ -34,7 +32,6 @@ function Analysis() {
       owner.invalidate();
   }, [options.error, owner]);
   const offset = options.data?.businessDay?.offsetMinutes ?? 0;
-  const today = dayStart(Date.now() / 1000, offset);
   return (
     <>
       <PageHeader
@@ -64,14 +61,10 @@ function Analysis() {
       />
       {options.data ? (
         <SubscriptionComparison
-          standalone={{ mode, setMode }}
+          standalone={{ mode, setMode, days: Number(days) }}
           filters={{
             ...defaults(offset),
             offsetMinutes: offset,
-            window: {
-              start: today - (Number(days) - 1) * 86400,
-              end: today + 86400,
-            },
           }}
           labels={usageKeyLabels(options.data.keys, options.data)}
           onUnauthorized={owner.invalidate}

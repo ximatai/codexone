@@ -148,7 +148,6 @@ function Figures({
   );
 }
 const queryPolicy = {
-  retry: false,
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
   gcTime: 0,

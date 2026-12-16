@@ -71,7 +71,7 @@ test("monthly cost scope replaces the day selector and restores the original win
       json: {
         ...report,
         startUnixSeconds: start,
-        endUnixSeconds: Date.parse("2028-02-29T12:00:00Z") / 1000,
+        endUnixSeconds: end - 1,
       },
     });
   });
@@ -85,11 +85,58 @@ test("monthly cost scope replaces the day selector and restores the original win
   await expect(page.getByText("费用明细")).toBeVisible();
   await expect(page.getByText("近 7 天", { exact: true })).toHaveCount(0);
   await page.getByText("套餐设置", { exact: true }).click();
+  await page.clock.setFixedTime(new Date("2028-03-01T00:01:00Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.clock.setFixedTime(new Date("2028-03-31T00:01:00Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(
+    page.getByText(/2028-03-31 至 2028-04-29/).first(),
+  ).toBeVisible();
+  await expect(page.getByText("费用明细")).toBeVisible();
   await page.getByRole("button", { name: /当前续费周期 · 返回/ }).click();
   await expect(page.getByText("费用明细")).toBeVisible();
   const day = Date.parse("2028-02-29T00:00:00Z") / 1000;
   const week = [day - 6 * 86400, day + 86400];
-  expect(ranges).toEqual([week, [day, day + 31 * 86400], week]);
+  const next = day + 31 * 86400;
+  expect(ranges).toEqual([
+    week,
+    [day, next],
+    [next, next + 30 * 86400],
+    [next - 6 * 86400, next + 86400],
+  ]);
+});
+
+test("retries a busy reader and refreshes the rolling range on manual analysis after midnight", async ({
+  page,
+}) => {
+  await reviewFixture(page);
+  await page.clock.setFixedTime(new Date("2028-02-29T23:59:59Z"));
+  const ends: number[] = [];
+  await page.route("**/api/usage/cost?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const end = Number(params.get("end"));
+    ends.push(end);
+    if (ends.length === 1)
+      return route.fulfill({
+        status: 429,
+        json: { error: { code: "usage_query_capacity" } },
+      });
+    return route.fulfill({
+      json: {
+        ...report,
+        startUnixSeconds: Number(params.get("start")),
+        endUnixSeconds: end - 1,
+      },
+    });
+  });
+  await page.goto("/#/costs");
+  await expect(page.getByText("费用明细")).toBeVisible();
+  await page.clock.setFixedTime(new Date("2028-03-01T00:01:00Z"));
+  await page.getByText("重新分析", { exact: true }).click();
+  await expect(page.getByText(/2028-02-24 至 2028-03-01/)).toBeVisible();
+  await expect(page.getByText("费用明细")).toBeVisible();
+  const end = Date.parse("2028-03-01T00:00:00Z") / 1000;
+  expect(ends).toEqual([end, end, end + 86400]);
 });
 
 test("compares two observed intervals on demand and clears results on scope and privacy changes", async ({
@@ -133,7 +180,7 @@ test("compares two observed intervals on demand and clears results on scope and 
     });
   });
   await page.goto("/#/costs");
-  await expect(page.getByText(/用量查询正忙/)).toBeVisible();
+  await expect(page.getByText(/用量查询正忙/)).toBeVisible({ timeout: 8000 });
   expect(periods).toEqual([]);
   await page.getByText("套餐消耗效率", { exact: true }).click();
   await expect(page.getByText(/每 1% 对应价值.*50.0%/)).toBeVisible();
@@ -145,4 +192,40 @@ test("compares two observed intervals on demand and clears results on scope and 
   expect(periods).toEqual(["1", "6"]);
   await page.getByTitle("隐藏敏感信息").click();
   await expect(page.getByText("套餐消耗效率")).toHaveCount(0);
+});
+
+test("rolls today forward at business midnight and cancels a pending retry on privacy change", async ({
+  page,
+}) => {
+  await reviewFixture(page);
+  await page.clock.install({ time: new Date("2028-02-29T23:59:00Z") });
+  const ends: number[] = [];
+  await page.route("**/api/usage/cost?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const end = Number(params.get("end"));
+    ends.push(end);
+    if (ends.length > 1)
+      return route.fulfill({
+        status: 429,
+        json: { error: { code: "usage_query_capacity" } },
+      });
+    return route.fulfill({
+      json: {
+        ...report,
+        startUnixSeconds: Number(params.get("start")),
+        endUnixSeconds: end - 1,
+      },
+    });
+  });
+  await page.goto("/#/costs");
+  await expect(page.getByText("费用明细")).toBeVisible();
+  await page.clock.pauseAt(new Date("2028-03-01T00:00:00Z"));
+  await expect(page.getByText(/2028-02-24 至 2028-03-01/)).toBeVisible();
+  await expect(page.getByText("费用明细")).toHaveCount(0);
+  await expect.poll(() => ends.length).toBe(2);
+  await page.getByTitle("隐藏敏感信息").click();
+  await expect(page.getByText("隐私模式下已隐藏费用分析。")).toBeVisible();
+  await page.clock.fastForward(6000);
+  expect(ends[1] - ends[0]).toBe(86400);
+  expect(ends).toHaveLength(2);
 });

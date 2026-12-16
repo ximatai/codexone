@@ -21,8 +21,10 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { useEffectEvent, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import {
+  dayStart,
   businessTime,
   businessDate,
   timezone,
@@ -49,11 +51,22 @@ import {
 type WindowMode = "filtered" | "cycle";
 type Props = {
   compact?: boolean;
-  standalone?: { mode: WindowMode; setMode: (mode: WindowMode) => void };
-  filters: UsageFilters & { window: { start: number; end: number } };
   onUnauthorized: () => void;
   labels?: ReadonlyMap<string, string>;
-};
+} & (
+  | {
+      standalone: {
+        days: number;
+        mode: WindowMode;
+        setMode: (mode: WindowMode) => void;
+      };
+      filters: UsageFilters;
+    }
+  | {
+      standalone?: undefined;
+      filters: UsageFilters & { window: { start: number; end: number } };
+    }
+);
 type Report = Awaited<ReturnType<typeof fetchCostReport>>;
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -65,13 +78,40 @@ const money = (picos: string) => usd.format(amount(picos));
 export function SubscriptionComparison(props: Props) {
   const masked = usePrivacyMask();
   if (masked) return null;
-  if (props.compact || props.standalone)
+  if (props.standalone)
+    return <Calculator key={props.filters.offsetMinutes} {...props} />;
+  if (props.compact)
     return <Calculator key={JSON.stringify(props.filters)} {...props} />;
   return (
     <UsageDisclosure title="套餐价值与 API 费用" lazy>
       <Calculator key={JSON.stringify(props.filters)} {...props} />
     </UsageDisclosure>
   );
+}
+
+// Wake at business midnight or when a suspended page becomes active.
+// The query depends on the resolved interval, so a normal day change
+// inside the same renewal cycle does not start another read.
+function useBusinessToday(offset: number, trackDay: boolean) {
+  const [today, setToday] = useState(() => dayStart(Date.now() / 1000, offset));
+  useEffect(() => {
+    if (!trackDay) return;
+    const sync = () => setToday(dayStart(Date.now() / 1000, offset));
+    const timer = setTimeout(
+      sync,
+      Math.max(0, (today + 86400) * 1000 - Date.now()),
+    );
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    window.addEventListener("pageshow", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("pageshow", sync);
+    };
+  }, [today, offset, trackDay]);
+  return [today, setToday] as const;
 }
 
 function Calculator({
@@ -84,34 +124,83 @@ function Calculator({
   const [preferences, setPreferences] = useState(loadComparisonPreferences);
   const [localMode, setLocalMode] = useState<WindowMode>("filtered");
   const windowMode = standalone?.mode ?? localMode;
-  const setWindowMode = standalone?.setMode ?? setLocalMode;
-  const autoRange = standalone?.mode;
+  // Preserve a manual click if the browser suspended our midnight timer.
+  const [requestedCycle, setRequestedCycle] = useState<number | null>(null);
+  function setWindowMode(mode: WindowMode) {
+    setRequestedCycle(null);
+    (standalone?.setMode ?? setLocalMode)(mode);
+  }
+
   const [overrides, setOverrides] = useState<Record<string, RateInputs>>({});
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
-
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const active = useRef<AbortController | null>(null);
   const [settings, setSettings] = useState(false);
-  const openReport = useEffectEvent(() => void run());
-  useEffect(() => {
-    if (autoRange) openReport();
-    return () => {
-      active.current?.abort();
-      active.current = null;
-    };
-  }, [autoRange]);
-
   const fee = readFee(preferences.fee);
   const days = readCycle(preferences.cycleDays);
   const renewalDay = readCycle(preferences.renewalDay);
   const offset = filters.offsetMinutes ?? 0;
+  const trackDay =
+    !!standalone || (!compact && preferences.cycleMode === "monthly");
+  const [today, setToday] = useBusinessToday(offset, trackDay);
   const cycle =
     preferences.cycleMode === "monthly" && renewalDay !== null
-      ? monthlyCycle(Math.floor(Date.now() / 1000), renewalDay, offset)
+      ? monthlyCycle(today, renewalDay, offset)
       : null;
-  const window = windowMode === "cycle" && cycle ? cycle : filters.window;
+  const range =
+    windowMode === "cycle" && cycle
+      ? cycle
+      : standalone
+        ? {
+            start: today - (standalone.days - 1) * 86400,
+            end: today + 86400,
+          }
+        : filters.window;
+  const client = useQueryClient();
+  const queryKey = [
+    "cost-report",
+    windowMode,
+    standalone ? range : { ...filters, window: range },
+  ];
+  const query = useQuery({
+    queryKey,
+    enabled:
+      !!standalone ||
+      (windowMode === "cycle" && requestedCycle === range.start),
+    queryFn: ({ signal }) =>
+      fetchCostReport({ ...filters, window: range }, signal),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const loading = query.isFetching;
+  const report = loading || query.isError ? null : query.data;
+  const failure = query.error;
+  useEffect(() => {
+    if (failure instanceof ManagementError && failure.status === 401)
+      onUnauthorized();
+  }, [failure, onUnauthorized]);
+  const error =
+    !failure || loading
+      ? ""
+      : failure instanceof ManagementError && failure.status === 429
+        ? "用量查询正忙或超过处理上限。请稍后重试或缩小范围。"
+        : "费用分析暂不可用，请稍后重试。";
+  function cancel() {
+    void client.cancelQueries({ queryKey, exact: true });
+  }
+  function run() {
+    const current = dayStart(Date.now() / 1000, offset);
+    if (current !== today) {
+      setToday(current);
+      if (windowMode === "cycle" && cycle && renewalDay !== null) {
+        const next = monthlyCycle(current, renewalDay, offset);
+        if (next.start !== cycle.start) {
+          if (!standalone) setRequestedCycle(next.start);
+          return;
+        }
+      } else if (standalone) return;
+    }
+    void query.refetch();
+  }
 
   function changePlan(patch: Partial<typeof comparisonDefaults>) {
     const next = { ...preferences, ...patch };
@@ -120,9 +209,7 @@ function Calculator({
       windowMode === "cycle" &&
       (patch.cycleMode !== undefined || patch.renewalDay !== undefined)
     ) {
-      cancel();
-      setReport(null);
-      setError("");
+      setRequestedCycle(null);
       if (
         standalone ||
         next.cycleMode === "fixed" ||
@@ -136,43 +223,6 @@ function Calculator({
       readCycle(next.renewalDay) !== null
     )
       saveComparisonPreferences(next);
-  }
-
-  function cancel() {
-    active.current?.abort();
-    active.current = null;
-    setLoading(false);
-  }
-
-  async function run() {
-    if (active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setError("");
-    setReport(null);
-    setLoading(true);
-    try {
-      const result = await fetchCostReport(
-        { ...filters, window },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) setReport(result);
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      if (error instanceof ManagementError && error.status === 401)
-        onUnauthorized();
-      else
-        setError(
-          error instanceof ManagementError && error.status === 429
-            ? "用量查询正忙或超过处理上限。请稍后重试或缩小范围。"
-            : "费用分析暂不可用，请稍后重试。",
-        );
-    } finally {
-      if (active.current === controller) {
-        active.current = null;
-        setLoading(false);
-      }
-    }
   }
 
   const fraction = report
@@ -342,8 +392,8 @@ function Calculator({
       {standalone && (
         <Group justify="space-between" gap="xs">
           <Text size="sm" c="dimmed">
-            {businessDate(window.start, offset)} 至{" "}
-            {businessDate(window.end - 1, offset)} · {timezone(offset)} ·{" "}
+            {businessDate(range.start, offset)} 至{" "}
+            {businessDate(range.end - 1, offset)} · {timezone(offset)} ·{" "}
             {preferencesText}
           </Text>
           <Group gap="xs">
@@ -363,8 +413,8 @@ function Calculator({
       {(!standalone || settings) && (
         <Stack gap="sm">
           <Text size="sm">
-            分析范围 {businessDate(window.start, offset)} 至{" "}
-            {businessDate(window.end - 1, offset)}
+            分析范围 {businessDate(range.start, offset)} 至{" "}
+            {businessDate(range.end - 1, offset)}
             （业务日）。填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
           </Text>
           <Group align="end">
@@ -427,10 +477,7 @@ function Calculator({
                 saveComparisonPreferences();
                 setPreferences(comparisonDefaults);
                 if (windowMode === "cycle") {
-                  cancel();
                   setWindowMode("filtered");
-                  setReport(null);
-                  setError("");
                 }
               }}
             >
@@ -450,9 +497,7 @@ function Calculator({
                 size="compact-xs"
                 variant="light"
                 onClick={() => {
-                  cancel();
-                  setReport(null);
-                  setError("");
+                  setToday(dayStart(Date.now() / 1000, offset));
                   setWindowMode(windowMode === "cycle" ? "filtered" : "cycle");
                 }}
               >
