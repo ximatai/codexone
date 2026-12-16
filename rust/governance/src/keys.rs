@@ -90,6 +90,24 @@ impl KeyPolicy {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Copy)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CliUsage {
+    pub monthly_budget_cents: Option<i64>,
+}
+
+impl CliUsage {
+    pub fn validate(&self) -> Result<()> {
+        if self
+            .monthly_budget_cents
+            .is_some_and(|n| !(1..=999_999_999).contains(&n))
+        {
+            return Err(Error::InvalidCommand);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Key {
@@ -99,6 +117,8 @@ pub struct Key {
     pub enabled: bool,
     #[serde(default)]
     pub fast_mode: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_usage: Option<CliUsage>,
     pub policy: KeyPolicy,
     pub created_at_unix_seconds: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,6 +139,9 @@ impl Key {
             display_name(key.display_name.as_deref())?;
             expiration(key.expires_at_unix_seconds)?;
             key.policy.validate()?;
+            if let Some(setting) = &key.cli_usage {
+                setting.validate()?;
+            }
             if key.created_at_unix_seconds < 0
                 || key
                     .archived_at_unix_seconds
@@ -140,6 +163,7 @@ pub enum KeyChange {
         catalog_revision: Option<i64>,
     },
     FastMode(bool),
+    CliUsage(Option<CliUsage>),
     DisplayName(Option<String>),
     Expiration(Option<i64>),
     Archive(bool),
@@ -196,6 +220,7 @@ impl<W: Writer> Governance<W> {
                     revision: 1,
                     enabled: true,
                     fast_mode: false,
+                    cli_usage: None,
                     policy,
                     created_at_unix_seconds: now,
                     expires_at_unix_seconds: None,
@@ -266,6 +291,10 @@ impl<W: Writer> Governance<W> {
                         }
                         key.policy = policy;
                         if revoking { "disable" } else { "update" }
+                    }
+                    KeyChange::CliUsage(settings) => {
+                        key.cli_usage = settings;
+                        "cli_usage"
                     }
                     KeyChange::FastMode(enabled) => {
                         key.fast_mode = enabled;
@@ -350,6 +379,7 @@ fn validate_change(revision: i64, change: &KeyChange) -> Result<()> {
     }
     check_revision(revision)?;
     match change {
+        KeyChange::CliUsage(Some(settings)) => settings.validate(),
         KeyChange::DisplayName(name) => display_name(name.as_deref()),
         KeyChange::Expiration(at) => expiration(*at),
         _ => Ok(()),

@@ -28,7 +28,7 @@ pub use http_api::{
     ObservationCommand, QuotaCommand, error_response as admin_error, failure as admin_failure,
     response as admin_response,
 };
-pub use keys::{Key, KeyChange, KeyPolicy, Limits};
+pub use keys::{CliUsage, Key, KeyChange, KeyPolicy, Limits};
 pub use refresh::{RefreshFailure, RefreshProvider, RefreshService};
 
 pub type Result<T> = std::result::Result<T, Error>;
