@@ -189,7 +189,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 托管 Key 默认关闭。开启时列表和详情返回可选的 `cliUsage` 对象，`monthlyBudgetCents` 为 null 或 1 至 999999999 的整数美分。关闭时省略对象。它独立于 `policy.limits`，不影响准入和结算。设置接口为 `PUT /api/keys/:id/cli-usage`，必填 `revision`、布尔 `enabled` 和 `monthlyBudgetCents`，关闭时金额必须为 null。沿用管理认证、CSRF、修订冲突、归档只读、容量和审计约束，成功在同一事务中递增修订并写 `cli_usage` 事件。轮换密钥保留设置，旧凭证立即失效。离线恢复禁用全部 Key 时移除查询授权。
 
-管理台独立保存此设置，截图隐私模式不显示编辑器。接入向导仅对已开启且适用的 HTTPS 或回环 HTTP 入口添加同源 `usage_url`。不从管理地址推导数据地址。
+管理台独立保存此设置。编辑中同时显示已保存的状态与未保存标识，底部提示可跳回 CLI 编辑区。保存或撤销 CLI 修改不提交下方名称与权限草稿。截图隐私模式不显示编辑器。接入向导仅对已开启且适用的 HTTPS 或回环 HTTP 入口添加同源 `usage_url`。不从管理地址推导数据地址。
 
 `GET /api/keys/options` 的 `supportsWebsockets` 表示网关按启动配置启用 WebSocket 接入。接入向导把此值写入 `supports_websockets`，兼容未返回字段的旧网关时沿用 true。该值不代表外部反向代理一定支持升级连接。费用查询独立使用 HTTP。
 

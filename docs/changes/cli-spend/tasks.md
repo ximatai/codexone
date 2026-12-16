@@ -18,6 +18,8 @@
 
 Linux 容器不允许创建 `exec_command` 所需的用户命名空间。相关显式目录工具调用和压缩在 macOS 上验证，未放宽沙箱。未使用真实订阅、账单、生产 Key 或线上服务器。验收不覆盖 Desktop 客户端、外部反向代理或多日连续运行。
 
+- [x] 2026-12-16 在 390 像素宽度的 Chrome 验证 CLI 生效金额、草稿标识、底部提示跳转、无效预算撤销及保留未提交的显示名。
+
 ## 相关文档
 
 [提案](proposal.md) · [协议跟踪](../../development/client-protocol-watch.md) · [验证方法](../../development/verification.md)

@@ -48,6 +48,7 @@ export function KeyManagement() {
   const positionedLocation = useRef<string | null>(null);
   const [params, setParams] = useSearchParams();
   const [selectedDetailID, setDetailID] = useState<string | null>(null);
+  const cliControl = useRef<HTMLInputElement>(null);
   const [cliDirty, setCliDirty] = useState(false);
   const linkedDetailID = params.get("detail");
   const detailID = selectedDetailID ?? linkedDetailID;
@@ -504,6 +505,7 @@ export function KeyManagement() {
                       : "off")
                   }
                   item={detail}
+                  controlRef={cliControl}
                   onDirtyChange={setCliDirty}
                   disabled={
                     state.disabled || detail.archivedAtUnixSeconds != null
@@ -584,9 +586,18 @@ export function KeyManagement() {
             </Stack>
             <section aria-label="管理操作" className={styles.manageActions}>
               {cliDirty && (
-                <Text size="xs" c="dimmed" role="status" mb="xs">
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  mb="xs"
+                  onClick={() => {
+                    const control = cliControl.current;
+                    control?.scrollIntoView({ block: "center" });
+                    control?.focus({ preventScroll: true });
+                  }}
+                >
                   请先保存或撤销 CLI 设置
-                </Text>
+                </Button>
               )}
               <Group gap="xs" className={styles.footerButtons}>
                 {detail.archivedAtUnixSeconds == null && (
