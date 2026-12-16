@@ -19,6 +19,7 @@ struct Key {
     enabled: bool,
     #[serde(default)]
     fast_mode: bool,
+    cli_usage: Option<codexone_governance::CliUsage>,
     expires_at_unix_seconds: Option<i64>,
     archived_at_unix_seconds: Option<i64>,
     policy: KeyPolicy,
@@ -54,6 +55,7 @@ struct KeyLimits {
 fn checked_key(payload: Option<String>, now: i64) -> Result<Key> {
     let key: Key = serde_json::from_str(&payload.ok_or(Error::StorageUnavailable)?)?;
     if !valid_id(&key.id)
+        || key.cli_usage.is_some_and(|s| s.validate().is_err())
         || !valid_id(&key.principal)
         || !(1..=1_000_000).contains(&key.revision)
         || key
@@ -102,6 +104,7 @@ fn catalog_scope(key: Key) -> AuthenticatedKey {
         principal: key.principal,
         revision: key.revision,
         fast_mode: key.fast_mode,
+        cli_usage: key.cli_usage,
         scope: KeyScope {
             models: key.policy.models.0,
             vision_input: key.policy.vision_input,

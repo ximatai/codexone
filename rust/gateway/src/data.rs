@@ -44,6 +44,7 @@ pub struct DataPlane {
     uploads: Arc<HttpUploads>,
     staging: Option<BodyStaging>,
     control: crate::control::Control,
+    pub(crate) cli_spend: Option<codexone_usage::CliSpend>,
 }
 
 /// Single admission context for both HTTP execution paths.
@@ -161,6 +162,7 @@ impl DataPlane {
             protocol_extensions,
             uploads: Arc::new(HttpUploads::new().map_err(|_| ())?),
             staging: None,
+            cli_spend: None,
             upstream,
             bodies,
             control,
@@ -260,6 +262,7 @@ impl DataPlane {
         pending: FlushDeliveries,
     ) -> Result<Reply, ResponseError> {
         let configuration = self.configuration();
+        let spend = incoming.uri().path() == "/v1/usage/me";
         let endpoint = incoming
             .uri()
             .path()
@@ -271,7 +274,8 @@ impl DataPlane {
         let not_found = || ProtocolError::new(404, "not_found");
         // Usage paths follow Swift's data-Key check before returning not found.
         // Other non-data routes keep the listener's existing routing behavior.
-        if endpoint.is_none()
+        if !spend
+            && endpoint.is_none()
             && !codexone_usage::Usage::matches(incoming.method(), incoming.uri().path())
         {
             return Err(not_found().into());
@@ -282,6 +286,39 @@ impl DataPlane {
         } else {
             (None, Some(execution.authenticate_static(&bearer)?))
         };
+        if spend {
+            let key = authorization.as_ref().ok_or_else(not_found)?;
+            let settings = key.cli_usage().ok_or_else(not_found)?;
+            let reader = self.cli_spend.as_ref().ok_or_else(not_found)?;
+            if incoming.method() != Method::GET {
+                return Err(ProtocolError::new(405, "method_not_allowed").into());
+            }
+            if incoming.uri().query().is_some() || !incoming.body().is_end_stream() {
+                return Err(ProtocolError::new(400, "invalid_request").into());
+            }
+            let body = reader
+                .read(
+                    key.id(),
+                    key.revision(),
+                    settings.monthly_budget_cents,
+                    crate::unix_time(),
+                )
+                .await
+                .map_err(|error| match error {
+                    codexone_usage::Error::Capacity => {
+                        ProtocolError::new(429, "usage_query_capacity")
+                    }
+                    _ => ProtocolError::new(503, "storage_unavailable"),
+                })?
+                .ok_or_else(not_found)?;
+            return Ok(reply::json(
+                StatusCode::OK,
+                body,
+                HeaderMap::new(),
+                request_id,
+                None,
+            ));
+        }
         let endpoint = endpoint.ok_or_else(not_found)?;
         if endpoint == "/models" && incoming.method() == Method::GET {
             let snapshot = self.managed.as_deref().and_then(ManagedRoute::snapshot);

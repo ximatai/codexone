@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, future::Future, sync::Arc};
 
 use bytes::Bytes;
 use codexone_admin::{AdminRouter, MAX_REQUEST_BYTES, request_too_large};
-use codexone_config::Configuration;
+use codexone_config::{Configuration, UpstreamTransport};
 use codexone_wire::{JsonObject, JsonValue};
 use http::{Method, Request, Response, StatusCode, header};
 use serde::Serialize;
@@ -15,9 +15,10 @@ use crate::{
     KeyChange, KeyPolicy, NoAuthorizationProvider, Result, Target, Writer, uuid,
 };
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyOptions {
+    pub supports_websockets: bool,
     pub models: Vec<String>,
     pub image_models: Vec<String>,
     pub reasoning_efforts: BTreeMap<String, Vec<String>>,
@@ -36,15 +37,22 @@ impl KeyOptions {
             .flat_map(|images| &images.models)
             .map(|model| model.id.clone())
             .collect();
-        Self::for_models(&responses.models, image_models, None)
+        Self::for_models(
+            &responses.models,
+            image_models,
+            None,
+            responses.upstream_transport,
+        )
     }
 
     pub fn for_models(
         models: &[codexone_config::Model],
         image_models: Vec<String>,
         catalog_revision: Option<i64>,
+        transport: UpstreamTransport,
     ) -> Self {
         let mut options = Self {
+            supports_websockets: transport == UpstreamTransport::WebSocket,
             image_models,
             catalog_revision,
             ..Self::default()
@@ -507,6 +515,7 @@ enum Endpoint<'a> {
 enum KeyCommand {
     Policy,
     FastMode,
+    CliUsage,
     DisplayName,
     Expiration,
     Archive(bool),
@@ -557,6 +566,9 @@ impl<'a> Endpoint<'a> {
             ("keys", None, None, &M::POST) => Self::Issue,
             ("keys", Some(id), Some("rotate"), &M::POST) => Self::Rotate(id),
             ("keys", Some(id), None, &M::PUT) => Self::ChangeKey(id, KeyCommand::Policy),
+            ("keys", Some(id), Some("cli-usage"), &M::PUT) => {
+                Self::ChangeKey(id, KeyCommand::CliUsage)
+            }
             ("keys", Some(id), Some("fast-mode"), &M::PUT) => {
                 Self::ChangeKey(id, KeyCommand::FastMode)
             }
@@ -619,14 +631,18 @@ impl<'a> Endpoint<'a> {
 
 fn key_metadata(key: &Key) -> Value {
     let policy = &key.policy;
-    json!({
+    let mut document = json!({
         "id": key.id, "principal": key.principal, "enabled": key.enabled,
         "revision": key.revision, "fastMode": key.fast_mode, "createdAtUnixSeconds": key.created_at_unix_seconds,
         "expiresAtUnixSeconds": key.expires_at_unix_seconds, "archivedAtUnixSeconds": key.archived_at_unix_seconds,
         "displayName": key.display_name, "models": policy.models, "visionInput": policy.vision_input,
         "imageGeneration": policy.image_generation, "imageModels": policy.image_models, "limits": policy.limits,
         "reasoningEfforts": policy.reasoning_efforts.as_ref().map_or_else(|| json!({}), |rules| json!(rules)),
-    })
+    });
+    if let Some(settings) = key.cli_usage {
+        document["cliUsage"] = json!(settings);
+    }
+    document
 }
 
 fn key_change(request: &Request<Bytes>, command: KeyCommand) -> Result<(i64, KeyChange)> {
@@ -646,6 +662,23 @@ fn key_change(request: &Request<Bytes>, command: KeyCommand) -> Result<(i64, Key
         ));
     }
     no_query(request)?;
+    if let KeyCommand::CliUsage = command {
+        let names = &["revision", "enabled", "monthlyBudgetCents"];
+        let fields = parse_body(request, names, &[], false, names)?;
+        let enabled = fields
+            .get("enabled")
+            .and_then(JsonValue::as_bool)
+            .ok_or(Error::InvalidCommand)?;
+        let budget = match fields.get("monthlyBudgetCents") {
+            Some(JsonValue::Null) => None,
+            _ if enabled => Some(number(&fields, "monthlyBudgetCents")?),
+            _ => return Err(Error::InvalidCommand),
+        };
+        let settings = enabled.then_some(crate::CliUsage {
+            monthly_budget_cents: budget,
+        });
+        return Ok((number(&fields, "revision")?, KeyChange::CliUsage(settings)));
+    }
     let optional = match command {
         KeyCommand::FastMode => &["revision", "fastMode"][..],
         KeyCommand::DisplayName => &["revision", "displayName"][..],
@@ -667,7 +700,7 @@ fn key_change(request: &Request<Bytes>, command: KeyCommand) -> Result<(i64, Key
             _ => Some(number(&fields, "expiresAtUnixSeconds")?),
         }),
         KeyCommand::Archive(archived) => KeyChange::Archive(archived),
-        KeyCommand::Policy => unreachable!(),
+        KeyCommand::Policy | KeyCommand::CliUsage => unreachable!(),
     };
     Ok((revision, change))
 }

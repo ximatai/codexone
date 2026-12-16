@@ -532,3 +532,68 @@ test("real drain, resume, usage slices and history export @smoke", async ({
   await expect(page.locator("style")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("real Key opt-in, generated HTTP configuration and immediate opt-out @smoke", async ({
+  page,
+  gateway,
+}) => {
+  await login(page, gateway.admin);
+  await expect(keySummary(page)).toBeVisible();
+  const { key, secret } = await createKey(page, "synthetic-cost-device");
+  const spend = () =>
+    page.request.get(gateway.data + "/v1/usage/me", {
+      headers: { Authorization: "Bearer " + secret },
+    });
+  expect((await spend()).status()).toBe(404);
+  await page.goto(
+    gateway.admin + "/#/keys?detail=" + encodeURIComponent(key.id),
+  );
+  const drawer = page.getByRole("dialog", { name: "密钥详情" });
+  const toggle = drawer.getByRole("switch", { name: "允许 CLI 查看月度费用" });
+  const save = drawer.getByRole("button", { name: "保存 CLI 设置" });
+  await toggle.check();
+  await drawer.getByLabel("月度参考预算（美元）").fill("50.25");
+  await save.click();
+  await expect(save).toHaveCount(0);
+  const result = await spend();
+  expect(result.status()).toBe(200);
+  expect(result.headers()["cache-control"]).toContain("no-store");
+  expect(await result.json()).toMatchObject({
+    reached: false,
+    usage_periods: [
+      {
+        period: "month",
+        current_usage_amount: { amount: "0.00", unit: "usd" },
+        effective_usage_limit: { amount: "50.25", unit: "usd" },
+      },
+    ],
+  });
+  await drawer.getByText("客户端配置向导", { exact: true }).click();
+  await drawer.getByLabel("数据服务地址").fill(gateway.data);
+  const config = drawer.locator("pre");
+  await expect(config).toContainText(
+    'usage_url = "' + gateway.data + '/v1/usage/me"',
+  );
+  await expect(config).toContainText("supports_websockets = false");
+  // Exercise the copy action without touching the host clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          document.body.dataset.copiedConfig = text;
+        },
+      },
+    });
+  });
+  await drawer.getByRole("button", { name: "复制配置片段" }).click();
+  const copied = await page.evaluate(() => document.body.dataset.copiedConfig);
+  expect(
+    copied === (await config.innerText()) && !copied.includes(secret),
+  ).toBe(true);
+  await toggle.uncheck();
+  await save.click();
+  await expect(save).toHaveCount(0);
+  await expect(config).not.toContainText("usage_url");
+  expect((await spend()).status()).toBe(404);
+});

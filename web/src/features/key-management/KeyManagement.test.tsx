@@ -30,6 +30,7 @@ vi.mock("./api", async (original) => ({
   updateKey: vi.fn(),
   setExpiration: vi.fn(),
   setFastMode: vi.fn(),
+  setCliUsage: vi.fn(),
   setDisplayName: vi.fn(),
   setArchived: vi.fn(),
 }));
@@ -654,4 +655,44 @@ it("edits independent conversation and image scopes and preserves explicit null"
   await waitFor(() => expect(api.updateKey).toHaveBeenCalled());
   expect(vi.mocked(api.updateKey).mock.calls[0][2]).toBeNull();
   expect(vi.mocked(api.updateKey).mock.calls[0][6]?.imageModels).toBeNull();
+});
+
+it("applies an advisory CLI budget only on explicit save, in integer cents", async () => {
+  vi.mocked(api.fetchKeys).mockResolvedValue([key]);
+  vi.mocked(api.fetchOptions).mockResolvedValue({
+    models: ["synthetic-text"],
+    imageModels: [],
+  });
+  vi.mocked(api.setCliUsage).mockResolvedValue({
+    ...key,
+    revision: 2,
+    cliUsage: { monthlyBudgetCents: 1234 },
+  });
+  render(<KeyManagement />);
+  await openKeyDetails();
+  fireEvent.click(
+    await screen.findByRole("switch", { name: "允许 CLI 查看月度费用" }),
+  );
+  const input = screen.getByLabelText("月度参考预算（美元）");
+  for (const amount of ["12.345", "0", "1e3", "10000000", "-1"]) {
+    fireEvent.change(input, { target: { value: amount } });
+    expect(
+      screen.getByRole("button", { name: "保存 CLI 设置" }),
+    ).toBeDisabled();
+  }
+  fireEvent.change(input, { target: { value: "12.34" } });
+  expect(api.setCliUsage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "保存 CLI 设置" }));
+  await waitFor(() =>
+    expect(api.setCliUsage).toHaveBeenCalledWith(
+      key,
+      true,
+      1234,
+      "synthetic-csrf",
+      expect.any(AbortSignal),
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "保存 CLI 设置" })).toBeNull(),
+  );
 });

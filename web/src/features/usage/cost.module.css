@@ -1,0 +1,88 @@
+.panels,
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.big {
+  font-size: clamp(30px, 3vw, 42px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+.chart {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 2vw, 38px);
+  margin-top: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.legend {
+  flex: 1 1 160px;
+}
+@media (max-width: 1080px) {
+  .panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 700px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.details {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.details td:first-child {
+  max-width: 22rem;
+}
+@container (max-width: 720px) {
+  .details table,
+  .details tbody {
+    display: block;
+  }
+  .details thead {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
+  }
+  .details tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+    padding-block: 14px;
+  }
+  .details tbody td {
+    display: block;
+    padding: 0;
+    font-size: 13px;
+  }
+  .details tbody td:first-child {
+    grid-column: 1/-1;
+    font-weight: 650;
+  }
+  .details tbody td::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--mantine-color-dimmed);
+    font-size: 12px;
+  }
+  .details tbody td[data-label="费用占比"] {
+    grid-column: 1/-1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    order: 1;
+  }
+}

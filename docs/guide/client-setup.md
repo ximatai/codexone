@@ -23,11 +23,24 @@ http_headers = { "x-openai-actor-authorization" = "codexone" }
 | 配置 | 作用 |
 |---|---|
 | `name = "openai"` | 客户端按官方 provider 处理，启用远程压缩与独立搜索 |
+| `supports_websockets` | 按网关的传输能力填写。纯 HTTP 网关应设为 `false`，避免 CLI 启动时尝试升级连接。配置向导会根据当前网关选择。 |
 | `env_key` | Key 通过环境变量传给网关；不需要也不应使用 ChatGPT 登录 |
 | `requires_openai_auth = false` | 必须为 false，否则下面的头失效 |
 | `http_headers` 中的 `x-openai-actor-authorization` | 客户端本地开关：有非空值才声明内置生图（`image_gen`）与独立搜索工具，值任意 |
 
 provider 名称和本地门控值是兼容设置，不代表官方授权；网关以 Codex 官方客户端标识和官方 OAuth 客户端 ID 访问上游，存在[条款与账号风险](../reference/compatibility.md)。
+
+## 用 /status 查看本月费用
+
+使用 Codex CLI 0.178.0 时，在「访问密钥」打开对应 Key 的详情，勾选「允许 CLI 查看月度费用」，按需填入参考预算并点击「保存 CLI 设置」。从「客户端配置向导」复制新片段，或在原来的 `[model_providers.codexone]` 中加入这一行。
+
+```toml
+usage_url = "https://<网关域名>/v1/usage/me"
+```
+
+使用与数据入口相同的可信域名，CLI 将发送该 Key。费用地址只支持 HTTPS 或本机回环 HTTP，普通局域网 HTTP 请先配置 TLS。重新启动 CLI 后使用 `/status` 查看。设置后 CLI 从网关获取此项用量，关闭时也请删除配置中的 `usage_url`。
+
+这里显示当前 Key 按 UTC 自然月累计的文本 API 等值估算，最多延迟约 30 秒，图片、无法定价或缺用量的请求不计入。该金额不代表订阅账单。预算留空时无限额，设置后由支持的 CLI 提醒，超预算不会阻止网关调用。若历史已归档或无法定位，CLI 可能不展示费用，请到管理台的「费用分析」核对覆盖情况。
 
 ## CLI 0.171.0 的模型选择
 

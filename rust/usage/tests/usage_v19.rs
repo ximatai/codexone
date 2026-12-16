@@ -1026,3 +1026,297 @@ async fn cost_report_keeps_legacy_gaps_visible() {
     assert_eq!(report["totals"]["missingUsage"], 4);
     assert_eq!(report["totals"]["apiPicos"], "108400000");
 }
+
+#[tokio::test]
+async fn cli_spend_uses_only_one_key_and_utc_calendar_month_with_explicit_nullable_limit() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let start = 1_832_976_000i64; // 2028-02-01 UTC
+    let end = start + 29 * DAY;
+    let insert = |id: &str, key: &str, at: Option<i64>, tokens: i64| {
+        db.execute("INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+            VALUES(?1,'synthetic',?2,'ns','account','window','policy','pricing',0,'settled',?3,?4,?5,?6)",
+            params![id,key,json!({"model":"gpt-6.2-sol"}).to_string(),at,json!({"kind":"succeeded","actualServiceTier":"default"}).to_string(),json!({"inputTokens":tokens,"cachedTokens":0,"outputTokens":0,"completeness":"complete"}).to_string()]
+        ).unwrap();
+    };
+    insert("prior", "a", Some(start - 1), 100);
+    insert("first", "a", Some(start), 5000);
+    insert("last", "a", Some(end - 10), 1);
+    insert("next", "a", Some(end), 10000);
+    insert("unrelated", "b", Some(start + 60), 500);
+    insert("untimed", "c", None, 500);
+    let cli = codexone_usage::CliSpend::new(fixture.reader());
+    let parse = |body: Bytes| serde_json::from_slice::<Value>(&body).unwrap();
+    let doc = parse(cli.read("a", 2, Some(1), end - 1).await.unwrap().unwrap());
+    assert_eq!(
+        doc,
+        json!({"reached":true,"usage_periods":[{
+          "period":"month","period_start":start,"period_end":end,
+          "current_usage_amount":{"amount":"0.010002","unit":"usd"},
+          "effective_usage_limit":{"amount":"0.01","unit":"usd"}
+        }]})
+    );
+    let other = parse(cli.read("b", 2, None, end - 1).await.unwrap().unwrap());
+    assert_eq!(
+        other["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.001"
+    );
+    assert_eq!(
+        other["usage_periods"][0].get("effective_usage_limit"),
+        Some(&Value::Null)
+    );
+    assert!(!other["reached"].as_bool().unwrap());
+    assert!(cli.read("c", 1, None, end - 1).await.unwrap().is_none());
+    let new_month = parse(cli.read("a", 2, Some(1), end + 1).await.unwrap().unwrap());
+    assert_eq!(
+        new_month["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.02"
+    );
+    let revised = parse(cli.read("a", 3, Some(3), end + 2).await.unwrap().unwrap());
+    assert_eq!(revised["reached"], false);
+    db.execute("INSERT INTO usage_daily(day_epoch,key_id,model,mode,outcome,failure,completeness,usage_unknown,requests,last_used_epoch,price_unknown)
+    VALUES(?1,'a','model','generation','failed','indeterminate','partial',1,1,?1,1)",[end]).unwrap();
+    assert!(cli.read("a", 3, Some(3), end + 32).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn cli_spend_does_not_cache_a_busy_reader_or_report_a_truncated_total() {
+    let fixture = Fixture::new();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let reader = Reader::open(fixture.db.path(), Duration::from_secs(5), {
+        let allowed = allowed.clone();
+        move || allowed.load(Ordering::Relaxed)
+    })
+    .unwrap();
+    let cli = codexone_usage::CliSpend::new(reader);
+    let empty = cli.read("a", 1, None, NOW).await.unwrap().unwrap();
+    let doc: Value = serde_json::from_slice(&empty).unwrap();
+    assert_eq!(
+        doc["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.00"
+    );
+    allowed.store(false, Ordering::Relaxed);
+    assert_eq!(cli.read("a", 1, None, NOW + 29).await, Ok(Some(empty)));
+    for (key, revision, at) in [("a", 1, NOW + 30), ("a", 2, NOW + 1), ("b", 1, NOW + 1)] {
+        assert_eq!(
+            cli.read(key, revision, None, at).await,
+            Err(Error::Capacity)
+        );
+    }
+    allowed.store(true, Ordering::Relaxed);
+    let db = fixture.db.connection();
+    db.execute(
+        "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<129)
+         INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,
+             pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+         SELECT 'cli-'||i,'synthetic','a','ns','account','window','policy','pricing',0,'settled',
+             json_object('model','unpriced-'||i),?1,json_object('kind','succeeded'),
+             json_object('inputTokens',10,'cachedTokens',0,'outputTokens',0,'completeness','complete')
+         FROM seq",
+        [NOW],
+    ).unwrap();
+    assert_eq!(cli.read("a", 2, None, NOW + 2).await, Err(Error::Capacity));
+    db.execute("DELETE FROM attempts WHERE id='cli-129'", [])
+        .unwrap();
+    assert_eq!(cli.read("a", 2, None, NOW + 3).await, Ok(None));
+}
+
+#[tokio::test]
+async fn efficiency_uses_matching_account_and_anchors_and_rejects_ambiguous_comparisons() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    let path = "/api/usage/efficiency?account=account&hours=1";
+    let at = NOW - 17;
+    db.execute("INSERT INTO accounts VALUES ('account','namespace',1,1,'enabled','ready','unused',NULL,?,NULL)",[at-86400]).unwrap();
+    db.execute(
+        "INSERT INTO account_quota VALUES('account',?)",
+        [json!({"observedAtUnixSeconds":at,"attemptedAtUnixSeconds":at}).to_string()],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "no_window");
+    for i in 0..=24 {
+        let timestamp = at - 7200 + 300 * i;
+        for (kind, duration) in [(0, 18000), (1, 604800)] {
+            db.execute(
+                "INSERT INTO account_quota_cycle_samples VALUES ('account',?,?,?,?,?,?)",
+                params![
+                    kind,
+                    timestamp / 300,
+                    timestamp,
+                    (90 - i * (2 - kind)).to_string(),
+                    at + 1800,
+                    duration
+                ],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(get(&usage, path).await["state"], "no_activity");
+    for (id, account, when, tokens) in [
+        ("before", "account", at - 7201, 300),
+        ("old", "account", at - 7200, 50),
+        ("new", "account", at - 3600, 75),
+        ("after", "account", at, 1000),
+        ("other", "else", at - 300, 1200),
+    ] {
+        db.execute("INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+         VALUES(?1,'device','key','namespace',?2,'window','policy','pricing',0,'settled',?3,?4,?5,?6)",
+         params![id,account,json!({"model":"gpt-6.2-sol"}).to_string(),when,json!({"kind":"succeeded","actualServiceTier":"standard"}).to_string(),
+            json!({"inputTokens":tokens,"cachedTokens":0,"outputTokens":0,"completeness":"complete","cacheWriteTokens":[0,0]}).to_string()]).unwrap();
+    }
+    let doc = get(&usage, path).await;
+    assert_eq!(doc["state"], "ready", "{doc}");
+    assert_eq!(doc["durationSeconds"], 604800);
+    assert_eq!(doc["previous"]["apiPicos"], "100000000");
+    assert_eq!(doc["current"]["apiPicos"], "150000000");
+    assert_eq!(doc["current"]["dropPoints"], 12.0);
+    assert_eq!(doc["current"]["start"], at - 3600);
+    assert_eq!(doc["current"]["end"], at);
+    // A one-point change can straddle a binary exponent boundary.
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining=CASE
+            WHEN at_epoch=?1 THEN '64.6' WHEN at_epoch=?2 THEN '63.6' ELSE '64.1' END
+         WHERE kind=1 AND at_epoch>=?1",
+        params![at - 3600, at],
+    )
+    .unwrap();
+    let exact = get(&usage, path).await;
+    assert_eq!(exact["state"], "ready", "{exact}");
+    assert_eq!(exact["current"]["dropPoints"], 1.0);
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining='63.600001' WHERE kind=1 AND at_epoch=?",
+        [at],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "low_signal");
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining=CASE WHEN at_epoch=? THEN '66' ELSE '78' END
+         WHERE kind=1 AND at_epoch>=?",
+        params![at, at - 3600],
+    )
+    .unwrap();
+    // A solitary percentage jump does not establish a rate, even when a
+    // shorter, overlapping window has more observations.
+    assert_eq!(get(&usage, path).await["state"], "low_signal");
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining=cast(66+(?-at_epoch)/300 as text)
+         WHERE kind=1 AND at_epoch>?",
+        params![at, at - 3600],
+    )
+    .unwrap();
+    db.execute("UPDATE attempts SET admission_json=json_set(admission_json,'$.model','gpt-6-luna') WHERE id='new'",[]).unwrap();
+    assert_eq!(get(&usage, path).await["state"], "mixed_models");
+    db.execute("UPDATE attempts SET usage_json=NULL WHERE id='new'", [])
+        .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "usage_gap");
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET reset_epoch=reset_epoch+120 WHERE at_epoch=?",
+        [at - 300],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "reset");
+    db.execute(
+        "DELETE FROM account_quota_cycle_samples WHERE at_epoch BETWEEN ? AND ?",
+        [at - 1500, at - 300],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "coverage");
+    db.execute(
+        "UPDATE account_quota SET record_json=json_set(record_json,'$.failure','unavailable')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "stale");
+    assert_eq!(
+        fetch(
+            &usage,
+            "/api/usage/efficiency?account=account&hours=3",
+            Arc::default()
+        )
+        .await
+        .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn model_evidence_requires_the_same_key_model_and_identity_and_final_generation() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    let path = "/api/usage/model-evidence?key=tablet&model=sol";
+    for account in ["a", "b", "c"] {
+        db.execute(
+            "INSERT INTO accounts VALUES (?1,?1,1,1,'enabled','ready','unused',NULL,?2,NULL)",
+            params![account, NOW - 2 * DAY],
+        )
+        .unwrap();
+    }
+    for (id, age, account, kind, fault) in [
+        ("too_old", DAY + 1, "c", "succeeded", ""),
+        ("boundary", DAY, "b", "succeeded", ""),
+        ("failed", 7200, "a", "failed", "overloaded"),
+        ("recovered", 60, "a", "succeeded", ""),
+        ("compact", 59, "a", "succeeded", ""),
+        ("warmup", 58, "a", "succeeded", ""),
+        ("priming", 57, "a", "failed", "rate_limited"),
+        ("other_key", 56, "a", "succeeded", ""),
+        ("other_model", 55, "a", "failed", "model_unavailable"),
+        ("untrusted", 54, "b", "failed", "synthetic_untrusted_code"),
+        ("cancelled", 53, "c", "cancelled", ""),
+        ("closed", 52, "a", "failed", "overloaded"),
+        ("not_settled", 51, "a", "succeeded", ""),
+        ("no_result", 48, "c", "failed", ""),
+        ("overload", 47, "c", "failed", "overloaded"),
+        ("wrong_identity", 50, "a", "succeeded", ""),
+        ("at_end", 0, "a", "succeeded", ""),
+    ] {
+        let key = if id == "other_key" {
+            "desktop"
+        } else {
+            "tablet"
+        };
+        let model = if id == "other_model" { "terra" } else { "sol" };
+        let mode = match id {
+            "compact" | "warmup" | "priming" => id,
+            _ => "generation",
+        };
+        let namespace = if id == "wrong_identity" { "b" } else { account };
+        let state = if matches!(id, "not_settled" | "no_result" | "overload") {
+            "unknown"
+        } else {
+            "settled"
+        };
+        let admission = json!({"model":model,"mode":mode});
+        let outcome = json!({"kind":kind,"fault":fault,"message":"synthetic upstream message"});
+        db.execute(
+            "INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,
+                reserved,state,admission_json,created_at_epoch,outcome_json,closed_unknown_at_epoch)
+             VALUES (?1,'device',?2,?3,?4,'window','policy','pricing',0,?5,?6,?7,?8,?9)",
+            params![id, key, namespace, account, state, admission.to_string(), NOW-age,
+                outcome.to_string(), (id=="closed").then_some(NOW-1)],
+        ).unwrap();
+    }
+    assert_eq!(
+        get(&usage, path).await,
+        json!({"asOf":NOW, "accounts":[
+            {"id":"a","successAt":NOW-60,"failure":{"at":NOW-7200,"reason":"overloaded","usagePending":false}},
+            {"id":"b","successAt":NOW-DAY,"failure":{"at":NOW-54,"reason":"other","usagePending":false}},
+            {"id":"c","successAt":null,"failure":{"at":NOW-47,"reason":"overloaded","usagePending":true}}
+        ]})
+    );
+    assert_eq!(
+        get(&usage, "/api/usage/model-evidence?key=unused&model=sol").await["accounts"],
+        json!([])
+    );
+    for invalid in [
+        "model=sol",
+        "key=tablet&model=",
+        "key=tablet&key=a&model=sol",
+        "key=a&model=b&start=10",
+    ] {
+        let path = format!("/api/usage/model-evidence?{invalid}");
+        assert_eq!(fetch(&usage, &path, Arc::default()).await.0, 400);
+    }
+}

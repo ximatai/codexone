@@ -18,6 +18,7 @@ import {
 import { IconSearch, IconPlus, IconRefresh } from "@tabler/icons-react";
 import styles from "./keys.module.css";
 import * as api from "./api";
+import { CliUsageSettings } from "./CliUsageSettings";
 import { KeyTools } from "./KeyTools";
 import { KeyEditor } from "./KeyEditor";
 import { useKeys } from "./useKeys";
@@ -47,6 +48,8 @@ export function KeyManagement() {
   const positionedLocation = useRef<string | null>(null);
   const [params, setParams] = useSearchParams();
   const [selectedDetailID, setDetailID] = useState<string | null>(null);
+  const cliControl = useRef<HTMLInputElement>(null);
+  const [cliDirty, setCliDirty] = useState(false);
   const linkedDetailID = params.get("detail");
   const detailID = selectedDetailID ?? linkedDetailID;
   const closeDetails = useCallback(() => {
@@ -468,7 +471,12 @@ export function KeyManagement() {
                     );
                   })()}
               </Stack>
-              <KeyTools item={detail} models={state.models} key={detail.id} />
+              <KeyTools
+                item={detail}
+                models={state.models}
+                supportsWebsockets={state.supportsWebsockets}
+                key={detail.id}
+              />
               <Switch
                 label="Fast"
                 aria-label="Fast"
@@ -487,6 +495,31 @@ export function KeyManagement() {
                   );
                 }}
               />
+              {!masked && (
+                <CliUsageSettings
+                  key={
+                    detail.id +
+                    ":" +
+                    (detail.cliUsage
+                      ? (detail.cliUsage.monthlyBudgetCents ?? "uncapped")
+                      : "off")
+                  }
+                  item={detail}
+                  controlRef={cliControl}
+                  onDirtyChange={setCliDirty}
+                  disabled={
+                    state.disabled || detail.archivedAtUnixSeconds != null
+                  }
+                  save={(enabled, budget) =>
+                    state.mutate(
+                      (csrf, signal) =>
+                        api.setCliUsage(detail, enabled, budget, csrf, signal),
+                      enabled ? "CLI 费用设置已保存。" : "CLI 费用查询已关闭。",
+                      { keepDetails: true },
+                    )
+                  }
+                />
+              )}
               <section aria-label="权限与限制">
                 {detail.archivedAtUnixSeconds != null ? (
                   <Stack>
@@ -533,11 +566,13 @@ export function KeyManagement() {
                     disabled={state.disabled}
                     close={closeDetails}
                     submit={(draft) =>
-                      state.mutate(
-                        (csrf, signal) =>
-                          state.saveEdit(detail, draft, csrf, signal),
-                        "密钥设置已更新。",
-                      )
+                      cliDirty
+                        ? Promise.resolve(false)
+                        : state.mutate(
+                            (csrf, signal) =>
+                              state.saveEdit(detail, draft, csrf, signal),
+                            "密钥设置已更新。",
+                          )
                     }
                   />
                 )}
@@ -550,12 +585,26 @@ export function KeyManagement() {
               </div>
             </Stack>
             <section aria-label="管理操作" className={styles.manageActions}>
+              {cliDirty && (
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  mb="xs"
+                  onClick={() => {
+                    const control = cliControl.current;
+                    control?.scrollIntoView({ block: "center" });
+                    control?.focus({ preventScroll: true });
+                  }}
+                >
+                  请先保存或撤销 CLI 设置
+                </Button>
+              )}
               <Group gap="xs" className={styles.footerButtons}>
                 {detail.archivedAtUnixSeconds == null && (
                   <Button
                     type="submit"
                     form="key-detail-editor"
-                    disabled={state.disabled}
+                    disabled={state.disabled || cliDirty}
                     className={styles.footerSave}
                   >
                     保存修改

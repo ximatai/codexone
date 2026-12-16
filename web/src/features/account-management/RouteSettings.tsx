@@ -1,3 +1,4 @@
+import { routeReasons } from "../model-directory/routeReasons";
 import styles from "./accounts.module.css";
 import { useState } from "react";
 import {
@@ -40,33 +41,6 @@ const descriptions: Record<Strategy, string> = {
     "负载相同的纯文本对话优先使用有余额且重置更早的账号。有任何候选缺少可信额度时整组退回均衡分配。",
   priority:
     "从上到下选取第一个合格账号，均不可用时在其余账号间均衡分配。主账号恢复后，新请求会重新优先使用它。",
-};
-const reasons: Record<string, string> = {
-  disabled: "已停用",
-  draining: "仅续接已有会话",
-  authorization: "授权未就绪或需重新授权",
-  catalog: "模型绑定至其他账号或档位限制",
-  rate_limited: "限流冷却中",
-  pacing: "上游退避中",
-  capacity: "账号并发已满",
-  selected: "预计选中",
-  ready: "可用，本次排序靠后",
-  priority: "命中主备顺序",
-  only_ready: "仅此账号可用",
-  balanced: "同等负载下均衡分配",
-  least_active: "在途最少",
-  available_quota: "优先使用仍有额度的账号",
-  soonest_reset: "额度最早重置",
-  quota_fallback: "额度证据不足，已按负载均衡",
-  unavailable: "当前暂无就绪账号",
-  key_denied: "Key 不可用，或不允许此模型、能力或档位",
-  key_limit: "Key 已达到并发或 Token 限制",
-  key_expired: "Key 已过期",
-  maintenance: "暂停准入",
-  storage_pressure: "存储空间不足",
-  effort_unavailable: "模型未启用此推理档位",
-  effort_required: "此模型要求明确传入推理档位",
-  vision_unavailable: "目录未启用视觉输入",
 };
 type Props = { accounts: Account[]; directory: Directory };
 export function RouteSettings({
@@ -408,7 +382,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
                 ·{" "}
               </>
             )}
-            {reasons[result.reason] ?? "未记录原因"}
+            {routeReasons[result.reason] ?? "未记录原因"}
           </Alert>
           {!!result.candidates.length && (
             <Table.ScrollContainer minWidth={420}>
@@ -438,7 +412,7 @@ export function RouteSimulation({ directory, accounts }: Props) {
                           }
                           variant="light"
                         >
-                          {reasons[c.reason] ?? "未记录"}
+                          {routeReasons[c.reason] ?? "未记录"}
                         </Badge>{" "}
                         {c.until && localTime(c.until)}
                       </Table.Td>

@@ -113,7 +113,7 @@ Responses Lite允许在input原位置使用additional_tools包，包与其中工
 
 受信私有快照条目可提供 `upstream` JSON 对象，与 `catalog` 互斥；须有非空字符串 `base_instructions`，`slug` 若存在必须等于配置模型 ID，单条序列化上限 256 KiB，快照文件上限 4 MiB。未知成员（含嵌套对象）原样保留，不做字段白名单。目录以 upstream 为准，仅覆盖 slug 为配置 ID、priority 为配置顺序；visionInput 非 true 时从 input_modalities 删除 image；upstreamTransport 非 websocket 时设置 prefer_websockets=false；附加现有 codexone_profile 来源信息。所有模型均有完整 profile 才输出 Codex 目录，不输出部分目录。
 
-Codex CLI 0.177.4 对符合自动发现条件的自定义 HTTPS provider 的目录响应施加 1 MiB（1,048,576 字节）上限。显式 `model_catalog_url` 路径不应用该上限。管理台测量完整的目录 JSON 响应，包括 OpenAI 列表、Codex 条目和预算字段，达到上限的 90% 时预警。超过上限或缺少完整 profile 时单列结果。字节诊断不修改目录；数据面继续按上述完整性与授权规则响应。详见 [CLI 0.177.4](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/model-provider/src/models_endpoint.rs#L256-L279)。
+Codex CLI 0.178.0 对符合自动发现条件的自定义 HTTPS provider 的目录响应施加 1 MiB（1,048,576 字节）上限。显式 `model_catalog_url` 路径不应用该上限。管理台测量完整的目录 JSON 响应，包括 OpenAI 列表、Codex 条目和预算字段，达到上限的 90% 时预警。超过上限或缺少完整 profile 时单列结果。字节诊断不修改目录；数据面继续按上述完整性与授权规则响应。详见 [CLI 0.178.0](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/model-provider/src/models_endpoint.rs#L271-L295)。
 
 旧 `catalog` 为兼容合成路径，行为保持；部署内联 catalog 对快照条目作整体覆盖，覆盖后沿用合成路径。模型基础指导会替换客户端默认指导，管理员须针对模型/版本审核；网关不复制或发明客户端默认提示。目录不授予额外权限，不证明提供者已支持声明的能力。
 
@@ -217,7 +217,7 @@ Desktop 辅助控制接口采用[精确方法/路径允许列表](../control-end
 
 Responses HTTP、compact、Images、控制接口和上游 WS 握手共用客户端标识规则。入站 User-Agent 以 `codex_cli_rs`、`codex-tui`、`codex_exec`、`codex_sdk_ts`、`codex_vscode`、`Codex Desktop`、`Codex ` 或 `ccodex-internal/` 开头，或 originator 精确属于 `codex_cli_rs`、`codex_vscode`、`codex_sdk_ts`、`codex_exec`、`codex_chatgpt_desktop`、`Codex Desktop`、`ccodex-internal` 时为原生（值区分大小写，头名不区分）。`x-codex-*` 不是原生判定信号。原生标识保持原值；非原生移除入站 user-agent/originator/version，设置 `codex_cli_rs/<version> (<os>; <arch>) <terminal>`、`codex_cli_rs`、`<version>`。原生 WS 按该下游连接握手头，HTTP→WS 按该 HTTP 请求头；不从先前请求继承。所有这些路径统一转发 x-codex- 前缀头（头名不区分大小写、每个值最多8 KiB、按入站顺序最多32条，超限省略）；Connection声明的逐跳头仍去除，认证、账号与本地门控头不转发。`x-codex-beta-features`、`x-codex-window-id`、`x-codex-parent-thread-id` 为已知头，仍受相同转发边界约束，不记未知日志。其余未知前缀头放行时记录结构化warning，只有头名、客户端version/UA类别和结果，无头值；未知version或类型名不满足有界机器标识格式时只记invalid。
 
-续接标识按允许列表保留，包括 session-id/thread-id 与既有旧头；不根据 body 的 prompt_cache_key 合成或覆盖会话头。额外允许有界 OpenAI-Beta、x-openai-subagent、x-openai-memgen-request，仍剥离逐跳成员。订阅上游 WS 缺少 OpenAI-Beta 时补当前实现的 responses_websockets=2026-02-06 协商值；显式值不改写。HTTP JSON/SSE 回传首输出前观察的有界 x-codex-turn-state。订阅 WS 不把本轮状态固定在握手：HTTP→WS 将明确状态投影到 client_metadata，原生后续消息只用自身字段；直接 HTTP、HTTP→WS 和原生 WS 均记录 metadata 事件的每个有效状态来源，包含 SSE 已提交响应头后的事件和原生 WS 已归属的轮次外事件。只有执行内首个事件状态可用于 HTTP 返回头，原生 WS 不补发头。来源账号约束与失效拒绝见控制接口约定，不授予对象或排空权限。策略统一位于 Transport/ClientHeaders；会话软偏好及回退见[控制接口](../control-endpoints.md)。SDK 特征 `x-stainless-*`、`x-openai-client-*`、认证/账号/Cookie、门控头和 hop-by-hop 头不透传。账号认证仍由服务注入。非原生请求优先使用显式 `clientFingerprint.version`。省略时使用与模型发现相同的内置基线 0.177.4，若可信模型快照有更新的客户端版本则选取其中最高版本。可信离线 `clientFingerprint` 配置及版本选择见[单身份配置](../../development/single-identity.md)，请求路径不在线查询版本。
+续接标识按允许列表保留，包括 session-id/thread-id 与既有旧头；不根据 body 的 prompt_cache_key 合成或覆盖会话头。额外允许有界 OpenAI-Beta、x-openai-subagent、x-openai-memgen-request，仍剥离逐跳成员。订阅上游 WS 缺少 OpenAI-Beta 时补当前实现的 responses_websockets=2026-02-06 协商值；显式值不改写。HTTP JSON/SSE 回传首输出前观察的有界 x-codex-turn-state。订阅 WS 不把本轮状态固定在握手：HTTP→WS 将明确状态投影到 client_metadata，原生后续消息只用自身字段；直接 HTTP、HTTP→WS 和原生 WS 均记录 metadata 事件的每个有效状态来源，包含 SSE 已提交响应头后的事件和原生 WS 已归属的轮次外事件。只有执行内首个事件状态可用于 HTTP 返回头，原生 WS 不补发头。来源账号约束与失效拒绝见控制接口约定，不授予对象或排空权限。策略统一位于 Transport/ClientHeaders；会话软偏好及回退见[控制接口](../control-endpoints.md)。SDK 特征 `x-stainless-*`、`x-openai-client-*`、认证/账号/Cookie、门控头和 hop-by-hop 头不透传。账号认证仍由服务注入。非原生请求优先使用显式 `clientFingerprint.version`。省略时使用与模型发现相同的内置基线 0.178.0，若可信模型快照有更新的客户端版本则选取其中最高版本。可信离线 `clientFingerprint` 配置及版本选择见[单身份配置](../../development/single-identity.md)，请求路径不在线查询版本。
 
 HTTP Responses、独立 HTTP compact、HTTP→WS 与原生 WS 保留 `client_metadata.originator`，不合成或复制该值到标识头。客户端自报标识仅用于转发兼容和诊断。developer 消息、工具声明、调用及结果的顺序和 `prompt_cache_key` 按 P15 转发规则保留。见 [Codex #68053](https://github.com/openai/codex/pull/68053) 和 [CCodex 兼容问题](https://github.com/Soju06/codex-lb/issues/2560)。
 
@@ -272,6 +272,12 @@ Responses 所有入口统一回传修正：保留未知 usage 根成员及嵌套
 连接级上游关闭由连接 owner 统一收尾：停止接纳新命令，各活动 lane 提交自己的错误后再关闭下游，不由首个 lane 提前取消其余错误发送。已排队但未派发的命令只归还资源；活动计数等待使用既有 10 秒期限，超时或下游已断开仍取消回收；取消后继续等待持久最终化，不以该期限强杀或丢弃账本责任。不改变 unknown、不自动重放。
 
 Responses 首个上游事件前失败时，可记录有界诊断，包含连接或握手阶段、已知上游状态、固定原因和准入凭证版本。该日志不包含上游原文，不改变认证、刷新或转发行为。
+
+## Codex 客户端月度用量
+
+仅数据面精确处理 `GET /v1/usage/me`，不接受 query 和正文。每次请求使用数据 Bearer 重新认证。仅当前有效且已开启的托管 Key 可查询自身。无此能力时返回 404，超出只读容量时返回 429，读取失败为 503。管理凭证不可替代数据 Key。无上游访问、无准入与计量。响应禁止客户端缓存。
+
+按 [Codex 0.178.0 契约](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/codex-api/src/endpoint/usage.rs) 返回 `reached` 和仅含一项的 `usage_periods`。周期 `month` 以 UTC 月初到下个月初的 Unix 秒表示。当前费用 `current_usage_amount` 和参考预算 `effective_usage_limit` 的单位为 usd，金额用带 2 至 9 位小数的字符串，无预算显式返回 null。达到预算时仅输出提醒标志。口径见[用量规范](usage.md)。
 
 ## 相关文档
 

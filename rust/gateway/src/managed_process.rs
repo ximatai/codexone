@@ -2103,6 +2103,10 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         900
     );
     assert_eq!(
+        entry["model_messages"]["persistent_turn_budget"]["refresh_interval_seconds"],
+        60
+    );
+    assert_eq!(
         entry["model_messages"]["persistent_instructions"],
         "Synthetic guidance"
     );
@@ -2230,6 +2234,59 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     assert_eq!(status, 200, "{catalog}");
     assert_eq!(catalog["models"][1]["context_window"], 65_536);
     assert_eq!(catalog["models"][1]["default_reasoning_level"], "low");
+    // Exercise a real provider overload. A fresh request can recover after
+    // pacing without dropping the model or replaying the original request.
+    let (status, _, _) = request_with_headers(
+        data,
+        "POST",
+        "/v1/responses",
+        Some(key),
+        Some(json!({"model":"synth-text","input":"synthetic-overload"})),
+    );
+    assert_eq!(status, 503);
+    let (status, paced) = manage("POST", preview, Some(input.clone()));
+    assert_eq!(status, 200);
+    assert_eq!(paced["selected"], Value::Null);
+    assert_eq!(paced["candidates"][0]["reason"], "pacing", "{paced}");
+    let (status, unchanged) = request(
+        data,
+        "GET",
+        "/backend-api/codex/models?client_version=0.177.3",
+        Some(key),
+        None,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(catalog, unchanged);
+    let until = paced["candidates"][0]["until"].as_i64().unwrap();
+    assert!(until <= unix_time() + 3);
+    let deadline = Instant::now() + WAIT;
+    while unix_time() < until {
+        assert!(
+            Instant::now() < deadline,
+            "waiting for the advertised deadline"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let (_, recovered) = manage("POST", preview, Some(input));
+    assert_eq!(recovered["selected"], "account-a", "{recovered}");
+    let evidence_path = format!(
+        "/api/usage/model-evidence?key={}&model=synth-text",
+        issued["key"]["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        request(admin, "GET", &evidence_path, Some(key), None).0,
+        401
+    );
+    assert_eq!(request(data, "GET", &evidence_path, Some(key), None).0, 404);
+    let (status, evidence) = manage("GET", &evidence_path, None);
+    assert_eq!(status, 200);
+    assert_eq!(evidence["accounts"][0]["id"], "account-a");
+    assert_eq!(
+        evidence["accounts"][0]["failure"]["reason"], "overloaded",
+        "{evidence}"
+    );
+    assert_eq!(evidence["accounts"][0]["failure"]["usagePending"], true);
+    assert_eq!(evidence["accounts"][0]["successAt"], Value::Null);
     assert_eq!(
         request(
             data,
@@ -2247,7 +2304,11 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
 
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let estimated: i64 = db
-        .query_row("SELECT estimated FROM attempts", [], |row| row.get(0))
+        .query_row(
+            "SELECT estimated FROM attempts WHERE json_extract(outcome_json,'$.kind')='succeeded'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(estimated, 11);
     drop(db);
@@ -2368,7 +2429,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         db.query_row("SELECT count(*) FROM attempts", [], |row| row
             .get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
     assert_eq!(
         db.query_row(
@@ -2411,8 +2472,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.4 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.4"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.178.0 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.178.0"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(
@@ -2432,7 +2493,7 @@ fn serve_directory(
             {"slug":"synth-next","base_instructions":"Synthetic provider guidance",
               "context_window": if index == 0 { 32_768 } else { 65_536 },
               "model_messages": {"persistent_instructions":"Synthetic guidance",
-                "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900}},
+                "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900,"refresh_interval_seconds":60}},
               "supported_reasoning_levels": levels, "default_reasoning_level": "low"},
             {"slug":"synth-incomplete"}, {"slug":"synth-hidden","visibility":"hide"}
         ]});
@@ -2448,7 +2509,14 @@ fn serve_directory(
             .unwrap()
             .parse()
             .unwrap();
-        reader.read_exact(&mut vec![0; length]).unwrap();
+        let mut bytes = vec![0; length];
+        reader.read_exact(&mut bytes).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if body["input"][0]["content"] == "synthetic-overload" {
+            let error = r#"{"error":{"code":"server_is_overloaded","message":"synthetic"}}"#;
+            write!(socket,"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 3\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",error.len()).unwrap();
+            return;
+        }
         write_response(
             &mut socket,
             "200 OK",
@@ -2650,6 +2718,7 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
         200
     );
     let options = manage("GET", "/api/keys/options", None).1;
+    assert_eq!(options["supportsWebsockets"], true);
     assert_eq!(options["catalogRevision"], 2);
     assert_eq!(options["models"], json!(["synth-alt"]));
     assert_eq!(
@@ -2738,3 +2807,101 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
 }
 
 mod cli_effort;
+
+#[test]
+fn cli_spend_requires_current_data_bearer_without_upstream_or_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("state")).unwrap();
+    private(&root.join("master"), &"88".repeat(32));
+    private(&root.join("admin"), ADMIN);
+    private(
+        &root.join("pool.json"),
+        &json!({
+            "models":[{"id":"synth-text","inputMicrosPerMillion":1,"outputMicrosPerMillion":1}],
+            "reservedMicros":10,"upstreamTransport":"http"
+        })
+        .to_string(),
+    );
+    let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    upstream.set_nonblocking(true).unwrap();
+    let (mut gateway, data, admin) = launch(root, upstream.local_addr().unwrap().port());
+    assert_eq!(
+        request(admin, "GET", "/api/keys/options", Some(ADMIN), None).1["supportsWebsockets"],
+        false
+    );
+    let (s, issued) = request(
+        admin,
+        "POST",
+        "/api/keys",
+        Some(ADMIN),
+        Some(json!({
+            "principal":"synthetic-cli","models":["synth-text"],"limits":{"tokens":1,"active":1}
+        })),
+    );
+    assert_eq!(s, 201);
+    let key = issued["secret"].as_str().unwrap();
+    let uri = format!("/api/keys/{}", issued["key"]["id"].as_str().unwrap());
+    let usage = "/v1/usage/me";
+    let read = |credential| request(data, "GET", usage, Some(credential), None).0;
+    assert_eq!(read(key), 404);
+    assert_eq!(read(ADMIN), 401);
+    assert_eq!(request(data, "GET", usage, None, None).0, 401);
+    let change = |revision, enabled| {
+        request(
+            admin,
+            "PUT",
+            &format!("{uri}/cli-usage"),
+            Some(ADMIN),
+            Some(json!({
+                "revision":revision,"enabled":enabled,"monthlyBudgetCents":null
+            })),
+        )
+    };
+    assert_eq!(change(1, true).0, 200);
+    let (s, headers, doc) = request_with_headers(data, "GET", usage, Some(key), None);
+    assert_eq!(s, 200, "{doc}");
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("cache-control: no-store")
+    );
+    assert_eq!(
+        doc["usage_periods"][0]["current_usage_amount"]["amount"],
+        "0.00"
+    );
+    assert_eq!(
+        request(data, "GET", "/v1/usage/me?key=other", Some(key), None).0,
+        400
+    );
+    assert_eq!(request(data, "POST", usage, Some(key), None).0, 405);
+    assert_eq!(
+        request(data, "GET", "/backend-api/codex/usage/me", Some(key), None).0,
+        404
+    );
+    let (s, rotated) = request(
+        admin,
+        "POST",
+        &format!("{uri}/rotate"),
+        Some(ADMIN),
+        Some(json!({"revision":2})),
+    );
+    assert_eq!(s, 201);
+    let new_key = rotated["secret"].as_str().unwrap();
+    assert_eq!(read(key), 401);
+    assert_eq!(read(new_key), 200);
+    assert_eq!(change(3, false).0, 200);
+    assert_eq!(read(new_key), 404);
+    gateway.terminate();
+    assert_eq!(
+        upstream.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let db = Connection::open(root.join("state/core.sqlite")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM attempts", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

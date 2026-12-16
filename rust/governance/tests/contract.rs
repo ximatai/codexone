@@ -942,3 +942,67 @@ async fn shutdown_settles_refresh_after_request_cancellation() {
         "refresh_uncertain"
     );
 }
+
+#[tokio::test]
+async fn cli_usage_is_opt_in_revisioned_and_independent_of_key_limits() {
+    let fixture = Fixture::new();
+    let (admin, api) = management(&fixture, Arc::new(Provider::default()));
+    let create = json!({"principal":"synthetic","models":null,"limits":{"active":2,"tokens":150}});
+    let issued = headless(&api, &admin, "POST", "/api/keys", Some(create)).await;
+    let key = &document(&issued, 201)["key"];
+    assert!(key.get("cliUsage").is_none());
+    let uri = format!("/api/keys/{}/cli-usage", key["id"].as_str().unwrap());
+    let update = |revision, enabled, amount: Value| json!({"revision":revision,"enabled":enabled,"monthlyBudgetCents":amount});
+    for bad in [
+        update(1, true, json!(-1)),
+        update(1, true, json!(0)),
+        update(1, true, json!(1.5)),
+        update(1, true, json!(1_000_000_000)),
+        update(1, false, json!(5)),
+        json!({"revision":1,"enabled":true}),
+    ] {
+        let result = headless(&api, &admin, "PUT", &uri, Some(bad)).await;
+        error(&result, 400, "invalid_command");
+    }
+    let set = headless(
+        &api,
+        &admin,
+        "PUT",
+        &uri,
+        Some(update(1, true, json!(1234))),
+    )
+    .await;
+    let key = &document(&set, 200)["key"];
+    assert_eq!(key["cliUsage"]["monthlyBudgetCents"], 1234);
+    assert_eq!(key["limits"], json!({"active":2,"tokens":150}));
+    let conflict = headless(
+        &api,
+        &admin,
+        "PUT",
+        &uri,
+        Some(update(1, false, Value::Null)),
+    )
+    .await;
+    error(&conflict, 409, "revision_conflict");
+    let unset = headless(
+        &api,
+        &admin,
+        "PUT",
+        &uri,
+        Some(update(2, true, Value::Null)),
+    )
+    .await;
+    assert_eq!(
+        document(&unset, 200)["key"]["cliUsage"],
+        json!({"monthlyBudgetCents":null})
+    );
+    let off = headless(
+        &api,
+        &admin,
+        "PUT",
+        &uri,
+        Some(update(3, false, Value::Null)),
+    )
+    .await;
+    assert!(document(&off, 200)["key"].get("cliUsage").is_none());
+}

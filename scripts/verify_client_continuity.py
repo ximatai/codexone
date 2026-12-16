@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
 """Fixed Codex CLI continuity regressions with a loopback provider and a synthetic key."""
 import argparse
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import nullcontext
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import select
 import socket
 import sqlite3
 import subprocess
 import tempfile
 import threading
 
-from trial_provider import Server, TEXT, response_events
-from verify_default_client import MODEL, ObservedTrial, app_server, declarations, finished_turn, start_turn
+from client_ws_edge import observe_edge
+from trial_provider import TEXT, response_events
+from verify_default_client import MODEL, ObservedTrial, TrialServer, app_server, declarations, finished_turn, start_turn
 from verify_protocol import TOKEN, start, stop
-from verify_websocket import exact, receive, send
 
 
 DEVELOPER = 'Synthetic continuity developer marker'
@@ -41,6 +39,7 @@ class ContinuityTrial(ObservedTrial):
             generated = sum(d.get('generate') is not False for _, d, _ in self.server.creates)
         if document.get('generate') is False:
             yield from events
+            self.server.warmed.set()
         elif self.server.scenario == 'late-interrupt' and generated == 2:
             response = events[-1]['response']
             response['output'][0]['content'][0]['text'] = NEXT_REPLY
@@ -67,83 +66,16 @@ class ContinuityTrial(ObservedTrial):
             yield events[-1]
 
 
-@contextmanager
-def observe_edge(gateway_port, provider):
-    """Observe incomplete frames or delay the real client's interrupt past the terminal."""
-    trace = []
-
-    class Edge(BaseHTTPRequestHandler):
-        protocol_version = 'HTTP/1.1'
-
-        def log_message(self, *_):
-            pass
-
-        def do_GET(self):
-            self.close_connection = True
-            assert self.path == '/backend-api/codex/responses'
-            self.connection.settimeout(10)
-            with closing(socket.create_connection(('127.0.0.1', gateway_port), timeout=10)) as gateway:
-                request = self.raw_requestline + b''.join(
-                    f'{name}: {value}\r\n'.encode('ascii')
-                    for name, value in self.headers.raw_items()
-                ) + b'\r\n'
-                gateway.sendall(request)
-                header = bytearray()
-                while not header.endswith(b'\r\n\r\n'):
-                    assert len(header) < 8192
-                    header.extend(exact(gateway, 1))
-                assert header.startswith(b'HTTP/1.1 101 '), bytes(header).splitlines()[0]
-                self.connection.sendall(header)
-                self.relay(gateway)
-
-        def relay(self, gateway):
-            pending = None
-            terminal = None
-            while True:
-                ready, _, _ = select.select([self.connection, gateway], [], [], 10)
-                assert ready, 'WebSocket fixture relay timed out'
-                for source in ready:
-                    from_client = source is self.connection
-                    target = gateway if from_client else self.connection
-                    try:
-                        opcode, payload = receive(source, masked=from_client)
-                    except (EOFError, ConnectionResetError):
-                        return
-                    event = json.loads(payload) if opcode == 1 else {}
-                    if not from_client and event.get('type') == 'response.incomplete':
-                        trace.append(event['response'])
-                    if from_client and event.get('type') == 'response.interrupt':
-                        assert pending is None and terminal is None, 'Unexpected duplicate interrupt'
-                        pending = (payload, event['response_id'])
-                        trace.append('client_interrupt')
-                        provider.release_terminal.set()
-                        continue
-                    if not from_client and pending and event.get('type') == 'response.completed':
-                        assert event['response']['id'] == pending[1]
-                        terminal = pending[1]
-                        trace.append('old_terminal')
-                        send(gateway, pending[0], masked=True)
-                        pending = None
-                    if not from_client and event.get('type') == 'response.interrupt.failed':
-                        assert event['response_id'] == terminal
-                        trace.append('late_failure')
-                    send(target, payload, masked=from_client, opcode=opcode)
-                    if opcode == 8:
-                        return
-
-    with ThreadingHTTPServer(('127.0.0.1', 0), Edge) as edge:
-        worker = threading.Thread(target=edge.serve_forever)
-        worker.start()
-        try:
-            yield edge.server_port, trace
-        finally:
-            edge.shutdown()
-            worker.join(5)
+def start_after_prewarm(provider, request, thread):
+    # Starting a turn immediately after thread/start can cancel the client's
+    # best-effort prewarm. These scenarios explicitly require it to complete.
+    assert provider.warmed.wait(10), 'Client did not finish startup prewarm'
+    return start_turn(request, thread, FIRST, 3)
 
 
 def prewarm_recovery(codex, work, environment, provider):
     with app_server(codex, work, environment) as (thread, request, until, replies):
-        turn = start_turn(request, thread, FIRST, 3)
+        turn = start_after_prewarm(provider, request, thread)
         assert finished_turn(until, thread, turn) == 'completed', 'Client did not recover the turn'
         assert replies[(thread, turn)] == [TEXT]
 
@@ -167,7 +99,7 @@ def prewarm_recovery(codex, work, environment, provider):
 
 def late_interrupt(codex, work, environment, provider, trace):
     with app_server(codex, work, environment) as (thread, request, until, replies):
-        turn = start_turn(request, thread, FIRST, 3)
+        turn = start_after_prewarm(provider, request, thread)
         until(lambda item: item.get('method') == 'item/agentMessage/delta'
               and item['params']['turnId'] == turn)
         steered = request('turn/steer', dict(threadId=thread, expectedTurnId=turn,
@@ -188,7 +120,7 @@ def late_interrupt(codex, work, environment, provider, trace):
 
 def incomplete_recovery(codex, work, environment, provider, trace):
     with app_server(codex, work, environment) as (thread, request, until, replies):
-        turn = start_turn(request, thread, FIRST, 3)
+        turn = start_after_prewarm(provider, request, thread)
         event = until(lambda item: item.get('method') == 'turn/completed'
                       and item['params']['turn']['id'] == turn)
         assert event['params']['threadId'] == thread
@@ -217,11 +149,12 @@ def incomplete_recovery(codex, work, environment, provider, trace):
 
 
 def run(args):
-    provider = Server(('127.0.0.1', 0), [MODEL])
+    provider = TrialServer(('127.0.0.1', 0), [MODEL])
     provider.RequestHandlerClass = ContinuityTrial
     provider.scenario = args.scenario
     provider.creates = []
     provider.observed = []
+    provider.warmed = threading.Event()
     provider.release_terminal = threading.Event()
     worker = threading.Thread(target=provider.serve_forever)
     worker.start()

@@ -33,6 +33,7 @@ export function useKeys(
   const [reasoningEfforts, setReasoningEfforts] = useState<
     Record<string, string[]>
   >({});
+  const [supportsWebsockets, setSupportsWebsockets] = useState<boolean>();
   const [catalogRevision, setCatalogRevision] = useState<number | undefined>();
   const [models, setModels] = useState<string[]>([]);
   const [imageModels, setImageModels] = useState<string[]>([]);
@@ -90,6 +91,7 @@ export function useKeys(
       setReadAt(Date.now() / 1000);
       setModels(options.models);
       setCatalogRevision(options.catalogRevision);
+      setSupportsWebsockets(options.supportsWebsockets);
       setReasoningEfforts(options.reasoningEfforts ?? {});
       setImageModels(options.imageModels);
       setUnavailable(false);
@@ -280,6 +282,7 @@ export function useKeys(
     imageModels,
     reasoningEfforts,
     catalogRevision,
+    supportsWebsockets,
     checking,
     unavailable,
     loading,

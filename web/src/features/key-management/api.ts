@@ -17,6 +17,7 @@ export interface ManagedKey {
   revision: number;
   enabled: boolean;
   fastMode?: boolean;
+  cliUsage?: { monthlyBudgetCents: number | null };
   models: string[] | null;
   reasoningEfforts?: Record<string, string[]>;
   visionInput?: boolean;
@@ -41,6 +42,7 @@ export interface KeyDraft extends ImagePermissions {
   limits: KeyLimits;
 }
 export interface KeyOptions {
+  supportsWebsockets?: boolean;
   catalogRevision?: number;
   models: string[];
   imageModels: string[];
@@ -106,6 +108,12 @@ export function formatKeyLimit(value: number | null): string {
 }
 export function parseKey(value: unknown): ManagedKey {
   const data = record(value);
+  const budget =
+    data.cliUsage === undefined
+      ? undefined
+      : record(data.cliUsage).monthlyBudgetCents;
+  if (data.cliUsage !== undefined && budget === undefined)
+    throw new ManagementError(0, "invalid_response");
   if (
     typeof data.id !== "string" ||
     !/^[A-Za-z0-9._-]{1,64}$/.test(data.id) ||
@@ -139,6 +147,14 @@ export function parseKey(value: unknown): ManagedKey {
         }),
     principal: data.principal,
     enabled: data.enabled,
+    ...(budget === undefined
+      ? {}
+      : {
+          cliUsage: {
+            monthlyBudgetCents:
+              budget === null ? null : boundedNumber(budget, 1, 999_999_999),
+          },
+        }),
     fastMode: data.fastMode === undefined ? false : boolean(data.fastMode),
     revision: boundedNumber(data.revision, 1, 1_000_000),
     createdAtUnixSeconds: boundedNumber(data.createdAtUnixSeconds, 0),
@@ -181,6 +197,9 @@ function parseCreated(value: unknown): KeyCreated {
 export async function fetchOptions(signal?: AbortSignal): Promise<KeyOptions> {
   const value = record(await request("/api/keys/options", { signal }));
   return {
+    ...(value.supportsWebsockets === undefined
+      ? {}
+      : { supportsWebsockets: boolean(value.supportsWebsockets) }),
     models: models(value.models, true),
     imageModels: models(value.imageModels ?? [], true),
     reasoningEfforts: effortRanges(value.reasoningEfforts ?? {}),
@@ -297,6 +316,24 @@ export async function rotateKey(
   );
 }
 
+export async function setCliUsage(
+  key: Pick<ManagedKey, "id" | "revision">,
+  enabled: boolean,
+  monthlyBudgetCents: number | null,
+  csrf: string,
+  signal?: AbortSignal,
+): Promise<ManagedKey> {
+  return parseKey(
+    record(
+      await request(`/api/keys/${encodeURIComponent(key.id)}/cli-usage`, {
+        method: "PUT",
+        body: { revision: key.revision, enabled, monthlyBudgetCents },
+        csrf,
+        signal,
+      }),
+    ).key,
+  );
+}
 export async function setFastMode(
   key: Pick<ManagedKey, "id" | "revision">,
   fastMode: boolean,

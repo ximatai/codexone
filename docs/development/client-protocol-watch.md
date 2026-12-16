@@ -18,6 +18,12 @@
 
 - GIF 工具参数受客户端门控。使用启用 GIF 的客户端分别验收原生生成和参考图编辑，检查实际格式。客户端附件存储可能返回文件引用，出现兼容问题时再核对文件归属和访问范围。 [GIF 请求源码](https://github.com/openai/codex/blob/1f1f6ebb6c156d5ab1d4745155f340b897b24f02/codex-rs/codex-api/src/images.rs) · [稳定版图片工具](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/ext/image-generation/src/tool.rs#L266)
 
+## CLI 0.178.0 验收
+
+2026-12-16 使用[官方 CLI](https://github.com/openai/codex/releases/tag/rust-v0.178.0) 和合成回环上游。macOS arm64 覆盖内置目录与显式目录的三种传输、文本续轮、工具、压缩、握手回退、Persistent 与 Ultra，以及预热后断线、迟到的中断和不完整响应。核对客户端实际发送的预热与网关派发顺序，单独验证需要预热的场景。Linux arm64 容器也验证了内置目录、显式文本、回退和连续性。容器不允许为 `exec_command` 创建用户命名空间，显式目录的该项工具和压缩链路在 macOS 验证。
+
+两端均使用 `--scenario spend` 核对[月度费用格式](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/codex-api/src/endpoint/usage.rs)。Linux 另用合成账本核对无预算、预算内和达到预算三种结果，并在终端 `/status` 确认用量和剩余比例。复验方式见[构建与验证](verification.md)。真实订阅、Desktop、外部代理与跨进程传输恢复仍需按环境验证。
+
 ## CLI 0.177.3 验收
 
 2026-12-12 在 macOS arm64 使用[官方 CLI](https://github.com/openai/codex/releases/tag/rust-v0.177.3) 和合成回环上游验证 HTTP、原生 WebSocket、同会话握手拒绝后回退 HTTP、工具调用与压缩后续接。每次检查上游派发与持久结算。合成 Astra 目录的 Persistent 发出 `disabled`，Ultra 在该目录下发出 `max`。其他 profile 的 Ultra 结果可能不同，见[客户端档位转换](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/protocol/src/openai_models/reasoning_effort.rs)。

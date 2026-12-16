@@ -2,7 +2,7 @@ use codexone_config::{ClientFingerprint, Model};
 use codexone_responses::{JsonValue, ProtocolError, request_turn_state};
 use http::{HeaderMap, HeaderValue, header};
 
-pub(crate) const CODEX_VERSION: &str = "0.177.4";
+pub(crate) const CODEX_VERSION: &str = "0.178.0";
 
 fn compatible_version<'a>(versions: impl Iterator<Item = &'a str>) -> &'a str {
     versions
@@ -227,8 +227,8 @@ mod tests {
             CODEX_VERSION
         );
         assert_eq!(
-            compatible_version(["0.177.10", "0.177.4"].into_iter()),
-            "0.177.10"
+            compatible_version(["0.178.10", "0.178.2"].into_iter()),
+            "0.178.10"
         );
         let mut incoming = HeaderMap::new();
         let mut fp = ClientFingerprint::default();

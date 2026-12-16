@@ -363,7 +363,8 @@ async fn run_configured(
     if let Some((data, directory)) = data.as_mut().zip(runtime.http_body_staging_directory) {
         data.enable_staging(directory).map_err(|_| Service)?;
     }
-    if let Some((usage, data)) = usage.as_mut().zip(data.as_ref()) {
+    if let Some((usage, data)) = usage.as_mut().zip(data.as_mut()) {
+        data.cli_spend = Some(codexone_usage::CliSpend::new(usage.reader()));
         let extensions = data.protocol_extensions.clone();
         usage.attach_protocol_extensions(move || extensions.snapshot());
     }

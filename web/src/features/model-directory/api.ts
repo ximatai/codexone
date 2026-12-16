@@ -174,3 +174,66 @@ export async function inspectCatalog(
   if (!result.success) throw new ManagementError(0, "invalid_response");
   return result.data;
 }
+
+export type MeasuredCatalog = Extract<
+  z.infer<typeof compatibility>,
+  { status: "measured" }
+>;
+const at = z.number().int().positive().max(1e12);
+const modelEvidence = z
+  .object({
+    asOf: at,
+    accounts: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(64),
+          successAt: at.nullable(),
+          failure: z
+            .object({
+              at,
+              usagePending: z.boolean(),
+              reason: z.enum([
+                "quota_exhausted",
+                "overloaded",
+                "model_unavailable",
+                "connection_failed",
+                "authentication_rejected",
+                "rate_limited",
+                "upstream_unavailable",
+                "upstream_rejected",
+                "invalid_upstream_response",
+                "deadline_exceeded",
+                "other",
+              ]),
+            })
+            .nullable(),
+        }),
+      )
+      .max(64),
+  })
+  .refine(({ asOf, accounts }) => {
+    const fresh = (value: number) => value >= asOf - 86400 && value < asOf;
+    return (
+      new Set(accounts.map((a) => a.id)).size === accounts.length &&
+      accounts.every(
+        ({ successAt, failure }) =>
+          (successAt !== null || failure !== null) &&
+          (successAt === null || fresh(successAt)) &&
+          (!failure || fresh(failure.at)),
+      )
+    );
+  });
+
+export type ModelEvidence = z.infer<typeof modelEvidence>;
+export async function fetchModelEvidence(
+  key: string,
+  model: string,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ key, model });
+  const result = modelEvidence.safeParse(
+    await request("/api/usage/model-evidence?" + params, { signal }),
+  );
+  if (!result.success) throw new ManagementError(0, "invalid_response");
+  return result.data;
+}

@@ -191,6 +191,20 @@ it("queries the actual current calendar cycle at business midnight", async () =>
     `/api/usage/cost?start=${cycleStart}&end=${cycleEnd}`,
     { signal: expect.any(AbortSignal) },
   );
+  // A sleeping tab may deliver the manual click before the midnight timer.
+  vi.mocked(Date.now).mockReturnValue((cycleEnd + 60) * 1000);
+  vi.mocked(request).mockResolvedValue({
+    ...report,
+    startUnixSeconds: cycleEnd,
+    endUnixSeconds: cycleEnd + 60,
+  });
+  fireEvent.click(screen.getByText("重新分析"));
+  expect(await screen.findByText(/完整窗口用量试算/)).toBeInTheDocument();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith(
+    `/api/usage/cost?start=${cycleEnd}&end=${utc("2028-04-29T16:00:00Z")}`,
+    { signal: expect.any(AbortSignal) },
+  );
   expect(monthlyCycle(cycleStart - 1, 31, 480)).toEqual({
     start: utc("2028-01-30T16:00:00Z"),
     end: cycleStart,

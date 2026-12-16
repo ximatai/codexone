@@ -1,4 +1,17 @@
+import { Link } from "react-router";
 import {
+  IconArrowRight,
+  IconCoins,
+  IconAdjustments,
+} from "@tabler/icons-react";
+import { CostVisuals } from "./CostVisuals";
+import styles from "./cost.module.css";
+
+import {
+  Paper,
+  SegmentedControl,
+  Title,
+  Progress,
   Button,
   Group,
   Select,
@@ -8,8 +21,14 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
-import { businessDate, timezone } from "../../shared/business-day";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import {
+  dayStart,
+  businessTime,
+  businessDate,
+  timezone,
+} from "../../shared/business-day";
 import { ManagementError } from "../../shared/management";
 import { usePrivacyMask } from "../../shared/privacy-mask";
 import { fetchCostReport, type CostTotals, type UsageFilters } from "./api";
@@ -29,11 +48,25 @@ import {
   saveComparisonPreferences,
 } from "./subscription";
 
+type WindowMode = "filtered" | "cycle";
 type Props = {
-  filters: UsageFilters & { window: { start: number; end: number } };
+  compact?: boolean;
   onUnauthorized: () => void;
   labels?: ReadonlyMap<string, string>;
-};
+} & (
+  | {
+      standalone: {
+        days: number;
+        mode: WindowMode;
+        setMode: (mode: WindowMode) => void;
+      };
+      filters: UsageFilters;
+    }
+  | {
+      standalone?: undefined;
+      filters: UsageFilters & { window: { start: number; end: number } };
+    }
+);
 type Report = Awaited<ReturnType<typeof fetchCostReport>>;
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -45,6 +78,10 @@ const money = (picos: string) => usd.format(amount(picos));
 export function SubscriptionComparison(props: Props) {
   const masked = usePrivacyMask();
   if (masked) return null;
+  if (props.standalone)
+    return <Calculator key={props.filters.offsetMinutes} {...props} />;
+  if (props.compact)
+    return <Calculator key={JSON.stringify(props.filters)} {...props} />;
   return (
     <UsageDisclosure title="套餐价值与 API 费用" lazy>
       <Calculator key={JSON.stringify(props.filters)} {...props} />
@@ -52,29 +89,118 @@ export function SubscriptionComparison(props: Props) {
   );
 }
 
-function Calculator({ filters, labels, onUnauthorized }: Props) {
+// Wake at business midnight or when a suspended page becomes active.
+// The query depends on the resolved interval, so a normal day change
+// inside the same renewal cycle does not start another read.
+function useBusinessToday(offset: number, trackDay: boolean) {
+  const [today, setToday] = useState(() => dayStart(Date.now() / 1000, offset));
+  useEffect(() => {
+    if (!trackDay) return;
+    const sync = () => setToday(dayStart(Date.now() / 1000, offset));
+    const timer = setTimeout(
+      sync,
+      Math.max(0, (today + 86400) * 1000 - Date.now()),
+    );
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    window.addEventListener("pageshow", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("pageshow", sync);
+    };
+  }, [today, offset, trackDay]);
+  return [today, setToday] as const;
+}
+
+function Calculator({
+  compact,
+  standalone,
+  filters,
+  labels,
+  onUnauthorized,
+}: Props) {
   const [preferences, setPreferences] = useState(loadComparisonPreferences);
-  const [windowMode, setWindowMode] = useState<"filtered" | "cycle">(
-    "filtered",
-  );
+  const [localMode, setLocalMode] = useState<WindowMode>("filtered");
+  const windowMode = standalone?.mode ?? localMode;
+  // Preserve a manual click if the browser suspended our midnight timer.
+  const [requestedCycle, setRequestedCycle] = useState<number | null>(null);
+  function setWindowMode(mode: WindowMode) {
+    setRequestedCycle(null);
+    (standalone?.setMode ?? setLocalMode)(mode);
+  }
+
   const [overrides, setOverrides] = useState<Record<string, RateInputs>>({});
   const [selectedModel, setSelectedModel] = useState<string | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
-  const [dimension, setDimension] = useState<"model" | "key">("model");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
-
+  const [settings, setSettings] = useState(false);
   const fee = readFee(preferences.fee);
   const days = readCycle(preferences.cycleDays);
   const renewalDay = readCycle(preferences.renewalDay);
   const offset = filters.offsetMinutes ?? 0;
+  const trackDay =
+    !!standalone || (!compact && preferences.cycleMode === "monthly");
+  const [today, setToday] = useBusinessToday(offset, trackDay);
   const cycle =
     preferences.cycleMode === "monthly" && renewalDay !== null
-      ? monthlyCycle(Math.floor(Date.now() / 1000), renewalDay, offset)
+      ? monthlyCycle(today, renewalDay, offset)
       : null;
-  const window = windowMode === "cycle" && cycle ? cycle : filters.window;
+  const range =
+    windowMode === "cycle" && cycle
+      ? cycle
+      : standalone
+        ? {
+            start: today - (standalone.days - 1) * 86400,
+            end: today + 86400,
+          }
+        : filters.window;
+  const client = useQueryClient();
+  const queryKey = [
+    "cost-report",
+    windowMode,
+    standalone ? range : { ...filters, window: range },
+  ];
+  const query = useQuery({
+    queryKey,
+    enabled:
+      !!standalone ||
+      (windowMode === "cycle" && requestedCycle === range.start),
+    queryFn: ({ signal }) =>
+      fetchCostReport({ ...filters, window: range }, signal),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const loading = query.isFetching;
+  const report = loading || query.isError ? null : query.data;
+  const failure = query.error;
+  useEffect(() => {
+    if (failure instanceof ManagementError && failure.status === 401)
+      onUnauthorized();
+  }, [failure, onUnauthorized]);
+  const error =
+    !failure || loading
+      ? ""
+      : failure instanceof ManagementError && failure.status === 429
+        ? "用量查询正忙或超过处理上限。请稍后重试或缩小范围。"
+        : "费用分析暂不可用，请稍后重试。";
+  function cancel() {
+    void client.cancelQueries({ queryKey, exact: true });
+  }
+  function run() {
+    const current = dayStart(Date.now() / 1000, offset);
+    if (current !== today) {
+      setToday(current);
+      if (windowMode === "cycle" && cycle && renewalDay !== null) {
+        const next = monthlyCycle(current, renewalDay, offset);
+        if (next.start !== cycle.start) {
+          if (!standalone) setRequestedCycle(next.start);
+          return;
+        }
+      } else if (standalone) return;
+    }
+    void query.refetch();
+  }
 
   function changePlan(patch: Partial<typeof comparisonDefaults>) {
     const next = { ...preferences, ...patch };
@@ -83,10 +209,12 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
       windowMode === "cycle" &&
       (patch.cycleMode !== undefined || patch.renewalDay !== undefined)
     ) {
-      cancel();
-      setReport(null);
-      setError("");
-      if (next.cycleMode === "fixed" || readCycle(next.renewalDay) === null)
+      setRequestedCycle(null);
+      if (
+        standalone ||
+        next.cycleMode === "fixed" ||
+        readCycle(next.renewalDay) === null
+      )
         setWindowMode("filtered");
     }
     if (
@@ -95,43 +223,6 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
       readCycle(next.renewalDay) !== null
     )
       saveComparisonPreferences(next);
-  }
-
-  function cancel() {
-    active.current?.abort();
-    active.current = null;
-    setLoading(false);
-  }
-
-  async function run() {
-    if (active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setError("");
-    setReport(null);
-    setLoading(true);
-    try {
-      const result = await fetchCostReport(
-        { ...filters, window },
-        controller.signal,
-      );
-      if (!controller.signal.aborted) setReport(result);
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      if (error instanceof ManagementError && error.status === 401)
-        onUnauthorized();
-      else
-        setError(
-          error instanceof ManagementError && error.status === 429
-            ? "用量查询正忙或超过处理上限。请稍后重试或缩小范围。"
-            : "费用分析暂不可用，请稍后重试。",
-        );
-    } finally {
-      if (active.current === controller) {
-        active.current = null;
-        setLoading(false);
-      }
-    }
   }
 
   const fraction = report
@@ -217,106 +308,209 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
       ? null
       : compareCost(customApi, fee, fraction);
 
-  return (
-    <Stack gap="sm">
-      <Text size="sm">
-        分析范围 {businessDate(window.start, offset)} 至{" "}
-        {businessDate(window.end - 1, offset)}
-        （业务日）。填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
-      </Text>
-      <Group align="end">
-        <TextInput
-          label="套餐月费（美元）"
-          size="xs"
-          inputMode="decimal"
-          value={preferences.fee}
-          onChange={(e) => changePlan({ fee: e.currentTarget.value })}
-          error={
-            fee === null ? "请输入正数，最多 7 位整数和 6 位小数" : undefined
-          }
-        />
-        <Select
-          label="续费方式"
-          size="xs"
-          allowDeselect={false}
-          value={preferences.cycleMode}
-          onChange={(value) =>
-            changePlan({ cycleMode: value === "monthly" ? "monthly" : "fixed" })
-          }
-          data={[
-            { value: "fixed", label: "固定天数" },
-            { value: "monthly", label: "每月指定日" },
-          ]}
-        />
-        {preferences.cycleMode === "monthly" ? (
-          <TextInput
-            label="每月续费日"
-            size="xs"
-            inputMode="numeric"
-            value={preferences.renewalDay}
-            onChange={(e) => changePlan({ renewalDay: e.currentTarget.value })}
-            error={renewalDay === null ? "请输入 1 至 31 的整数" : undefined}
-          />
-        ) : (
-          <TextInput
-            label="续费周期（天）"
-            size="xs"
-            inputMode="numeric"
-            value={preferences.cycleDays}
-            onChange={(e) => changePlan({ cycleDays: e.currentTarget.value })}
-            error={days === null ? "请输入 1 至 31 的整数" : undefined}
-          />
-        )}
-        <Button
-          size="xs"
-          variant="subtle"
-          onClick={() => {
-            saveComparisonPreferences();
-            setPreferences(comparisonDefaults);
-            if (windowMode === "cycle") {
-              cancel();
-              setWindowMode("filtered");
-              setReport(null);
-              setError("");
-            }
-          }}
-        >
-          重置套餐偏好
-        </Button>
-        {loading ? (
-          <Button size="xs" variant="light" onClick={cancel}>
-            取消分析
-          </Button>
-        ) : (
-          <Button size="xs" onClick={run}>
-            {report ? "重新分析" : "分析用量"}
-          </Button>
-        )}
-      </Group>
-      {cycle && (
-        <Group>
-          <Text size="xs" c="dimmed">
-            当前续费周期 {businessDate(cycle.start, offset)} 至{" "}
-            {businessDate(cycle.end, offset)} 零时
-            {" · "}
-            {timezone(offset)} · 短月在月底续费
-          </Text>
-          <Button
-            size="compact-xs"
-            variant="light"
-            onClick={() => {
-              cancel();
-              setReport(null);
-              setError("");
-              setWindowMode(windowMode === "cycle" ? "filtered" : "cycle");
-            }}
-          >
-            {windowMode === "cycle" ? "使用页面日期范围" : "使用当前续费周期"}
-          </Button>
-          {windowMode === "cycle" && (
-            <Text size="xs">分析范围已切换至当前续费周期。</Text>
+  const action = loading ? (
+    <Button size="xs" variant="light" onClick={cancel}>
+      取消分析
+    </Button>
+  ) : (
+    <Button size="xs" onClick={run}>
+      {report ? "重新分析" : "分析用量"}
+    </Button>
+  );
+  const period =
+    preferences.cycleMode === "monthly"
+      ? "每月 " + preferences.renewalDay + " 日续费"
+      : preferences.cycleDays + " 天";
+  const preferencesText =
+    (fee === null ? "待设置" : usd.format(fee)) + " / " + period;
+  if (compact)
+    return (
+      <Paper withBorder radius="md" p="md">
+        <Stack gap="sm">
+          <Group justify="space-between" gap="xs">
+            <Group gap="xs">
+              <IconCoins size={19} />
+              <Text fw={600}>套餐价值</Text>
+              <Text size="xs" c="dimmed">
+                近 7 天
+              </Text>
+            </Group>
+            <Group gap="xs">
+              {action}
+              <Button
+                component={Link}
+                to="/costs"
+                size="xs"
+                variant="subtle"
+                rightSection={<IconArrowRight size={14} />}
+              >
+                查看详情
+              </Button>
+            </Group>
+          </Group>
+          {error && (
+            <Text role="alert" c="red" size="sm">
+              {error}
+            </Text>
           )}
+          {report && totals && (
+            <>
+              {!totals.admitted ? (
+                <Text size="sm">暂无准入记录</Text>
+              ) : (
+                <>
+                  {(sampleOnly || windowHasUnlocatedUsage) && (
+                    <Text size="xs" c="orange">
+                      {windowHasUnlocatedUsage
+                        ? "部分记录无法定位，不做整体比较"
+                        : "仅已计入文本样本参考"}{" "}
+                      · {totals.priced} / {totals.admitted} 条
+                    </Text>
+                  )}
+                  <CostVisuals
+                    compact
+                    totals={totals}
+                    comparison={defaultComparison}
+                    plan={plan}
+                    partial={sampleOnly}
+                  />
+                </>
+              )}
+            </>
+          )}
+          <Text size="xs" c="dimmed">
+            按 {preferencesText} 估算
+            {report
+              ? " · 截至 " + businessTime(report.endUnixSeconds, offset)
+              : " · 分析后可查看与 API 的费用差额"}
+          </Text>
+        </Stack>
+      </Paper>
+    );
+  return (
+    <Stack gap="md">
+      {standalone && (
+        <Group justify="space-between" gap="xs">
+          <Text size="sm" c="dimmed">
+            {businessDate(range.start, offset)} 至{" "}
+            {businessDate(range.end - 1, offset)} · {timezone(offset)} ·{" "}
+            {preferencesText}
+          </Text>
+          <Group gap="xs">
+            <Button
+              size="xs"
+              variant="default"
+              aria-expanded={settings}
+              leftSection={<IconAdjustments size={15} />}
+              onClick={() => setSettings(!settings)}
+            >
+              套餐设置
+            </Button>
+            {action}
+          </Group>
         </Group>
+      )}
+      {(!standalone || settings) && (
+        <Stack gap="sm">
+          <Text size="sm">
+            分析范围 {businessDate(range.start, offset)} 至{" "}
+            {businessDate(range.end - 1, offset)}
+            （业务日）。填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
+          </Text>
+          <Group align="end">
+            <TextInput
+              label="套餐月费（美元）"
+              size="xs"
+              inputMode="decimal"
+              value={preferences.fee}
+              onChange={(e) => changePlan({ fee: e.currentTarget.value })}
+              error={
+                fee === null
+                  ? "请输入正数，最多 7 位整数和 6 位小数"
+                  : undefined
+              }
+            />
+            <Select
+              label="续费方式"
+              size="xs"
+              allowDeselect={false}
+              value={preferences.cycleMode}
+              onChange={(value) =>
+                changePlan({
+                  cycleMode: value === "monthly" ? "monthly" : "fixed",
+                })
+              }
+              data={[
+                { value: "fixed", label: "固定天数" },
+                { value: "monthly", label: "每月指定日" },
+              ]}
+            />
+            {preferences.cycleMode === "monthly" ? (
+              <TextInput
+                label="每月续费日"
+                size="xs"
+                inputMode="numeric"
+                value={preferences.renewalDay}
+                onChange={(e) =>
+                  changePlan({ renewalDay: e.currentTarget.value })
+                }
+                error={
+                  renewalDay === null ? "请输入 1 至 31 的整数" : undefined
+                }
+              />
+            ) : (
+              <TextInput
+                label="续费周期（天）"
+                size="xs"
+                inputMode="numeric"
+                value={preferences.cycleDays}
+                onChange={(e) =>
+                  changePlan({ cycleDays: e.currentTarget.value })
+                }
+                error={days === null ? "请输入 1 至 31 的整数" : undefined}
+              />
+            )}
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={() => {
+                saveComparisonPreferences();
+                setPreferences(comparisonDefaults);
+                if (windowMode === "cycle") {
+                  setWindowMode("filtered");
+                }
+              }}
+            >
+              重置套餐偏好
+            </Button>
+            {!standalone && action}{" "}
+          </Group>
+          {cycle && (
+            <Group>
+              <Text size="xs" c="dimmed">
+                当前续费周期 {businessDate(cycle.start, offset)} 至{" "}
+                {businessDate(cycle.end, offset)} 零时
+                {" · "}
+                {timezone(offset)} · 短月在月底续费
+              </Text>
+              <Button
+                size="compact-xs"
+                variant="light"
+                onClick={() => {
+                  setToday(dayStart(Date.now() / 1000, offset));
+                  setWindowMode(windowMode === "cycle" ? "filtered" : "cycle");
+                }}
+              >
+                {windowMode === "cycle"
+                  ? "使用页面日期范围"
+                  : "使用当前续费周期"}
+              </Button>
+              {windowMode === "cycle" && (
+                <Text size="xs">分析范围已切换至当前续费周期。</Text>
+              )}
+            </Group>
+          )}
+        </Stack>
       )}
       {error && (
         <Text role="alert" c="red" size="sm">
@@ -325,14 +519,6 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
       )}
       {report && totals && (
         <>
-          <Text size="sm" role="status">
-            可试算 {totals.priced.toLocaleString()} /{" "}
-            {totals.admitted.toLocaleString()} 条准入记录
-            {" · "}长上下文 {totals.longContext.toLocaleString()}
-            {" · "}标准 {totals.standard.toLocaleString()}
-            {" · "}Fast {totals.fast.toLocaleString()}
-            {" · "}Ultrafast {totals.ultrafast.toLocaleString()}
-          </Text>
           {(gaps.length > 0 ||
             report.archived ||
             report.historicalWithoutTime) && (
@@ -359,118 +545,59 @@ function Calculator({ filters, labels, onUnauthorized }: Props) {
           {!totals.admitted && (
             <Text size="sm">这个范围内没有可分析的准入记录。</Text>
           )}
-          <SimpleGrid cols={{ base: 2, lg: 4 }}>
-            {[
-              [
-                "默认费率 API 等值费用",
-                totals.priced ? money(totals.apiPicos) : "—",
-              ],
-              ["同期套餐成本", plan === null ? "—" : usd.format(plan)],
-              [
-                "长上下文额外费用",
-                totals.priced ? money(totals.longContextPremiumPicos) : "—",
-              ],
-              [
-                "缓存命中节省",
-                totals.priced ? money(totals.cacheReadSavingsPicos) : "—",
-              ],
-            ].map(([label, value]) => (
-              <div key={label}>
-                <Text size="xs" c="dimmed">
-                  {label}
-                </Text>
-                <Text fw={600}>{value}</Text>
-              </div>
-            ))}
-          </SimpleGrid>
-          {defaultComparison && (
-            <ComparisonFigures
+          {standalone ? (
+            <CostVisuals
+              totals={totals}
               comparison={defaultComparison}
-              reference={sampleOnly}
+              plan={plan}
+              partial={sampleOnly || !!windowHasUnlocatedUsage}
             />
-          )}
-          {totals.priced > 0 && (
-            <Text size="sm">
-              普通输入 {money(totals.ordinaryPicos)} · 缓存读取{" "}
-              {money(totals.cacheReadPicos)}
-              {" · "}已观测缓存写入 {money(totals.cacheWritePicos)}
-              （比普通输入多 {money(totals.cacheWritePremiumPicos)}）{" · "}输出{" "}
-              {money(totals.outputPicos)}
-              {" · "}写入 Token 30 分钟{" "}
-              {BigInt(totals.write30mTokens).toLocaleString()} / 12 小时{" "}
-              {BigInt(totals.write12hTokens).toLocaleString()}
-            </Text>
+          ) : (
+            <>
+              <SimpleGrid cols={{ base: 2, lg: 4 }}>
+                {[
+                  [
+                    "默认费率 API 等值费用",
+                    totals.priced ? money(totals.apiPicos) : "—",
+                  ],
+                  ["同期套餐成本", plan === null ? "—" : usd.format(plan)],
+                  [
+                    "长上下文额外费用",
+                    totals.priced ? money(totals.longContextPremiumPicos) : "—",
+                  ],
+                  [
+                    "缓存命中节省",
+                    totals.priced ? money(totals.cacheReadSavingsPicos) : "—",
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label}>
+                    <Text size="xs" c="dimmed">
+                      {label}
+                    </Text>
+                    <Text fw={600}>{value}</Text>
+                  </div>
+                ))}
+              </SimpleGrid>
+              {defaultComparison && (
+                <ComparisonFigures
+                  comparison={defaultComparison}
+                  reference={sampleOnly}
+                />
+              )}
+              <CostEvidence totals={totals} />{" "}
+            </>
           )}
           {totals.admitted > 0 && (
-            <>
-              <Select
-                label="费用分组"
-                size="xs"
-                allowDeselect={false}
-                value={dimension}
-                data={[
-                  { value: "model", label: "按模型" },
-                  { value: "key", label: "按 Key" },
-                ]}
-                onChange={(value) =>
-                  setDimension(value === "key" ? "key" : "model")
-                }
-              />
-              <Table.ScrollContainer minWidth={580}>
-                <Table>
-                  <Table.Thead>
-                    <Table.Tr>
-                      <Table.Th>
-                        {dimension === "model" ? "模型" : "Key"}
-                      </Table.Th>
-                      <Table.Th>覆盖 / 准入</Table.Th>
-                      <Table.Th>API 等值</Table.Th>
-                      <Table.Th>缓存命中节省</Table.Th>
-                      <Table.Th>缓存写入费用</Table.Th>
-                    </Table.Tr>
-                  </Table.Thead>
-                  <Table.Tbody>
-                    {(dimension === "model" ? report.byModel : report.byKey)
-                      .slice()
-                      .sort(
-                        (a, b) =>
-                          amount(b.totals.apiPicos) - amount(a.totals.apiPicos),
-                      )
-                      .map(({ name, totals }) => (
-                        <Table.Tr key={name ?? ""}>
-                          <Table.Td>
-                            {name && dimension === "key"
-                              ? (labels?.get(name) ?? name)
-                              : (name ?? "未记录")}
-                            {coverage(totals).length > 0 && (
-                              <Text size="xs" c="dimmed">
-                                {coverage(totals).join(" · ")}
-                              </Text>
-                            )}
-                          </Table.Td>
-                          <Table.Td>
-                            {totals.priced.toLocaleString()} /{" "}
-                            {totals.admitted.toLocaleString()}
-                          </Table.Td>
-                          <Table.Td>
-                            {totals.priced ? money(totals.apiPicos) : "—"}
-                          </Table.Td>
-                          <Table.Td>
-                            {totals.priced
-                              ? money(totals.cacheReadSavingsPicos)
-                              : "—"}
-                          </Table.Td>
-                          <Table.Td>
-                            {totals.priced
-                              ? money(totals.cacheWritePicos)
-                              : "—"}
-                          </Table.Td>
-                        </Table.Tr>
-                      ))}
-                  </Table.Tbody>
-                </Table>
-              </Table.ScrollContainer>
-            </>
+            <CostDetails
+              report={report}
+              labels={labels}
+              standalone={!!standalone}
+            />
+          )}
+          {standalone && (
+            <UsageDisclosure title="计价依据与请求覆盖" lazy>
+              <CostEvidence totals={totals} />{" "}
+            </UsageDisclosure>
           )}
           {editing && inputs && (
             <UsageDisclosure title="自定义模型单价" lazy>
@@ -601,5 +728,124 @@ function coverage(totals: CostTotals) {
     ] as const
   ).flatMap(([label, count]) =>
     count ? [label + " " + count.toLocaleString()] : [],
+  );
+}
+
+function Share({ part, total }: { part: number; total: number }) {
+  if (!total) return <>—</>;
+  const percent = (100 * part) / total;
+  return (
+    <Group gap="sm" wrap="nowrap">
+      <Progress w={80} size={6} color="indigo.4" value={percent} />
+      <Text size="sm">{percent.toFixed(1)}%</Text>
+    </Group>
+  );
+}
+
+function CostEvidence({ totals }: { totals: CostTotals }) {
+  return (
+    <>
+      {" "}
+      <Text size="sm" role="status">
+        可试算 {totals.priced.toLocaleString()} /{" "}
+        {totals.admitted.toLocaleString()} 条准入记录
+        {" · "}长上下文 {totals.longContext.toLocaleString()}
+        {" · "}标准 {totals.standard.toLocaleString()}
+        {" · "}Fast {totals.fast.toLocaleString()}
+        {" · "}Ultrafast {totals.ultrafast.toLocaleString()}
+      </Text>
+      {totals.priced > 0 && (
+        <Text size="sm">
+          普通输入 {money(totals.ordinaryPicos)} · 缓存读取{" "}
+          {money(totals.cacheReadPicos)}
+          {" · "}已观测缓存写入 {money(totals.cacheWritePicos)}
+          （比普通输入多 {money(totals.cacheWritePremiumPicos)}）{" · "}
+          输出 {money(totals.outputPicos)}
+          {" · "}写入 Token 30 分钟{" "}
+          {BigInt(totals.write30mTokens).toLocaleString()} / 12 小时{" "}
+          {BigInt(totals.write12hTokens).toLocaleString()}
+        </Text>
+      )}
+    </>
+  );
+}
+function CostDetails({
+  report,
+  labels,
+  standalone,
+}: Pick<Props, "labels"> & { report: Report; standalone: boolean }) {
+  const [dimension, setDimension] = useState<"model" | "key">("model");
+  return (
+    <Paper withBorder={standalone} p={standalone ? "lg" : 0} radius="md">
+      <Group justify="space-between" mb="sm">
+        <Title order={3}>费用明细</Title>
+        <SegmentedControl
+          aria-label="费用分组"
+          size="xs"
+          value={dimension}
+          data={[
+            { value: "model", label: "按模型" },
+            { value: "key", label: "按 Key" },
+          ]}
+          onChange={(value) => setDimension(value === "key" ? "key" : "model")}
+        />
+      </Group>
+      <div className={styles.details}>
+        <Table>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{dimension === "model" ? "模型" : "Key"}</Table.Th>
+              <Table.Th>覆盖 / 准入</Table.Th>
+              <Table.Th>API 等值</Table.Th>
+              {standalone && <Table.Th>费用占比</Table.Th>}
+              <Table.Th>缓存命中节省</Table.Th>
+              <Table.Th>缓存写入费用</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {(dimension === "model" ? report.byModel : report.byKey)
+              .slice()
+              .sort(
+                (a, b) => amount(b.totals.apiPicos) - amount(a.totals.apiPicos),
+              )
+              .map(({ name, totals }) => (
+                <Table.Tr key={name ?? ""}>
+                  <Table.Td>
+                    {name && dimension === "key"
+                      ? (labels?.get(name) ?? name)
+                      : (name ?? "未记录")}
+                    {coverage(totals).length > 0 && (
+                      <Text size="xs" c="dimmed">
+                        {coverage(totals).join(" · ")}
+                      </Text>
+                    )}
+                  </Table.Td>
+                  <Table.Td data-label="覆盖 / 准入">
+                    {totals.priced.toLocaleString()} /{" "}
+                    {totals.admitted.toLocaleString()}
+                  </Table.Td>
+                  <Table.Td data-label="API 等值">
+                    {totals.priced ? money(totals.apiPicos) : "—"}
+                  </Table.Td>
+                  {standalone && (
+                    <Table.Td data-label="费用占比">
+                      <Share
+                        part={amount(totals.apiPicos)}
+                        total={amount(report.totals.apiPicos)}
+                      />
+                    </Table.Td>
+                  )}
+                  <Table.Td data-label="缓存命中节省">
+                    {totals.priced ? money(totals.cacheReadSavingsPicos) : "—"}
+                  </Table.Td>
+                  <Table.Td data-label="缓存写入费用">
+                    {totals.priced ? money(totals.cacheWritePicos) : "—"}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+          </Table.Tbody>
+        </Table>
+      </div>
+    </Paper>
   );
 }

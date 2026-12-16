@@ -366,6 +366,7 @@ export function ActivityOverview({
           )}
           {keyReport && !oldWindow && !keySummary.isError && !masked && (
             <SubscriptionComparison
+              compact
               filters={{
                 ...defaults(keyReport.businessDay.offsetMinutes),
                 offsetMinutes: keyReport.businessDay.offsetMinutes,

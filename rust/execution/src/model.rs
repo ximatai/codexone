@@ -51,6 +51,7 @@ pub struct AuthenticatedKey {
     pub(crate) principal: String,
     pub(crate) revision: i64,
     pub(crate) fast_mode: bool,
+    pub(crate) cli_usage: Option<codexone_governance::CliUsage>,
     pub(crate) scope: KeyScope,
 }
 
@@ -72,6 +73,10 @@ impl AuthenticatedKey {
     }
     pub fn revision(&self) -> i64 {
         self.revision
+    }
+
+    pub fn cli_usage(&self) -> Option<codexone_governance::CliUsage> {
+        self.cli_usage
     }
 
     pub fn fast_mode(&self) -> bool {

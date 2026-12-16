@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Actual fixed-version client + actual trial serializer; isolated, synthetic, loopback only."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
 import os
@@ -16,8 +16,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from client_ws_edge import observe_edge
 from trial_provider import Handler, Server, TEXT, response_events
-from verify_protocol import TOKEN, start, stop
+from verify_protocol import LoopbackHTTPServer, TOKEN, start, stop
 
 MODEL='gpt-6.1-sol'
 LITE_KEY='ws_request_header_x_openai_internal_codex_responses_lite'
@@ -35,6 +36,10 @@ def declarations(document):
             result.extend((tool['name'],child) for child in tool['tools'])
         else:result.append((None,tool))
     return result
+
+
+class TrialServer(Server):
+    server_bind = LoopbackHTTPServer.server_bind
 
 
 class ObservedTrial(Handler):
@@ -174,7 +179,7 @@ def fallback_edge(port, prefix, enabled):
                 self.end_headers()
                 self.wfile.write(data)
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), Edge) as edge:
+    with LoopbackHTTPServer(('127.0.0.1', 0), Edge) as edge:
         worker = threading.Thread(target=edge.serve_forever)
         worker.start()
         try:
@@ -185,7 +190,7 @@ def fallback_edge(port, prefix, enabled):
 
 
 @contextmanager
-def app_server(codex, work, env):
+def app_server(codex, work, env, *, start_thread=True):
     with subprocess.Popen([codex, 'app-server', '--listen', 'stdio://'], cwd=work, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True) as client:
@@ -239,8 +244,10 @@ def app_server(codex, work, env):
         try:
             request('initialize', dict(clientInfo=dict(name='synthetic-test', version='1')), 1)
             send('initialized', {})
-            thread = request('thread/start', dict(ephemeral=True, sandbox='read-only',
-                             approvalPolicy='never'), 2)['thread']['id']
+            thread = None
+            if start_thread:
+                thread = request('thread/start', dict(ephemeral=True, sandbox='read-only',
+                                 approvalPolicy='never'), 2)['thread']['id']
             yield thread, request, until, replies
         finally:
             client.terminate()
@@ -250,6 +257,56 @@ def app_server(codex, work, env):
                 client.kill()
                 client.wait(timeout=5)
             reader.join(5)
+
+
+def verify_spend(binary, codex):
+    """Exercise the CLI's rate limit parser without opening a turn or dispatching upstream."""
+    from verify_admin import document, request, running_admin
+    from verify_keys import ADMIN, LIMITS
+
+    with running_admin(binary) as f:
+        def admin(method, path, body, status=200):
+            return document(request(f.ports['admin'], method, path, body,
+                                    headers={'Authorization': 'Bearer ' + ADMIN}), status)
+
+        created = admin('POST', '/api/keys', dict(principal='synthetic', models=None, limits=LIMITS), 201)
+        key = created['key']
+        f.secrets.append(created['secret'])
+        home, work = f.root / 'client', f.root / 'work'
+        home.mkdir(mode=0o700)
+        work.mkdir()
+        origin = f"http://127.0.0.1:{f.ports['data']}"
+        (home / 'config.toml').write_text(f'''model_provider = "codexone"
+model = "{MODEL}"
+[model_providers.codexone]
+name = "openai"
+base_url = "{origin}/backend-api/codex"
+usage_url = "{origin}/v1/usage/me"
+wire_api = "responses"
+supports_websockets = false
+env_key = "CODEXONE_API_KEY"
+requires_openai_auth = false
+http_headers = {{ "x-openai-actor-authorization" = "codexone" }}
+[analytics]
+enabled = false
+[feedback]
+enabled = false
+''')
+        env = dict(PATH=os.defpath, HOME=str(home), CODEX_HOME=str(home), OTEL_SDK_DISABLED='true',
+                   CODEXONE_API_KEY=created['secret'])
+        for cents, expected in [(125, '1.25'), (None, 'unlimited')]:
+            key = admin('PUT', '/api/keys/' + key['id'] + '/cli-usage',
+                        dict(revision=key['revision'], enabled=True, monthlyBudgetCents=cents))['key']
+            with app_server(codex, work, env, start_thread=False) as (_, rpc, _, _):
+                limits = rpc('account/rateLimits/read', {}, 2)['rateLimits']
+                limit = limits['individualLimit']
+                assert limit['unit'] == 'usd' and limit['used'] == '0.00'
+                assert limit['limit'] == expected and limit['remainingPercent'] == 100
+                assert limits['spendControlReached'] is False
+        assert f.provider.calls == 0
+        with closing(sqlite3.connect(f.root / 'state/core.sqlite')) as db:
+            assert db.execute('SELECT COUNT(*) FROM attempts').fetchone() == (0,)
+        print('PASS: CLI monthly USD estimate with and without a budget, no upstream calls or attempts')
 
 
 def start_turn(request, thread, prompt, request_id):
@@ -277,7 +334,7 @@ def run(args,codex,transport,catalog,scenario,prefix):
     profile = dict(baseInstructions='Synthetic isolated connectivity and tool test. Follow only the synthetic user request.')
     if args.effort:
         profile.update(reasoningEfforts=['low','max','ultra','persistent'], defaultReasoningEffort='low')
-    server=Server(('127.0.0.1',0),[model])
+    server=TrialServer(('127.0.0.1',0),[model])
     if transport == 'session-fallback':
         server.RequestHandlerClass = FallbackTrial
         server.fallback_history = []
@@ -295,7 +352,9 @@ def run(args,codex,transport,catalog,scenario,prefix):
             config.chmod(0o600)
             process,ports=start(str(args.binary.resolve()),config,root)
             try:
-                with fallback_edge(ports['data'], prefix, transport=='session-fallback') as (client_port, wire):
+                native = (observe_edge(ports['data'], prefix=prefix) if transport == 'native'
+                          else nullcontext((ports['data'], None)))
+                with native as (port, creates), fallback_edge(port, prefix, transport=='session-fallback') as (client_port, wire):
                     settings='[features]\napi_key_model_discovery = true\n' if catalog else ''
                     if args.effort:
                         settings = f'model_reasoning_effort = "{args.effort}"\n' + settings
@@ -334,6 +393,7 @@ enabled = false
                             prompt='Return the synthetic connectivity sentence. Do not use tools.' if scenario=='text' else 'Use clock.sleep once for 1 millisecond if available, otherwise exec_command once to print synthetic-tool-success, then return the synthetic connectivity sentence.'
                             command=[codex,'exec','--skip-git-repo-check','--json','--sandbox','read-only']
                             if thread_id:command+=['resume',thread_id]
+                            first = len(creates) if creates is not None else 0
                             result=subprocess.run(command+[prompt],cwd=work,env=env,capture_output=True,timeout=45)
                             events=[]
                             for line in result.stdout.splitlines():
@@ -343,12 +403,19 @@ enabled = false
                             errors=[e for e in events if e.get('type') in ('error','turn.failed')]
                             assert result.returncode==0 and not errors and 'turn.completed' in kinds, {'transport':transport,'catalog':catalog,'scenario':scenario,'turn':index,'exit':result.returncode,'events':kinds,'upstreamCalls':server.sequence}
                             assert TEXT.encode() in result.stdout, 'Actual trial response was not consumed'
+                            if creates is not None:
+                                # Startup prewarm is best effort. Each exec may send
+                                # one generate=false before its actual requests.
+                                frames = creates[first:]
+                                expected = [False] * {'text': 1, 'tools': 2, 'compact': 3}[scenario]
+                                assert frames in (expected, [True]+expected), ('Unexpected native create sequence', frames)
                             if not thread_id:thread_id=next(e['thread_id'] for e in events if e.get('type')=='thread.started')
                     observed=list(server.observed)
                     generated=[r for r in observed if not r['warmup'] and not r['compaction']]
                     assert len(generated)==(3 if scenario=='text' else 2), {'reason':'Repeated or skipped generation','observed':observed}
                     assert all(r['wire']==('POST' if transport in ('http','fallback','session-fallback') else 'GET') for r in observed), 'Unexpected transport fallback'
-                    assert sum(r['warmup'] for r in observed)==(turns if transport=='native' else 0), 'Native prewarm was skipped or repeated'
+                    expected = creates if creates is not None else [False] * len(observed)
+                    assert [r['warmup'] for r in observed] == expected, 'Gateway dropped, repeated or reordered a create'
                     if wire is not None:
                         history = []
                         for index, observed_history in enumerate(server.fallback_history):
@@ -390,13 +457,16 @@ def main():
     parser.add_argument('--effort',choices=['persistent','ultra'],help='Check aliases with the explicit synthetic Astra catalog and text scenario')
     parser.add_argument('--require-lite',action='store_true')
     parser.add_argument('--transport',choices=['http','bridge','native','fallback','session-fallback'])
-    parser.add_argument('--scenario',choices=['text','tools','compact'])
+    parser.add_argument('--scenario',choices=['text','tools','compact','spend'])
     parser.add_argument('--catalog',choices=['default','explicit'])
     args=parser.parse_args();codex=shutil.which(args.codex)
     assert codex, 'An explicit fixed-version client is required; never silently skip'
     version=subprocess.check_output([codex,'--version'],text=True,timeout=10).strip().split()[-1]
     assert version==args.expected_version, 'Client version differs from the acceptance version'
     print(json.dumps(dict(clientVersion=version,syntheticOnly=True)),flush=True)
+    if args.scenario == 'spend':
+        assert not (args.transport or args.catalog or args.effort or args.require_lite), 'Use --scenario spend alone'
+        return verify_spend(str(args.binary.resolve()), codex)
     if args.effort:
         assert args.catalog == 'explicit' and args.scenario == 'text' and args.transport in ('http','native')
     if args.transport == 'session-fallback':

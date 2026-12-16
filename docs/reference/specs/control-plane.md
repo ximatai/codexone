@@ -185,6 +185,14 @@ unknownReconciliation 返回 count、beforeUnixSeconds（两者同快照）、pe
 
 options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从可信配置 catalog.defaultReasoningEffort 或 upstream.default_reasoning_level 提取，不在线请求上游。明细表的“推理”列在准入行显示显式档位或“默认”，目录有值时显示“默认 · high”等，历史元数据缺失时显示“—”。拒绝行显示记录的档位，或“未提交”“无效”“未记录”。详情显示请求推理强度、请求服务档位和实际服务档位。实际档位报告 `fast` 或 `priority` 时显示 Fast，缺失时显示“未确认”。默认值仅说明当前目录设置。
 
+## 按 Key 开启 CLI 费用查询
+
+托管 Key 默认关闭。开启时列表和详情返回可选的 `cliUsage` 对象，`monthlyBudgetCents` 为 null 或 1 至 999999999 的整数美分。关闭时省略对象。它独立于 `policy.limits`，不影响准入和结算。设置接口为 `PUT /api/keys/:id/cli-usage`，必填 `revision`、布尔 `enabled` 和 `monthlyBudgetCents`，关闭时金额必须为 null。沿用管理认证、CSRF、修订冲突、归档只读、容量和审计约束，成功在同一事务中递增修订并写 `cli_usage` 事件。轮换密钥保留设置，旧凭证立即失效。离线恢复禁用全部 Key 时移除查询授权。
+
+管理台独立保存此设置。编辑中同时显示已保存的状态与未保存标识，底部提示可跳回 CLI 编辑区。保存或撤销 CLI 修改不提交下方名称与权限草稿。截图隐私模式不显示编辑器。接入向导仅对已开启且适用的 HTTPS 或回环 HTTP 入口添加同源 `usage_url`。不从管理地址推导数据地址。
+
+`GET /api/keys/options` 的 `supportsWebsockets` 表示网关按启动配置启用 WebSocket 接入。接入向导把此值写入 `supports_websockets`，兼容未返回字段的旧网关时沿用 true。该值不代表外部反向代理一定支持升级连接。费用查询独立使用 HTTP。
+
 ## 按 Key 请求 Fast
 
 托管 Key 的创建结果、列表和更新结果返回布尔字段 `fastMode`。现有记录缺失该字段时按关闭处理，新建默认关闭。修改使用 `PUT /api/keys/:id/fast-mode`，正文必填 `revision` 和布尔值 `fastMode`，沿用管理认证、Origin、CSRF、CAS 和普通审计容量。成功返回含新 revision 的 `key` 并记录 `fast_mode` 审计。过期 revision 返回 409 `revision_conflict`，归档 Key 拒绝修改。Key 的创建和策略更新保持原有请求体。
@@ -204,7 +212,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 管理目录的 `active` 项返回 `inputMicrosPerMillion` 和 `outputMicrosPerMillion`。管理员可通过 `PUT /api/models/rates` 提交 `model`、`revision` 和这两项费率。两项均为 0 到 500,000,000 的整数微美元／百万 Token。界面以美元／百万 Token 展示和编辑，最多六位小数。提交复用目录 revision 和事务内的并发检查，冲突返回 409，管理员重新核对后可提交。写入即时生效，模型保持启用，路由、权限、推理设置及模型资料保留。目录随核心库持久化，无 schema 变更。
 
-账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.177.4，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
+账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.178.0，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
 
 刷新候选后，已启用模型如有完整且不同的上游 profile，管理 DTO 的 active 项附可选 profileUpdate 预览。仅原发现账号可更新已绑定来源的模型；配置模型可由管理员选定的有效账号提供资料，更新沿用原有路由归属。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整、来源不匹配或失效的资料不能提交。沿用目录持久化和备份，无 schema 变更。
 
@@ -243,6 +251,9 @@ lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结�
 
 - `PUT /api/models/routing` 提交 revision、strategy 及 priority。可选策略为 `inherit`、`balanced`、`soonest_reset` 和 `priority`，最后一项要求非空、不重复的账号 ID 顺序，其他策略使用空数组。版本冲突返回 409。首次保存沿用目录接管规则，见[路由顺序](identity.md)。
 - `POST /api/models/preview` 提交 revision、key（仅 ID）、model、kind（text、vision 或 images），对话可选 effort。返回 selected、reason 和 candidates，候选包含 id、reason、active 与 until。被拒绝时没有选中项。仅模拟新请求，运行时负载、亲和和实际凭证准备均可能改变最终结果。
+- `GET /api/usage/model-evidence?key=...&model=...` 要求管理员会话、Key ID 与模型 ID。仅返回近 24 小时内同一 Key 和模型在各账号的最近成功和最近失败证据，见[计量范围](usage.md)。查询失败时保留独立的本次选路结果，禁止沿用上次历史。
+
+模型页从 Key 实际可见目录判断模型和档位交集，手动模拟指定档位的新文本请求。按账号分别呈现发现快照、选路原因、限流或退避截止时间与历史结果。未发现、证据缺失或短暂故障不会导致移除模型。隐私模式隐藏调用诊断，切换对象或关闭面板释放上次结果，不轮询、不探测上游。
 
 明细增加可空客户端、传输、分段耗时、连接及故障字段。`pageOnly=true` 仅返回 rows 和 nextCursor，供逐页导出。分布和性能拒绝游标、`rejectedOnly=true` 与 `pageOnly=true`，分页大小不影响样本。日统计增加最后一日的 `lastDayFirstToken`。见[计量范围](usage.md)。
 
