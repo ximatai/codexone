@@ -16,6 +16,17 @@ struct Sample {
     duration: i64,
 }
 
+fn drop_points(start: &Sample, end: &Sample) -> f64 {
+    let drop = start.remaining - end.remaining;
+    // Values come from 100 - used_percent. Absorb only rounding at that
+    // scale when testing and reporting the one-point minimum.
+    if (drop - 1.0).abs() <= 100.0 * f64::EPSILON {
+        1.0
+    } else {
+        drop
+    }
+}
+
 fn windows(
     samples: &[Sample],
     span: i64,
@@ -64,7 +75,7 @@ fn windows(
             .windows(2)
             .filter(|pair| pair[1].remaining < pair[0].remaining)
             .count();
-        if changes < 2 || range[0].remaining - range.last().unwrap().remaining < 1.0 {
+        if changes < 2 || drop_points(&range[0], range.last().unwrap()) < 1.0 {
             return Err("low_signal");
         }
     }
@@ -91,7 +102,7 @@ fn single_model(report: &Report) -> std::result::Result<&str, &'static str> {
 }
 
 fn interval(a: &Sample, b: &Sample, r: &Report) -> Value {
-    json!({"start":a.at,"end":b.at,"dropPoints":a.remaining-b.remaining,
+    json!({"start":a.at,"end":b.at,"dropPoints":drop_points(a,b),
         "apiPicos":r.totals.api_picos.to_string(),"requests":r.totals.admitted,
         "estimatedWrites":r.totals.missing_writes,"estimatedTier":r.totals.unreported_tier})
 }

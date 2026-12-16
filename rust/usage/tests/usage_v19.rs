@@ -1173,14 +1173,31 @@ async fn efficiency_uses_matching_account_and_anchors_and_rejects_ambiguous_comp
     assert_eq!(doc["current"]["dropPoints"], 12.0);
     assert_eq!(doc["current"]["start"], at - 3600);
     assert_eq!(doc["current"]["end"], at);
-    // A solitary percentage jump does not establish a rate, even when a
-    // shorter, overlapping window has more observations.
+    // A one-point change can straddle a binary exponent boundary.
     db.execute(
-        "UPDATE account_quota_cycle_samples SET remaining='78'
-         WHERE kind=1 AND at_epoch>? AND at_epoch<?",
+        "UPDATE account_quota_cycle_samples SET remaining=CASE
+            WHEN at_epoch=?1 THEN '64.6' WHEN at_epoch=?2 THEN '63.6' ELSE '64.1' END
+         WHERE kind=1 AND at_epoch>=?1",
         params![at - 3600, at],
     )
     .unwrap();
+    let exact = get(&usage, path).await;
+    assert_eq!(exact["state"], "ready", "{exact}");
+    assert_eq!(exact["current"]["dropPoints"], 1.0);
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining='63.600001' WHERE kind=1 AND at_epoch=?",
+        [at],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "low_signal");
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining=CASE WHEN at_epoch=? THEN '66' ELSE '78' END
+         WHERE kind=1 AND at_epoch>=?",
+        params![at, at - 3600],
+    )
+    .unwrap();
+    // A solitary percentage jump does not establish a rate, even when a
+    // shorter, overlapping window has more observations.
     assert_eq!(get(&usage, path).await["state"], "low_signal");
     db.execute(
         "UPDATE account_quota_cycle_samples SET remaining=cast(66+(?-at_epoch)/300 as text)
