@@ -163,6 +163,7 @@ impl Directory {
             &snapshot.active,
             self.image_models(),
             Some(snapshot.revision),
+            self.config.upstream_transport,
         )
     }
 

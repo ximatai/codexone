@@ -2718,6 +2718,7 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
         200
     );
     let options = manage("GET", "/api/keys/options", None).1;
+    assert_eq!(options["supportsWebsockets"], true);
     assert_eq!(options["catalogRevision"], 2);
     assert_eq!(options["models"], json!(["synth-alt"]));
     assert_eq!(
@@ -2825,6 +2826,10 @@ fn cli_spend_requires_current_data_bearer_without_upstream_or_admission() {
     let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     upstream.set_nonblocking(true).unwrap();
     let (mut gateway, data, admin) = launch(root, upstream.local_addr().unwrap().port());
+    assert_eq!(
+        request(admin, "GET", "/api/keys/options", Some(ADMIN), None).1["supportsWebsockets"],
+        false
+    );
     let (s, issued) = request(
         admin,
         "POST",

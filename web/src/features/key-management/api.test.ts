@@ -298,13 +298,11 @@ it("all combines both paginated scopes and rejects partial reads", async () => {
 });
 
 it("keeps CLI spending opt-in separate from admission limits", async () => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValue(
-      reply({
-        key: { ...key, revision: 8, cliUsage: { monthlyBudgetCents: null } },
-      }),
-    );
+  const fetch = vi.fn().mockResolvedValue(
+    reply({
+      key: { ...key, revision: 8, cliUsage: { monthlyBudgetCents: null } },
+    }),
+  );
   vi.stubGlobal("fetch", fetch);
   expect(parseKey(key).cliUsage).toBeUndefined();
   for (const cents of [undefined, -5, 1.5, 0, 1e9, "500"]) {

@@ -23,6 +23,7 @@ http_headers = { "x-openai-actor-authorization" = "codexone" }
 | 配置 | 作用 |
 |---|---|
 | `name = "openai"` | 客户端按官方 provider 处理，启用远程压缩与独立搜索 |
+| `supports_websockets` | 按网关的传输能力填写。纯 HTTP 网关应设为 `false`，避免 CLI 启动时尝试升级连接。配置向导会根据当前网关选择。 |
 | `env_key` | Key 通过环境变量传给网关；不需要也不应使用 ChatGPT 登录 |
 | `requires_openai_auth = false` | 必须为 false，否则下面的头失效 |
 | `http_headers` 中的 `x-openai-actor-authorization` | 客户端本地开关：有非空值才声明内置生图（`image_gen`）与独立搜索工具，值任意 |

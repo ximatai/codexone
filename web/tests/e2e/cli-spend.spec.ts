@@ -8,6 +8,15 @@ test("Key owner saves the CLI estimate separately and receives an eligible URL",
   await page.setViewportSize({ width: 390, height: 844 });
   const state = await reviewFixture(page);
   const key = state.keys[0];
+  await page.route("**/api/keys/options", (route) =>
+    route.fulfill({
+      json: {
+        models: ["synthetic-text"],
+        imageModels: [],
+        supportsWebsockets: false,
+      },
+    }),
+  );
   let update: unknown;
   await page.route("**/api/keys/*/cli-usage", async (route) => {
     update = route.request().postDataJSON();
@@ -38,6 +47,9 @@ test("Key owner saves the CLI estimate separately and receives an eligible URL",
       /usage_url = "https:\/\/gateway.example.invalid\/v1\/usage\/me"/,
     ),
   ).toBeVisible();
+  await expect(drawer.locator("pre")).toContainText(
+    "supports_websockets = false",
+  );
   await origin.fill("http://192.168.1.10:18080");
   await expect(drawer.getByText(/已省略 usage_url/)).toBeVisible();
   await expect(drawer.locator("pre")).not.toContainText("usage_url");

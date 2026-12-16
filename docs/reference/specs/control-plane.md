@@ -191,6 +191,8 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 管理台独立保存此设置，截图隐私模式不显示编辑器。接入向导仅对已开启且适用的 HTTPS 或回环 HTTP 入口添加同源 `usage_url`。不从管理地址推导数据地址。
 
+`GET /api/keys/options` 的 `supportsWebsockets` 表示网关按启动配置启用 WebSocket 接入。接入向导把此值写入 `supports_websockets`，兼容未返回字段的旧网关时沿用 true。该值不代表外部反向代理一定支持升级连接。费用查询独立使用 HTTP。
+
 ## 按 Key 请求 Fast
 
 托管 Key 的创建结果、列表和更新结果返回布尔字段 `fastMode`。现有记录缺失该字段时按关闭处理，新建默认关闭。修改使用 `PUT /api/keys/:id/fast-mode`，正文必填 `revision` 和布尔值 `fastMode`，沿用管理认证、Origin、CSRF、CAS 和普通审计容量。成功返回含新 revision 的 `key` 并记录 `fast_mode` 审计。过期 revision 返回 409 `revision_conflict`，归档 Key 拒绝修改。Key 的创建和策略更新保持原有请求体。

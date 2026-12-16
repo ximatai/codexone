@@ -469,7 +469,12 @@ export function KeyManagement() {
                     );
                   })()}
               </Stack>
-              <KeyTools item={detail} models={state.models} key={detail.id} />
+              <KeyTools
+                item={detail}
+                models={state.models}
+                supportsWebsockets={state.supportsWebsockets}
+                key={detail.id}
+              />
               <Switch
                 label="Fast"
                 aria-label="Fast"

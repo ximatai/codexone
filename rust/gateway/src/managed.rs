@@ -191,12 +191,7 @@ impl Managed {
         self.api
             .route(admin, request, || {
                 directory.map_or_else(
-                    || KeyOptions {
-                        models: self.options.models.clone(),
-                        image_models: self.options.image_models.clone(),
-                        reasoning_efforts: self.options.reasoning_efforts.clone(),
-                        catalog_revision: self.options.catalog_revision,
-                    },
+                    || self.options.clone(),
                     crate::model_directory::Directory::options,
                 )
             })

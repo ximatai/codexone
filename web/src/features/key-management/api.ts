@@ -42,6 +42,7 @@ export interface KeyDraft extends ImagePermissions {
   limits: KeyLimits;
 }
 export interface KeyOptions {
+  supportsWebsockets?: boolean;
   catalogRevision?: number;
   models: string[];
   imageModels: string[];
@@ -196,6 +197,9 @@ function parseCreated(value: unknown): KeyCreated {
 export async function fetchOptions(signal?: AbortSignal): Promise<KeyOptions> {
   const value = record(await request("/api/keys/options", { signal }));
   return {
+    ...(value.supportsWebsockets === undefined
+      ? {}
+      : { supportsWebsockets: boolean(value.supportsWebsockets) }),
     models: models(value.models, true),
     imageModels: models(value.imageModels ?? [], true),
     reasoningEfforts: effortRanges(value.reasoningEfforts ?? {}),

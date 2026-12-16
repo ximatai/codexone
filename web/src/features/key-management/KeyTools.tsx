@@ -20,8 +20,12 @@ import { defaults, fetchBreakdown } from "../usage/api";
 import { clients } from "../usage/diagnosis";
 import type { ManagedKey } from "./api";
 
-type Props = { item: ManagedKey; models: string[] };
-export function KeyTools({ item, models }: Props) {
+type Props = {
+  item: ManagedKey;
+  models: string[];
+  supportsWebsockets?: boolean;
+};
+export function KeyTools({ item, models, supportsWebsockets }: Props) {
   const masked = usePrivacyMask();
   const canConfigure =
     !masked &&
@@ -42,7 +46,13 @@ export function KeyTools({ item, models }: Props) {
           客户端配置向导
         </Accordion.Control>
         <Accordion.Panel>
-          {canConfigure && <Setup item={item} models={models} />}
+          {canConfigure && (
+            <Setup
+              item={item}
+              models={models}
+              supportsWebsockets={supportsWebsockets}
+            />
+          )}
         </Accordion.Panel>
       </Accordion.Item>
     </Accordion>
@@ -138,7 +148,10 @@ export function configuration(
   origin: string,
   model: string | null,
   effort?: string | null,
-  cliUsage = false,
+  {
+    cliUsage = false,
+    supportsWebsockets = true,
+  }: { cliUsage?: boolean; supportsWebsockets?: boolean } = {},
 ) {
   if (
     !model ||
@@ -187,13 +200,13 @@ export function configuration(
       ? ["usage_url = " + JSON.stringify(url.origin + "/v1/usage/me")]
       : []),
     'wire_api = "responses"',
-    "supports_websockets = true",
+    "supports_websockets = " + supportsWebsockets,
     'env_key = "CODEXONE_API_KEY"',
     "requires_openai_auth = false",
     'http_headers = { "x-openai-actor-authorization" = "codexone" }',
   ].join("\n");
 }
-function Setup({ item, models }: Props) {
+function Setup({ item, models, supportsWebsockets }: Props) {
   const allowed = models.filter(
     (name) => !item.models || item.models.includes(name),
   );
@@ -206,7 +219,7 @@ function Setup({ item, models }: Props) {
     origin,
     allowed.includes(model ?? "") ? model : null,
     effort,
-    !!item.cliUsage,
+    { cliUsage: !!item.cliUsage, supportsWebsockets },
   );
   if (!allowed.length)
     return (
@@ -263,6 +276,11 @@ function Setup({ item, models }: Props) {
           >
             {snippet}
           </Code>
+          {supportsWebsockets === false && (
+            <Text size="xs" c="dimmed">
+              当前网关只支持 HTTP，配置已关闭 WebSocket。
+            </Text>
+          )}
           {item.cliUsage && (
             <Text size="xs" c="dimmed">
               {snippet.includes("usage_url = ")

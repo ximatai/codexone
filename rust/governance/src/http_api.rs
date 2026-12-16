@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, future::Future, sync::Arc};
 
 use bytes::Bytes;
 use codexone_admin::{AdminRouter, MAX_REQUEST_BYTES, request_too_large};
-use codexone_config::Configuration;
+use codexone_config::{Configuration, UpstreamTransport};
 use codexone_wire::{JsonObject, JsonValue};
 use http::{Method, Request, Response, StatusCode, header};
 use serde::Serialize;
@@ -15,9 +15,10 @@ use crate::{
     KeyChange, KeyPolicy, NoAuthorizationProvider, Result, Target, Writer, uuid,
 };
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyOptions {
+    pub supports_websockets: bool,
     pub models: Vec<String>,
     pub image_models: Vec<String>,
     pub reasoning_efforts: BTreeMap<String, Vec<String>>,
@@ -36,15 +37,22 @@ impl KeyOptions {
             .flat_map(|images| &images.models)
             .map(|model| model.id.clone())
             .collect();
-        Self::for_models(&responses.models, image_models, None)
+        Self::for_models(
+            &responses.models,
+            image_models,
+            None,
+            responses.upstream_transport,
+        )
     }
 
     pub fn for_models(
         models: &[codexone_config::Model],
         image_models: Vec<String>,
         catalog_revision: Option<i64>,
+        transport: UpstreamTransport,
     ) -> Self {
         let mut options = Self {
+            supports_websockets: transport == UpstreamTransport::WebSocket,
             image_models,
             catalog_revision,
             ..Self::default()
