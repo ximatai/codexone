@@ -22,15 +22,8 @@ type Figures = {
   plan: number | null;
   comparison: ReturnType<typeof compareCost>;
   partial: boolean;
-  compact?: boolean;
 };
-export function CostVisuals({
-  totals,
-  plan,
-  comparison,
-  partial,
-  compact,
-}: Figures) {
+export function CostVisuals({ totals, plan, comparison, partial }: Figures) {
   const api = amount(totals.apiPicos);
   const equivalent = totals.priced ? usd.format(api) : "—";
   const paid = plan === null ? "—" : usd.format(plan);
@@ -58,15 +51,6 @@ export function CostVisuals({
       value: amount(totals.cacheWritePicos),
     },
   ];
-  if (compact)
-    return (
-      <div className={styles.metrics}>
-        <Metric label="API 等值" value={equivalent} />
-        <Metric label="同期套餐成本" value={paid} />
-        <Metric label={caption} value={difference} color={color} />
-        <Metric label="套餐 / API" value={ratio} />
-      </div>
-    );
   const peak = Math.max(api, plan ?? 0);
   return (
     <>
@@ -177,21 +161,13 @@ export function CostVisuals({
     </>
   );
 }
-function Metric({
-  label,
-  value,
-  color,
-}: {
-  label: string;
-  value: string;
-  color?: string;
-}) {
+function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <Text size="xs" c="dimmed">
         {label}
       </Text>
-      <Text mt={4} fw={650} size="xl" c={color}>
+      <Text mt={4} fw={650} size="xl">
         {value}
       </Text>
     </div>

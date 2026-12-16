@@ -1,9 +1,4 @@
-import { Link } from "react-router";
-import {
-  IconArrowRight,
-  IconCoins,
-  IconAdjustments,
-} from "@tabler/icons-react";
+import { IconAdjustments } from "@tabler/icons-react";
 import { CostVisuals } from "./CostVisuals";
 import styles from "./cost.module.css";
 
@@ -50,16 +45,11 @@ import {
 
 type WindowMode = "filtered" | "cycle";
 type Props = {
-  compact?: boolean;
   onUnauthorized: () => void;
   labels?: ReadonlyMap<string, string>;
 } & (
   | {
-      standalone: {
-        days: number;
-        mode: WindowMode;
-        setMode: (mode: WindowMode) => void;
-      };
+      standalone: true;
       filters: UsageFilters;
     }
   | {
@@ -80,8 +70,6 @@ export function SubscriptionComparison(props: Props) {
   if (masked) return null;
   if (props.standalone)
     return <Calculator key={props.filters.offsetMinutes} {...props} />;
-  if (props.compact)
-    return <Calculator key={JSON.stringify(props.filters)} {...props} />;
   return (
     <UsageDisclosure title="套餐价值与 API 费用" lazy>
       <Calculator key={JSON.stringify(props.filters)} {...props} />
@@ -114,21 +102,33 @@ function useBusinessToday(offset: number, trackDay: boolean) {
   return [today, setToday] as const;
 }
 
-function Calculator({
-  compact,
-  standalone,
-  filters,
-  labels,
-  onUnauthorized,
-}: Props) {
+function rangeChoices(monthly: boolean, days: number | null) {
+  const lengths = new Set([1, 7, 30]);
+  if (!monthly && days) lengths.add(days);
+  const choices = [...lengths]
+    .sort((a, b) => a - b)
+    .map((n) => ({
+      value: String(n),
+      label: n === 1 ? "今天" : "近 " + n + " 天",
+    }));
+  if (monthly) choices.unshift({ value: "cycle", label: "当前续费周期" });
+  return choices;
+}
+
+function Calculator({ standalone, filters, labels, onUnauthorized }: Props) {
   const [preferences, setPreferences] = useState(loadComparisonPreferences);
+  const [selectedDays, setSelectedDays] = useState<number | null>(null);
   const [localMode, setLocalMode] = useState<WindowMode>("filtered");
-  const windowMode = standalone?.mode ?? localMode;
+  const windowMode = standalone
+    ? selectedDays === null
+      ? "cycle"
+      : "filtered"
+    : localMode;
   // Preserve a manual click if the browser suspended our midnight timer.
   const [requestedCycle, setRequestedCycle] = useState<number | null>(null);
   function setWindowMode(mode: WindowMode) {
     setRequestedCycle(null);
-    (standalone?.setMode ?? setLocalMode)(mode);
+    setLocalMode(mode);
   }
 
   const [overrides, setOverrides] = useState<Record<string, RateInputs>>({});
@@ -138,33 +138,36 @@ function Calculator({
   const days = readCycle(preferences.cycleDays);
   const renewalDay = readCycle(preferences.renewalDay);
   const offset = filters.offsetMinutes ?? 0;
-  const trackDay =
-    !!standalone || (!compact && preferences.cycleMode === "monthly");
+  const monthly = preferences.cycleMode === "monthly";
+  const trackDay = !!standalone || monthly;
   const [today, setToday] = useBusinessToday(offset, trackDay);
   const cycle =
-    preferences.cycleMode === "monthly" && renewalDay !== null
+    monthly && renewalDay !== null
       ? monthlyCycle(today, renewalDay, offset)
       : null;
+  // A fixed-length plan has no known billing anchor. Use a rolling window.
+  const rollingDays = selectedDays ?? days;
+  const validRange =
+    !standalone || selectedDays !== null || (monthly ? !!cycle : days !== null);
   const range =
     windowMode === "cycle" && cycle
       ? cycle
       : standalone
         ? {
-            start: today - (standalone.days - 1) * 86400,
+            start: today - ((rollingDays ?? 1) - 1) * 86400,
             end: today + 86400,
           }
         : filters.window;
   const client = useQueryClient();
   const queryKey = [
     "cost-report",
-    windowMode,
-    standalone ? range : { ...filters, window: range },
+    standalone ? range : { ...filters, windowMode, window: range },
   ];
   const query = useQuery({
     queryKey,
-    enabled:
-      !!standalone ||
-      (windowMode === "cycle" && requestedCycle === range.start),
+    enabled: standalone
+      ? validRange
+      : windowMode === "cycle" && requestedCycle === range.start,
     queryFn: ({ signal }) =>
       fetchCostReport({ ...filters, window: range }, signal),
     gcTime: 0,
@@ -172,14 +175,14 @@ function Calculator({
     refetchOnReconnect: false,
   });
   const loading = query.isFetching;
-  const report = loading || query.isError ? null : query.data;
+  const report = !validRange || loading || query.isError ? null : query.data;
   const failure = query.error;
   useEffect(() => {
     if (failure instanceof ManagementError && failure.status === 401)
       onUnauthorized();
   }, [failure, onUnauthorized]);
   const error =
-    !failure || loading
+    !validRange || !failure || loading
       ? ""
       : failure instanceof ManagementError && failure.status === 429
         ? "用量查询正忙或超过处理上限。请稍后重试或缩小范围。"
@@ -206,15 +209,12 @@ function Calculator({
     const next = { ...preferences, ...patch };
     setPreferences(next);
     if (
+      !standalone &&
       windowMode === "cycle" &&
       (patch.cycleMode !== undefined || patch.renewalDay !== undefined)
     ) {
       setRequestedCycle(null);
-      if (
-        standalone ||
-        next.cycleMode === "fixed" ||
-        readCycle(next.renewalDay) === null
-      )
+      if (next.cycleMode === "fixed" || readCycle(next.renewalDay) === null)
         setWindowMode("filtered");
     }
     if (
@@ -308,7 +308,7 @@ function Calculator({
       ? null
       : compareCost(customApi, fee, fraction);
 
-  const action = loading ? (
+  const action = !validRange ? null : loading ? (
     <Button size="xs" variant="light" onClick={cancel}>
       取消分析
     </Button>
@@ -323,99 +323,66 @@ function Calculator({
       : preferences.cycleDays + " 天";
   const preferencesText =
     (fee === null ? "待设置" : usd.format(fee)) + " / " + period;
-  if (compact)
-    return (
-      <Paper withBorder radius="md" p="md">
-        <Stack gap="sm">
-          <Group justify="space-between" gap="xs">
-            <Group gap="xs">
-              <IconCoins size={19} />
-              <Text fw={600}>套餐价值</Text>
-              <Text size="xs" c="dimmed">
-                近 7 天
-              </Text>
-            </Group>
-            <Group gap="xs">
-              {action}
-              <Button
-                component={Link}
-                to="/costs"
-                size="xs"
-                variant="subtle"
-                rightSection={<IconArrowRight size={14} />}
-              >
-                查看详情
-              </Button>
-            </Group>
-          </Group>
-          {error && (
-            <Text role="alert" c="red" size="sm">
-              {error}
-            </Text>
-          )}
-          {report && totals && (
-            <>
-              {!totals.admitted ? (
-                <Text size="sm">暂无准入记录</Text>
-              ) : (
-                <>
-                  {(sampleOnly || windowHasUnlocatedUsage) && (
-                    <Text size="xs" c="orange">
-                      {windowHasUnlocatedUsage
-                        ? "部分记录无法定位，不做整体比较"
-                        : "仅已计入文本样本参考"}{" "}
-                      · {totals.priced} / {totals.admitted} 条
-                    </Text>
-                  )}
-                  <CostVisuals
-                    compact
-                    totals={totals}
-                    comparison={defaultComparison}
-                    plan={plan}
-                    partial={sampleOnly}
-                  />
-                </>
-              )}
-            </>
-          )}
-          <Text size="xs" c="dimmed">
-            按 {preferencesText} 估算
-            {report
-              ? " · 截至 " + businessTime(report.endUnixSeconds, offset)
-              : " · 分析后可查看与 API 的费用差额"}
-          </Text>
-        </Stack>
-      </Paper>
-    );
   return (
     <Stack gap="md">
       {standalone && (
-        <Group justify="space-between" gap="xs">
-          <Text size="sm" c="dimmed">
-            {businessDate(range.start, offset)} 至{" "}
-            {businessDate(range.end - 1, offset)} · {timezone(offset)} ·{" "}
-            {preferencesText}
-          </Text>
-          <Group gap="xs">
-            <Button
+        <>
+          <Group justify="space-between" gap="xs">
+            <SegmentedControl
               size="xs"
-              variant="default"
-              aria-expanded={settings}
-              leftSection={<IconAdjustments size={15} />}
-              onClick={() => setSettings(!settings)}
-            >
-              套餐设置
-            </Button>
-            {action}
+              aria-label="分析时段"
+              value={String(selectedDays ?? (monthly ? "cycle" : days))}
+              onChange={(value) => {
+                setToday(dayStart(Date.now() / 1000, offset));
+                setSelectedDays(
+                  value === "cycle" || (!monthly && Number(value) === days)
+                    ? null
+                    : Number(value),
+                );
+              }}
+              data={rangeChoices(monthly, days)}
+            />
+            <Group gap="xs">
+              <Button
+                size="xs"
+                variant="default"
+                aria-expanded={settings}
+                leftSection={<IconAdjustments size={15} />}
+                onClick={() => setSettings(!settings)}
+              >
+                套餐设置
+              </Button>
+              {action}
+            </Group>
           </Group>
-        </Group>
+          <Text size="sm" c="dimmed">
+            {validRange ? (
+              <>
+                {businessDate(range.start, offset)} 至{" "}
+                {businessDate(range.end - 1, offset)} · {timezone(offset)} · 按{" "}
+                {preferencesText} 估算
+                {report &&
+                  " · 截至 " + businessTime(report.endUnixSeconds, offset)}
+              </>
+            ) : (
+              "请在套餐设置中填写有效的续费周期。"
+            )}
+          </Text>
+        </>
       )}
       {(!standalone || settings) && (
         <Stack gap="sm">
           <Text size="sm">
-            分析范围 {businessDate(range.start, offset)} 至{" "}
-            {businessDate(range.end - 1, offset)}
-            （业务日）。填写全部账号每个续费周期的费用。同期成本按当前时间范围的已过时长折算。
+            {!standalone && (
+              <>
+                分析范围 {businessDate(range.start, offset)} 至{" "}
+                {businessDate(range.end - 1, offset)}（业务日）。
+              </>
+            )}
+            填写全部账号每个续费周期的费用。同期成本按已过时长折算。
+            {standalone &&
+              !monthly &&
+              "固定天数没有指定续费日，默认从今天往前推算，包含今天。"}
           </Text>
           <Group align="end">
             <TextInput
@@ -476,9 +443,8 @@ function Calculator({
               onClick={() => {
                 saveComparisonPreferences();
                 setPreferences(comparisonDefaults);
-                if (windowMode === "cycle") {
-                  setWindowMode("filtered");
-                }
+                if (standalone) setSelectedDays(null);
+                else setWindowMode("filtered");
               }}
             >
               重置套餐偏好
@@ -493,19 +459,23 @@ function Calculator({
                 {" · "}
                 {timezone(offset)} · 短月在月底续费
               </Text>
-              <Button
-                size="compact-xs"
-                variant="light"
-                onClick={() => {
-                  setToday(dayStart(Date.now() / 1000, offset));
-                  setWindowMode(windowMode === "cycle" ? "filtered" : "cycle");
-                }}
-              >
-                {windowMode === "cycle"
-                  ? "使用页面日期范围"
-                  : "使用当前续费周期"}
-              </Button>
-              {windowMode === "cycle" && (
+              {!standalone && (
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  onClick={() => {
+                    setToday(dayStart(Date.now() / 1000, offset));
+                    setWindowMode(
+                      windowMode === "cycle" ? "filtered" : "cycle",
+                    );
+                  }}
+                >
+                  {windowMode === "cycle"
+                    ? "使用页面日期范围"
+                    : "使用当前续费周期"}
+                </Button>
+              )}
+              {!standalone && windowMode === "cycle" && (
                 <Text size="xs">分析范围已切换至当前续费周期。</Text>
               )}
             </Group>

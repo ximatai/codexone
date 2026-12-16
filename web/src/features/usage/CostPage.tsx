@@ -1,6 +1,6 @@
-import { Button, SegmentedControl, Text } from "@mantine/core";
+import { Button, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { ManagementError } from "../../shared/management";
 import { usePrivacyMask } from "../../shared/privacy-mask";
 import { useManagementSession } from "../../shared/session";
@@ -17,8 +17,6 @@ export default function CostPage() {
 }
 function Analysis() {
   const owner = useManagementSession();
-  const [days, setDays] = useState("7");
-  const [mode, setMode] = useState<"cycle" | "filtered">("filtered");
   const options = useQuery({
     queryKey: ["cost-options"],
     queryFn: ({ signal }) => fetchUsageOptions(signal),
@@ -34,34 +32,10 @@ function Analysis() {
   const offset = options.data?.businessDay?.offsetMinutes ?? 0;
   return (
     <>
-      <PageHeader
-        title="费用分析"
-        actions={
-          mode === "cycle" ? (
-            <Button
-              size="xs"
-              variant="light"
-              onClick={() => setMode("filtered")}
-            >
-              当前续费周期 · 返回{days === "1" ? "今天" : "近 " + days + " 天"}
-            </Button>
-          ) : (
-            <SegmentedControl
-              aria-label="分析时段"
-              value={days}
-              onChange={setDays}
-              data={[
-                { value: "1", label: "今天" },
-                { value: "7", label: "近 7 天" },
-                { value: "30", label: "近 30 天" },
-              ]}
-            />
-          )
-        }
-      />
+      <PageHeader title="费用分析" />
       {options.data ? (
         <SubscriptionComparison
-          standalone={{ mode, setMode, days: Number(days) }}
+          standalone
           filters={{
             ...defaults(offset),
             offsetMinutes: offset,

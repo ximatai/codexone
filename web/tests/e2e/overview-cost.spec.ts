@@ -8,7 +8,9 @@ for (const width of [390, 1440]) {
     "cost views read once per range and reprice locally at " + width,
     async ({ page }) => {
       await page.setViewportSize({ width, height: 920 });
-      await reviewFixture(page);
+      const state = await reviewFixture(page);
+      state.alerts = 1;
+      state.keys.splice(4);
       const windows: number[] = [];
       await page.route("**/api/usage/cost?*", (route) => {
         const params = new URL(route.request().url()).searchParams;
@@ -24,13 +26,18 @@ for (const width of [390, 1440]) {
         });
       });
       await page.goto("/");
-      await expect(page.getByText("套餐价值", { exact: true })).toBeVisible();
+      await expect(page.getByLabel("订阅额度与系统状态")).toBeVisible();
+      await expect(page.getByText("套餐价值", { exact: true })).toHaveCount(0);
+      await expect(page.getByText("分析用量", { exact: true })).toHaveCount(0);
       expect(windows).toEqual([]);
-      await page.getByText("分析用量", { exact: true }).click();
-      await expect(page.getByText("套餐 / API")).toBeVisible();
-      expect(windows).toEqual([7 * 86400]);
       await expectNoHorizontalOverflow(page);
-      await page.getByRole("link", { name: "查看详情", exact: true }).click();
+      if (width === 390)
+        await page.getByRole("button", { name: "打开导航" }).click();
+      await page.getByRole("link", { name: "费用分析" }).click();
+      await expect(
+        page.getByText("同期套餐成本", { exact: true }),
+      ).toBeVisible();
+      expect(windows).toEqual([30 * 86400]);
       await expect(page.getByText("费用明细")).toBeVisible();
       await page.getByText("按 Key", { exact: true }).click();
       await expect(
@@ -45,10 +52,21 @@ for (const width of [390, 1440]) {
         "$18.50",
       );
       await expectNoHorizontalOverflow(page);
-      expect(windows).toEqual([7 * 86400, 7 * 86400]);
-      await page.getByText("近 30 天", { exact: true }).click();
+      expect(windows).toEqual([30 * 86400]);
+      await page.getByText("近 7 天", { exact: true }).click();
       await expect(page.getByText("费用明细")).toBeVisible();
-      expect(windows).toEqual([7 * 86400, 7 * 86400, 30 * 86400]);
+      expect(windows).toEqual([30 * 86400, 7 * 86400]);
+      await page.getByLabel("续费周期（天）").fill("14");
+      // Editing the plan must not change a manually chosen seven-day window.
+      await page.getByText("近 14 天", { exact: true }).click();
+      await expect(page.getByText("费用明细")).toBeVisible();
+      expect(windows).toEqual([30 * 86400, 7 * 86400, 14 * 86400]);
+      await page.getByLabel("续费周期（天）").clear();
+      await expect(page.getByText("费用明细")).toHaveCount(0);
+      expect(windows).toHaveLength(3);
+      await page.reload();
+      await expect(page.getByText("费用明细")).toBeVisible();
+      expect(windows.at(-1)).toBe(14 * 86400);
       await page.getByTitle("隐藏敏感信息").click();
       await expect(page.getByText("隐私模式下已隐藏费用分析。")).toBeVisible();
       await expect(page.getByText("费用明细")).toHaveCount(0);
@@ -56,10 +74,11 @@ for (const width of [390, 1440]) {
   );
 }
 
-test("monthly cost scope replaces the day selector and restores the original window", async ({
+test("opens the saved monthly cycle, follows short months and switches directly to rolling days", async ({
   page,
 }) => {
   await reviewFixture(page);
+  await page.setViewportSize({ width: 390, height: 920 });
   await page.clock.setFixedTime(new Date("2028-02-29T12:00:00Z"));
   const ranges: number[][] = [];
   await page.route("**/api/usage/cost?*", (route) => {
@@ -75,16 +94,22 @@ test("monthly cost scope replaces the day selector and restores the original win
       },
     });
   });
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "codexone.usage.subscription.v1",
+      JSON.stringify({
+        fee: "100",
+        cycleMode: "monthly",
+        cycleDays: "30",
+        renewalDay: "31",
+      }),
+    ),
+  );
   await page.goto("/#/costs");
   await expect(page.getByText("费用明细")).toBeVisible();
-  await page.getByText("套餐设置", { exact: true }).click();
-  await page.getByRole("combobox", { name: "续费方式" }).click();
-  await page.getByRole("option", { name: "每月指定日" }).click();
-  await page.getByLabel("每月续费日").fill("31");
-  await page.getByText("使用当前续费周期", { exact: true }).click();
-  await expect(page.getByText("费用明细")).toBeVisible();
-  await expect(page.getByText("近 7 天", { exact: true })).toHaveCount(0);
-  await page.getByText("套餐设置", { exact: true }).click();
+  await expect(page.getByText("当前续费周期", { exact: true })).toBeVisible();
+  await expect(page.getByText("近 7 天", { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
   await page.clock.setFixedTime(new Date("2028-03-01T00:01:00Z"));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.clock.setFixedTime(new Date("2028-03-31T00:01:00Z"));
@@ -93,13 +118,11 @@ test("monthly cost scope replaces the day selector and restores the original win
     page.getByText(/2028-03-31 至 2028-04-29/).first(),
   ).toBeVisible();
   await expect(page.getByText("费用明细")).toBeVisible();
-  await page.getByRole("button", { name: /当前续费周期 · 返回/ }).click();
+  await page.getByText("近 7 天", { exact: true }).click();
   await expect(page.getByText("费用明细")).toBeVisible();
   const day = Date.parse("2028-02-29T00:00:00Z") / 1000;
-  const week = [day - 6 * 86400, day + 86400];
   const next = day + 31 * 86400;
   expect(ranges).toEqual([
-    week,
     [day, next],
     [next, next + 30 * 86400],
     [next - 6 * 86400, next + 86400],
@@ -133,7 +156,7 @@ test("retries a busy reader and refreshes the rolling range on manual analysis a
   await expect(page.getByText("费用明细")).toBeVisible();
   await page.clock.setFixedTime(new Date("2028-03-01T00:01:00Z"));
   await page.getByText("重新分析", { exact: true }).click();
-  await expect(page.getByText(/2028-02-24 至 2028-03-01/)).toBeVisible();
+  await expect(page.getByText(/2028-02-01 至 2028-03-01/)).toBeVisible();
   await expect(page.getByText("费用明细")).toBeVisible();
   const end = Date.parse("2028-03-01T00:00:00Z") / 1000;
   expect(ends).toEqual([end, end, end + 86400]);
@@ -220,7 +243,7 @@ test("rolls today forward at business midnight and cancels a pending retry on pr
   await page.goto("/#/costs");
   await expect(page.getByText("费用明细")).toBeVisible();
   await page.clock.pauseAt(new Date("2028-03-01T00:00:00Z"));
-  await expect(page.getByText(/2028-02-24 至 2028-03-01/)).toBeVisible();
+  await expect(page.getByText(/2028-02-01 至 2028-03-01/)).toBeVisible();
   await expect(page.getByText("费用明细")).toHaveCount(0);
   await expect.poll(() => ends.length).toBe(2);
   await page.getByTitle("隐藏敏感信息").click();
