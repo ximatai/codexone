@@ -153,6 +153,7 @@ enum Endpoint {
     Performance,
     Breakdown,
     Cost,
+    Efficiency,
     Daily,
     InFlight,
     Options,
@@ -167,6 +168,7 @@ impl Endpoint {
             "/api/usage" => Self::History,
             "/api/usage/breakdown" => Self::Breakdown,
             "/api/usage/cost" => Self::Cost,
+            "/api/usage/efficiency" => Self::Efficiency,
             "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
             "/api/usage/in-flight" => Self::InFlight,
@@ -238,6 +240,21 @@ impl Usage {
                 let query = Query::parse(raw)?;
                 self.reader
                     .read(move |db| performance::report(db, &query, now))
+                    .await
+            }
+            Endpoint::Efficiency => {
+                let mut values = parameters(raw, &["account", "hours"])?;
+                let account = values.remove("account").ok_or(Error::Invalid)?;
+                let hours = number(&values, "hours")?.ok_or(Error::Invalid)?;
+                if account.is_empty()
+                    || account.len() > 128
+                    || account.contains('\0')
+                    || !matches!(hours, 1 | 6 | 24)
+                {
+                    return Err(Error::Invalid);
+                }
+                self.reader
+                    .read(move |db| cost::efficiency::compare(db, &account, hours * 3600, now))
                     .await
             }
             Endpoint::Cost => {

@@ -87,7 +87,7 @@ fn monthly(
         [now],|row|Ok((row.get(0)?,row.get(1)?))
     )?;
     let query = Query::window(start, end, Some(key), None)?;
-    let report = scan(db, &query, now, false)?;
+    let report = scan(db, &query, now, false, super::MAX_ATTEMPTS)?;
     let totals = report.totals;
     let body = if report.archived
         || report.historical_without_time

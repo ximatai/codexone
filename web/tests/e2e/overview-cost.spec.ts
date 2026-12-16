@@ -91,3 +91,58 @@ test("monthly cost scope replaces the day selector and restores the original win
   const week = [day - 6 * 86400, day + 86400];
   expect(ranges).toEqual([week, [day, day + 31 * 86400], week]);
 });
+
+test("compares two observed intervals on demand and clears results on scope and privacy changes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const state = await reviewFixture(page);
+  const periods: string[] = [];
+  await page.route("**/api/usage/cost?*", (route) =>
+    route.fulfill({
+      status: 429,
+      json: { error: { code: "usage_query_capacity" } },
+    }),
+  );
+  await page.route("**/api/usage/efficiency?*", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("account")).toBe(state.accounts[0].id);
+    periods.push(params.get("hours")!);
+    const now = 1800000000;
+    const interval = (start: number, points: number) => ({
+      start,
+      end: start + 3600,
+      dropPoints: points,
+      requests: 30,
+      apiPicos: "12000000000000",
+      estimatedWrites: 0,
+      estimatedTier: 0,
+    });
+    return route.fulfill({
+      json:
+        params.get("hours") === "1"
+          ? {
+              state: "ready",
+              durationSeconds: 604800,
+              resetAt: now + 86400,
+              model: "gpt-6.2-sol",
+              previous: interval(now - 7200, 3),
+              current: interval(now - 3600, 2),
+            }
+          : { state: "mixed_models" },
+    });
+  });
+  await page.goto("/#/costs");
+  await expect(page.getByText(/用量查询正忙/)).toBeVisible();
+  expect(periods).toEqual([]);
+  await page.getByText("套餐消耗效率", { exact: true }).click();
+  await expect(page.getByText(/每 1% 对应价值.*50.0%/)).toBeVisible();
+  await expect(page.getByText("$6.00 / 1%", { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await page.getByText("6 小时", { exact: true }).click();
+  await expect(page.getByText(/混用了多个模型/)).toBeVisible();
+  await expect(page.getByText(/每 1% 对应价值/)).toHaveCount(0);
+  expect(periods).toEqual(["1", "6"]);
+  await page.getByTitle("隐藏敏感信息").click();
+  await expect(page.getByText("套餐消耗效率")).toHaveCount(0);
+});

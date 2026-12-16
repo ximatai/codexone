@@ -7,6 +7,7 @@ import { usePrivacyMask } from "../../shared/privacy-mask";
 import { useManagementSession } from "../../shared/session";
 import { PageHeader } from "../../shared/ui/PageHeader";
 import { defaults, fetchUsageOptions } from "./api";
+import { QuotaEfficiency } from "./QuotaEfficiency";
 import { SubscriptionComparison } from "./SubscriptionComparison";
 import { usageKeyLabels } from "./usageKeyLabels";
 
@@ -80,6 +81,7 @@ function Analysis() {
       ) : (
         <Text>正在读取业务时区…</Text>
       )}
+      {options.data && <QuotaEfficiency offset={offset} />}
     </>
   );
 }

@@ -1078,3 +1078,105 @@ async fn cli_spend_uses_only_one_key_and_utc_calendar_month_with_explicit_nullab
     VALUES(?1,'a','model','generation','failed','indeterminate','partial',1,1,?1,1)",[end]).unwrap();
     assert!(cli.read("a", 3, Some(3), end + 32).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn efficiency_uses_matching_account_and_anchors_and_rejects_ambiguous_comparisons() {
+    let fixture = Fixture::new();
+    let db = fixture.db.connection();
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    let path = "/api/usage/efficiency?account=account&hours=1";
+    let at = NOW - 17;
+    db.execute("INSERT INTO accounts VALUES ('account','namespace',1,1,'enabled','ready','unused',NULL,?,NULL)",[at-86400]).unwrap();
+    db.execute(
+        "INSERT INTO account_quota VALUES('account',?)",
+        [json!({"observedAtUnixSeconds":at,"attemptedAtUnixSeconds":at}).to_string()],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "no_window");
+    for i in 0..=24 {
+        let timestamp = at - 7200 + 300 * i;
+        for (kind, duration) in [(0, 18000), (1, 604800)] {
+            db.execute(
+                "INSERT INTO account_quota_cycle_samples VALUES ('account',?,?,?,?,?,?)",
+                params![
+                    kind,
+                    timestamp / 300,
+                    timestamp,
+                    (90 - i * (2 - kind)).to_string(),
+                    at + 1800,
+                    duration
+                ],
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(get(&usage, path).await["state"], "no_activity");
+    for (id, account, when, tokens) in [
+        ("before", "account", at - 7201, 300),
+        ("old", "account", at - 7200, 50),
+        ("new", "account", at - 3600, 75),
+        ("after", "account", at, 1000),
+        ("other", "else", at - 300, 1200),
+    ] {
+        db.execute("INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,reserved,state,admission_json,created_at_epoch,outcome_json,usage_json)
+         VALUES(?1,'device','key','namespace',?2,'window','policy','pricing',0,'settled',?3,?4,?5,?6)",
+         params![id,account,json!({"model":"gpt-6.2-sol"}).to_string(),when,json!({"kind":"succeeded","actualServiceTier":"standard"}).to_string(),
+            json!({"inputTokens":tokens,"cachedTokens":0,"outputTokens":0,"completeness":"complete","cacheWriteTokens":[0,0]}).to_string()]).unwrap();
+    }
+    let doc = get(&usage, path).await;
+    assert_eq!(doc["state"], "ready", "{doc}");
+    assert_eq!(doc["durationSeconds"], 604800);
+    assert_eq!(doc["previous"]["apiPicos"], "100000000");
+    assert_eq!(doc["current"]["apiPicos"], "150000000");
+    assert_eq!(doc["current"]["dropPoints"], 12.0);
+    assert_eq!(doc["current"]["start"], at - 3600);
+    assert_eq!(doc["current"]["end"], at);
+    // A solitary percentage jump does not establish a rate, even when a
+    // shorter, overlapping window has more observations.
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining='78'
+         WHERE kind=1 AND at_epoch>? AND at_epoch<?",
+        params![at - 3600, at],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "low_signal");
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET remaining=cast(66+(?-at_epoch)/300 as text)
+         WHERE kind=1 AND at_epoch>?",
+        params![at, at - 3600],
+    )
+    .unwrap();
+    db.execute("UPDATE attempts SET admission_json=json_set(admission_json,'$.model','gpt-6-luna') WHERE id='new'",[]).unwrap();
+    assert_eq!(get(&usage, path).await["state"], "mixed_models");
+    db.execute("UPDATE attempts SET usage_json=NULL WHERE id='new'", [])
+        .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "usage_gap");
+    db.execute(
+        "UPDATE account_quota_cycle_samples SET reset_epoch=reset_epoch+120 WHERE at_epoch=?",
+        [at - 300],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "reset");
+    db.execute(
+        "DELETE FROM account_quota_cycle_samples WHERE at_epoch BETWEEN ? AND ?",
+        [at - 1500, at - 300],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "coverage");
+    db.execute(
+        "UPDATE account_quota SET record_json=json_set(record_json,'$.failure','unavailable')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["state"], "stale");
+    assert_eq!(
+        fetch(
+            &usage,
+            "/api/usage/efficiency?account=account&hours=3",
+            Arc::default()
+        )
+        .await
+        .0,
+        400
+    );
+}

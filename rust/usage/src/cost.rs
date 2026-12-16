@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 mod cli;
+pub(crate) mod efficiency;
 pub use cli::CliSpend;
 
 use rusqlite::{Connection, Row, params_from_iter};
@@ -278,7 +279,7 @@ struct Report {
     historical_without_time: bool,
 }
 
-fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool) -> Result<Report> {
+fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool, limit: u32) -> Result<Report> {
     let predicate = Predicate::usage(query, false, true, now);
     // Check per-attempt context, version and coverage in one bounded cursor. The
     // reader applies its usual cancel/deadline hook to this scan as well.
@@ -298,7 +299,7 @@ fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool) -> Result<Re
          json_extract(usage_json,'$.cacheWriteTokens[0]'),json_extract(usage_json,'$.cacheWriteTokens[1]')
          FROM attempts WHERE {} AND created_at_epoch<? LIMIT {}",
         predicate.sql(),
-        MAX_ATTEMPTS + 1
+        limit + 1
     ))?;
     let end = query.end.min(now).max(query.start);
     let mut values = predicate.values;
@@ -308,7 +309,7 @@ fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool) -> Result<Re
     let mut models = BTreeMap::new();
     let mut keys = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        if totals.admitted == MAX_ATTEMPTS {
+        if totals.admitted == limit {
             return Err(Error::Capacity);
         }
         let key: &str = row.get_ref(1)?.as_str().map_err(|_| Error::Unavailable)?;
@@ -379,7 +380,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64) -> Result<Value> 
         keys,
         archived,
         historical_without_time,
-    } = scan(db, query, now, true)?;
+    } = scan(db, query, now, true, MAX_ATTEMPTS)?;
     let by_model = models
         .into_iter()
         .map(|(name, totals)| {
