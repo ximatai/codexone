@@ -448,9 +448,9 @@ test("diagnoses the selected Key's actual catalog and warns before discovery", a
         catalogBytes: 1_048_577,
         automaticLimitBytes: 1_048_576,
         sizeStatus: "over_limit",
-        discoveryVersion: "0.177.4",
+        discoveryVersion: "0.178.0",
         discoveryVersionSource: "built_in",
-        dataFallbackVersion: "0.177.4",
+        dataFallbackVersion: "0.178.0",
         dataFallbackVersionSource: "built_in",
         fastRequested: true,
         models: [

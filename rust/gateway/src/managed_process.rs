@@ -2103,6 +2103,10 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         900
     );
     assert_eq!(
+        entry["model_messages"]["persistent_turn_budget"]["refresh_interval_seconds"],
+        60
+    );
+    assert_eq!(
         entry["model_messages"]["persistent_instructions"],
         "Synthetic guidance"
     );
@@ -2411,8 +2415,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.177.4 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.177.4"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.178.0 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.178.0"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(
@@ -2432,7 +2436,7 @@ fn serve_directory(
             {"slug":"synth-next","base_instructions":"Synthetic provider guidance",
               "context_window": if index == 0 { 32_768 } else { 65_536 },
               "model_messages": {"persistent_instructions":"Synthetic guidance",
-                "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900}},
+                "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900,"refresh_interval_seconds":60}},
               "supported_reasoning_levels": levels, "default_reasoning_level": "low"},
             {"slug":"synth-incomplete"}, {"slug":"synth-hidden","visibility":"hide"}
         ]});

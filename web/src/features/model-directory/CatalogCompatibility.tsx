@@ -137,7 +137,7 @@ export function CatalogCompatibility({
                 {report.sizeStatus === "over_limit" && (
                   <Alert color="red">
                     目录超过自动发现上限。可缩小此 Key
-                    的模型范围，再检查实际大小。Codex 0.177.4 的显式目录 URL
+                    的模型范围，再检查实际大小。Codex 0.178.0 的显式目录 URL
                     不受此项上限约束。
                   </Alert>
                 )}
