@@ -161,9 +161,10 @@ v0.26.10将订阅上游已知准入前 `unsupported_backend_parameter/400` 归�
 
 ## 路线图
 
+- 已在本地实现[首页套餐价值摘要和独立费用分析](docs/changes/cost-dashboard/proposal.md)，以及 [Codex CLI 0.178.0 月度费用查询、额度比较和模型诊断](docs/changes/cli-spend/proposal.md)。这些功能尚未发布，CLI 查询默认关闭。
 - 重置卡使用与空闲窗口预热的真实订阅验收（需维护者在场确认）。
 - [多账号路由治理](docs/requirements/account-routing-governance.md)与故障切换的完整兼容验收。
-- [Key 自助查询](docs/changes/key-self-service/proposal.md)：只读、隔离的设备用量入口。
+- [Key 自助查询](docs/changes/key-self-service/proposal.md)仍计划提供设备的日限额、到期时间和近期用量。CLI 月度估算只覆盖当月已计价文本。
 - 管理台交互改进。
 - 在可验证的客户端读取契约基础上评估有限恢复缓存。
 
