@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.71](https://github.com/ximatai/codexone/releases/tag/v1.26.71)**（2026-12-16），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.72](https://github.com/ximatai/codexone/releases/tag/v1.26.72)**（2026-12-17），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.72 支持用已存资料重新启用模型、调整账号范围和诊断路由。首页、Key 详情与用量页统一显示 API 等值费用及计价覆盖，费用分析默认按订阅周期展示。回退到旧版前，所有模型（含停用项）须改为自动或单账号。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.72)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50044495399)和[升级指南](docs/guide/backup-upgrade.md)。
 
 v1.26.71 在首页显示套餐价值摘要，新增独立费用分析页、额度效率比较和模型诊断。内置兼容版本更新到 Codex CLI 0.178.0。管理员可按 Key 开启 CLI 月度费用查询，默认关闭，参考预算仅用于提醒。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.71)、[发布验证](https://github.com/ximatai/codexone/actions/runs/49704867285)和[接入指南](docs/guide/client-setup.md)。
 
