@@ -293,7 +293,7 @@ impl Usage {
                     values.remove("model"),
                 )?;
                 self.reader
-                    .read(move |db| summary::daily(db, &query, day, now))
+                    .read(move |db| summary::daily(db, &query, day, now, true))
                     .await
             }
             Endpoint::InFlight => {

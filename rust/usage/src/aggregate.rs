@@ -5,6 +5,7 @@ use rusqlite::{Row, types::ValueRef};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::cost::Equivalent;
 use crate::{Error, Result, sql::METRIC_KEYS};
 
 #[derive(Default, Deserialize)]
@@ -43,6 +44,7 @@ pub(crate) struct Sample<'a> {
     pub recorded: bool,
     pub completeness: Option<&'a str>,
     pub price_incomplete: bool,
+    api: Equivalent,
     values: Metrics,
 }
 
@@ -55,6 +57,12 @@ fn decode<'a, T: Deserialize<'a> + Default>(value: ValueRef<'a>) -> Result<T> {
 }
 
 impl<'a> Sample<'a> {
+    pub fn priced(row: &'a Row<'_>, base: usize) -> Result<Self> {
+        let mut sample = Self::read(row)?;
+        sample.api = Equivalent::read(row, row.get(2)?, base)?;
+        Ok(sample)
+    }
+
     /// The first two columns are always usage_json and outcome_json.
     pub fn read(row: &'a Row<'_>) -> Result<Self> {
         let raw = row.get_ref(0)?;
@@ -86,6 +94,7 @@ impl<'a> Sample<'a> {
             recorded: !matches!(raw, ValueRef::Null),
             completeness: u.completeness,
             price_incomplete: u.price_completeness.or(u.completeness) != Some("complete"),
+            api: Equivalent::default(),
             values,
         })
     }
@@ -114,6 +123,7 @@ pub(crate) struct Group {
     pub incomplete: i64,
     pub last: i64,
     price_incomplete: bool,
+    api: Equivalent,
     values: Metrics,
 }
 
@@ -139,6 +149,7 @@ impl Group {
         if sample.completeness != Some("complete") {
             self.incomplete += count;
         }
+        self.api.add(sample.api);
         self.price_incomplete |= sample.price_incomplete;
         for (sum, value) in self.values.iter_mut().zip(sample.values) {
             add(sum, value)?;
@@ -153,11 +164,18 @@ impl Group {
         self.failed += group.failed;
         self.cancelled += group.cancelled;
         self.incomplete += group.incomplete;
+        self.api.add(group.api);
         self.price_incomplete |= group.price_incomplete;
         for (sum, value) in self.values.iter_mut().zip(group.values) {
             add(sum, value)?;
         }
         Ok(())
+    }
+
+    pub fn priced_metrics(&self) -> Value {
+        let mut result = self.metrics();
+        self.api.publish(&mut result);
+        result
     }
 
     pub fn metrics(&self) -> Value {
@@ -200,6 +218,7 @@ impl Tokens {
 
 #[derive(Default)]
 pub(crate) struct Hour {
+    api: Equivalent,
     requests: i64,
     unresolved: i64,
     tokens: Tokens,
@@ -212,15 +231,18 @@ impl Hour {
         self.requests += 1;
         self.unresolved += i64::from(!settled);
         self.tokens.record(sample)?;
+        self.api.add(sample.api);
         self.price_incomplete |= sample.price_incomplete;
         add(&mut self.price, sample.values[4])
     }
 
     pub fn document(self) -> Value {
-        json!({"admitted":self.requests, "unresolved":self.unresolved,
+        let mut result = json!({"admitted":self.requests, "unresolved":self.unresolved,
             "inputTokens":self.tokens.input.map(|v|v.to_string()),
             "outputTokens":self.tokens.output.map(|v|v.to_string()),
-            "estimatedMicros":self.price.map(|v|v.to_string()), "priceIncomplete":self.price_incomplete})
+            "estimatedMicros":self.price.map(|v|v.to_string()), "priceIncomplete":self.price_incomplete});
+        self.api.publish(&mut result);
+        result
     }
 }
 

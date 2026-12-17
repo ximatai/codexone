@@ -46,7 +46,7 @@ impl Usage {
             .read(move |db| {
                 let flight = activity(db, now, day, &context);
                 let daily = daily_query(day, now, 7, None, None, None)
-                    .and_then(|query| summary::daily(db, &query, day, now));
+                    .and_then(|query| summary::daily(db, &query, day, now, false));
                 let keys = summary::keys(db, now, day, false);
                 let headroom = summary::headroom(db, now, day, &context);
                 Ok(BTreeMap::from([

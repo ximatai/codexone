@@ -252,6 +252,79 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
 }
 
 #[tokio::test]
+async fn api_prices_match_across_views_without_rewriting_ledger_estimates() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    fixture
+        .db
+        .connection()
+        .execute(
+            "UPDATE attempts SET admission_json=json_set(admission_json,'$.model','gpt-6.2-sol'),
+        outcome_json=json_set(outcome_json,'$.actualServiceTier','fast'),
+        usage_json=json_set(usage_json,'$.cacheWriteTokens',json('[2,0]')) WHERE id='complete'",
+            [],
+        )
+        .unwrap();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let span = format!("start={START}&end={}", START + DAY);
+    let cost = get(&usage, &format!("/api/usage/cost?{span}")).await;
+    let history = get(&usage, &format!("/api/usage?{span}")).await;
+    let keys = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    let daily = get(&usage, "/api/usage/daily?days=1").await;
+    let groups = get(&usage, &format!("/api/usage/breakdown?{span}&by=key")).await;
+    let detail = history["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "complete")
+        .unwrap();
+    // Fast × (12 ordinary + 2 short writes + 4 cached + 8 output).
+    assert_eq!(cost["totals"]["apiPicos"], "218800000");
+    for metrics in [
+        &history["totals"]["metrics"],
+        &history["buckets"][0],
+        &keys["keys"][0],
+        &daily["buckets"][0]["metrics"],
+        &groups["rows"][0]["metrics"],
+        &detail["metrics"],
+    ] {
+        assert_eq!(metrics["apiPicos"], cost["totals"]["apiPicos"]);
+        assert_eq!(metrics["apiPriced"], 1);
+    }
+    assert_eq!(keys["keys"][0]["estimatedMicros"], "16");
+    assert_eq!(detail["metrics"]["estimatedMicros"], "11");
+    assert_eq!(keys["keys"][0]["admitted"], cost["totals"]["admitted"]);
+}
+
+#[tokio::test]
+async fn forecast_needs_prior_history_and_excludes_today_even_at_the_business_day_boundary() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let path = format!("/api/usage/daily?days=7&end={START}");
+    let db = fixture.db.connection();
+    db.execute("UPDATE usage_daily SET day_epoch=?1", [UTC - 10 * DAY])
+        .unwrap();
+    db.execute(
+        "UPDATE attempts SET created_at_epoch=?1 WHERE id='old'",
+        [START - 1],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, &path).await["forecastHistory"], false);
+    db.execute("UPDATE attempts SET created_at_epoch=?1,usage_json=json_object('completeness','complete','inputTokens',0,'cachedTokens',0,'outputTokens',0) WHERE id='old'",[START-7*DAY]).unwrap();
+    db.execute("UPDATE usage_daily SET day_epoch=?1", [UTC - DAY])
+        .unwrap();
+    assert_eq!(get(&usage, &path).await["forecastHistory"], false);
+    db.execute("UPDATE usage_daily SET day_epoch=?1", [UTC - 10 * DAY])
+        .unwrap();
+    let week = get(&usage, &path).await;
+    assert_eq!(week["forecastHistory"], true);
+    assert_eq!(week["buckets"][0]["metrics"]["apiPicos"], "0");
+    assert_eq!(week["buckets"][0]["metrics"]["apiPriced"], 1);
+    assert_eq!(week["buckets"][6]["requests"], 0);
+}
+
+#[tokio::test]
 async fn daily_capacity_counts_the_same_known_prices_as_history_and_keys() {
     let fixture = Fixture::new();
     fixture.seed();

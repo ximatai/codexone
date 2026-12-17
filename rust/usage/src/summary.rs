@@ -1,3 +1,4 @@
+use crate::cost::PRICE_COLUMNS;
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, params, params_from_iter};
@@ -58,7 +59,20 @@ struct DayTotals {
     unknown: BTreeMap<String, i64>,
 }
 
-pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) -> Result<Value> {
+pub(crate) fn daily(
+    db: &Connection,
+    query: &Query,
+    day: BusinessDay,
+    now: i64,
+    price_days: bool,
+) -> Result<Value> {
+    // The live overview only plots activity. Avoid repricing seven days on
+    // every push when the only monetary column is today's per-Key total.
+    let price_columns = if price_days {
+        PRICE_COLUMNS
+    } else {
+        crate::cost::NO_PRICE_COLUMNS
+    };
     let offset = day.seconds();
     let detail = Predicate::usage(query, false, true, now);
     // Archive keys are UTC midnight labels, not instants. Map the requested
@@ -74,7 +88,7 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
     }
     let mut statement = db.prepare(&format!("
         SELECT usage_json,outcome_json,created_at_epoch,
-               state='unknown' OR closed_unknown_at_epoch IS NOT NULL,1
+               state='unknown' OR closed_unknown_at_epoch IS NOT NULL,1,{price_columns}
         FROM attempts WHERE {}
         UNION ALL
         SELECT json_object('inputTokens',input_tokens,'outputTokens',output_tokens,'cachedTokens',cached_tokens,
@@ -84,8 +98,8 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
               'svgOutputTokens',svg_output_tokens,'svgReasoningTokens',svg_reasoning_tokens,
               'completeness',completeness,'priceCompleteness',CASE WHEN price_unknown=0 THEN 'complete' ELSE 'partial' END),
             json_object('kind',NULLIF(outcome,''),'failure',NULLIF(failure,'')),
-            day_epoch-?,usage_unknown,requests
-        FROM usage_daily WHERE {}",detail.sql(),archive.sql()))?;
+            day_epoch-?,usage_unknown,requests,{}
+        FROM usage_daily WHERE {}",detail.sql(),crate::cost::NO_PRICE_COLUMNS,archive.sql()))?;
     let mut values = detail.values;
     values.push(offset.into());
     values.extend(archive.values);
@@ -94,7 +108,11 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
     while let Some(row) = cursor.next()? {
         let at = day.start(row.get(2)?);
         let bucket = daily.entry(at).or_default();
-        let sample = Sample::read(row)?;
+        let sample = if price_days {
+            Sample::priced(row, 5)?
+        } else {
+            Sample::read(row)?
+        };
         let requests = row.get(4)?;
         bucket.totals.record_totals(at, &sample, requests)?;
         if let Some(reason) = sample.outcome.failure {
@@ -121,15 +139,30 @@ pub(crate) fn daily(db: &Connection, query: &Query, day: BusinessDay, now: i64) 
             json!({
                 "atUnixSeconds": at, "requests": totals.requests, "succeeded": totals.succeeded,
                 "failed": totals.failed, "cancelled": totals.cancelled,
-                "metrics": if totals.requests==0 {empty.clone()} else {totals.metrics()},
+                "metrics": if totals.requests==0 {empty.clone()} else if price_days {totals.priced_metrics()} else {totals.metrics()},
                 "failures": bucket.failures, "unknownReasons": bucket.unknown,
                 "usageUnknown": bucket.unknown.values().sum::<i64>(),
                 "recordedRejections": rejections.get(&at).copied().unwrap_or(0)
             })
         })
         .collect();
+    // A quiet day is a valid zero only when we have evidence the gateway
+    // already had history at the start of the forecast window.
+    let forecast_history = price_days
+        && query.end == day.start(now)
+        && query.end - query.start == 7 * DAY
+        && query.key.is_none()
+        && query.model.is_none()
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attempts WHERE created_at_epoch<=?1)
+            AND NOT EXISTS(SELECT 1 FROM attempts WHERE created_at_epoch IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM usage_daily WHERE day_epoch>=?2 AND day_epoch<?3)",
+            params![query.start, query.start + offset, query.end + offset],
+            |row| row.get::<_, bool>(0),
+        )?;
     Ok(json!({
         "businessDay": day.document(), "timezone": day.timezone(),
+        "forecastHistory":forecast_history,
         "days": (query.end - query.start) / DAY, "buckets": buckets,
         "lastDayFirstToken":crate::performance::latest_tokens(db,query,now)?,
     }))
@@ -287,6 +320,23 @@ pub(crate) fn keys(
         },
     )?;
     let mut usage = bounded(usage, 256)?;
+    if let Some(prices) = crate::cost::key_prices(
+        db,
+        start,
+        end,
+        usage
+            .iter()
+            .filter_map(|(id, _, _)| Some((id.clone()?, Default::default())))
+            .collect(),
+    )? {
+        for (id, _, doc) in &mut usage {
+            id.as_ref()
+                .and_then(|name| prices.get(name))
+                .copied()
+                .unwrap_or_default()
+                .publish(doc);
+        }
+    }
     // Visit the time/key covering index once, newest first. Skip never-used
     // keys and stop as soon as every retained last use is known. Keep the
     // later of this timestamp and the archive, including out-of-day activity.

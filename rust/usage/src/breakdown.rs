@@ -1,5 +1,6 @@
 //! Full-window aggregates with bounded memory. Common dimensions need only
 //! one pass, even when the response includes a merged tail.
+use crate::cost::PRICE_COLUMNS;
 use rusqlite::{Connection, params_from_iter};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -42,7 +43,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64, by: &str) -> Resu
     let mut other = Group::default();
     let mut tail_count = None;
     let mut statement = db.prepare(&format!(
-        "SELECT usage_json, outcome_json, created_at_epoch, {dimension} FROM attempts WHERE {filter}"
+        "SELECT usage_json, outcome_json, created_at_epoch, {dimension}, {PRICE_COLUMNS} FROM attempts WHERE {filter}"
     ))?;
     let mut records = statement.query(params_from_iter(&predicate.values))?;
     while let Some(row) = records.next()? {
@@ -51,7 +52,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64, by: &str) -> Resu
             .as_str_or_null()
             .map_err(|_| Error::Unavailable)?;
         let Some(name) = name else {
-            missing.record(row.get(2)?, &Sample::read(row)?)?;
+            missing.record(row.get(2)?, &Sample::priced(row, 4)?)?;
             continue;
         };
         // Usually all labels fit in the bounded map. If a new label would
@@ -86,7 +87,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64, by: &str) -> Resu
         } else {
             known.entry(name.to_owned()).or_default()
         };
-        group.record(row.get(2)?, &Sample::read(row)?)?;
+        group.record(row.get(2)?, &Sample::priced(row, 4)?)?;
     }
     let mut groups: Vec<_> = known.into_iter().map(|(name, g)| (Some(name), g)).collect();
     groups.sort_by_key(|(_, g)| std::cmp::Reverse(g.requests));
@@ -114,6 +115,6 @@ fn document(name: Option<&str>, group: Group, other: bool, groups: i64) -> Value
     json!({
         "name":name, "other":other, "groups":groups, "requests":group.requests,
         "succeeded":group.succeeded, "failed":group.failed, "cancelled":group.cancelled,
-        "incomplete":group.incomplete, "lastUnixSeconds":group.last, "metrics":group.metrics(),
+        "incomplete":group.incomplete, "lastUnixSeconds":group.last, "metrics":group.priced_metrics(),
     })
 }
