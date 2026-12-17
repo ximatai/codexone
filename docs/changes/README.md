@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [模型重新启用与账号范围](model-routing/proposal.md) · [验收](model-routing/tasks.md)
+
 - [CLI 费用查询与运行诊断](cli-spend/proposal.md) · [验收](cli-spend/tasks.md)
 
 - [套餐费用分层展示](cost-dashboard/proposal.md) · [验收](cost-dashboard/tasks.md)
