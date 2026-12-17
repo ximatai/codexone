@@ -104,6 +104,24 @@ test("round two overview, usage, account name and key expiration", async ({
         admissionAllowed: true,
         optionalWorkAllowed: true,
       };
+    else if (path === "/api/models")
+      json = {
+        revision: 1,
+        active: [
+          {
+            id: "synthetic-text",
+            state: "enabled",
+            reasoningEfforts: ["high"],
+            defaultReasoningEffort: "high",
+          },
+        ],
+        retired: [],
+        candidates: [],
+        imageModels: [],
+        account: null,
+        fetchedAt: null,
+      };
+    else if (path === "/api/usage/model-idle") json = { models: [] };
     else if (path === "/api/keys/options")
       json = { models: ["synthetic-text"], imageModels: [] };
     else if (path === "/api/keys") json = { keys: [key], nextCursor: null };

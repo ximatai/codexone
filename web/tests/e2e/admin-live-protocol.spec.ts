@@ -82,6 +82,8 @@ test("live metadata preserves content, invalid sections fall back, and revocatio
   const keys = keySummary.parse(sections.keys.data);
   keys.keys[0].estimatedMicros = "1750000";
   keys.keys[0].priceUsageIncomplete = true;
+  keys.keys[0].apiPicos = "420000000000";
+  keys.keys[0].apiPriced = 1;
   sections.keys.data = keys;
   const now = Date.now() / 1000;
   const snapshot = {
@@ -97,7 +99,13 @@ test("live metadata preserves content, invalid sections fall back, and revocatio
     "live",
   );
   const keyPanel = page.getByRole("region", { name: "今日 Key 请求汇总" });
-  await expect(keyPanel.getByText("≥ $1.75", { exact: true })).toBeVisible();
+  await expect(keyPanel.getByText("$0.42", { exact: true })).toBeVisible();
+  await expect(
+    keyPanel.getByText("已计价 1 / " + keys.keys[0].admitted.toLocaleString(), {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(keyPanel.getByText(/1\.75/)).toHaveCount(0);
   const protocol = page.getByRole("region", { name: "协议观测" });
   await expect(protocol).toHaveCount(0);
   const previous =
