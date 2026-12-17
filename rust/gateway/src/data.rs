@@ -497,7 +497,12 @@ impl DataPlane {
             .map_or(configuration.models.as_slice(), |directory| {
                 &directory.active
             });
-        rejection.inspect(&request, models);
+        rejection.inspect(
+            &request,
+            models,
+            snapshot.as_deref(),
+            authorization.as_ref(),
+        );
         let stream_compaction = request.stream_compaction;
         if compact && stream_compaction {
             return Err(ProtocolError::new(403, "model_not_allowed").into());

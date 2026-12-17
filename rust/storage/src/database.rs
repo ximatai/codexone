@@ -252,6 +252,23 @@ impl Database {
     }
 
     /// Borrow the locked writer for adapter queries.
+    /// Optional v19 model metadata. Create lazily on the first admin write,
+    /// never during recovery or when opening a read-only database.
+    pub fn ensure_model_observations(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS model_observations(
+            account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, observed INTEGER NOT NULL, models TEXT NOT NULL);",
+        )
+    }
+
+    pub fn ensure_model_history(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS model_history(
+            revision INTEGER PRIMARY KEY, saved INTEGER NOT NULL, document TEXT NOT NULL);",
+        )
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.connection
     }

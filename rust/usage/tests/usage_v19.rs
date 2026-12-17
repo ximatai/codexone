@@ -1241,6 +1241,27 @@ async fn efficiency_uses_matching_account_and_anchors_and_rejects_ambiguous_comp
 }
 
 #[tokio::test]
+async fn idle_models_need_prior_use_and_no_recent_admission() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    let usage = Usage::new(fixture.reader(), BusinessDay::default());
+    db.execute("INSERT INTO health_models VALUES ('unused')", [])
+        .unwrap();
+    let path = "/api/usage/model-idle";
+    assert_eq!(get(&usage, path).await["models"], json!([]));
+    db.execute("UPDATE attempts SET created_at_epoch=?1", [NOW - 30 * DAY])
+        .unwrap();
+    assert_eq!(get(&usage, path).await["models"], json!(["model"]));
+    db.execute(
+        "UPDATE attempts SET created_at_epoch=?1 WHERE id='complete'",
+        [NOW - 30 * DAY + 1],
+    )
+    .unwrap();
+    assert_eq!(get(&usage, path).await["models"], json!([]));
+}
+
+#[tokio::test]
 async fn model_evidence_requires_the_same_key_model_and_identity_and_final_generation() {
     let fixture = Fixture::new();
     let db = fixture.db.connection();
@@ -1289,7 +1310,7 @@ async fn model_evidence_requires_the_same_key_model_and_identity_and_final_gener
             "settled"
         };
         let admission = json!({"model":model,"mode":mode});
-        let outcome = json!({"kind":kind,"fault":fault,"message":"synthetic upstream message"});
+        let outcome = json!({"kind":kind,"fault":fault,"firstTokenMilliseconds":125,"message":"synthetic upstream message"});
         db.execute(
             "INSERT INTO attempts(id,principal,key_id,namespace,identity,window_id,policy_version,pricing_version,
                 reserved,state,admission_json,created_at_epoch,outcome_json,closed_unknown_at_epoch)
@@ -1298,12 +1319,17 @@ async fn model_evidence_requires_the_same_key_model_and_identity_and_final_gener
                 outcome.to_string(), (id=="closed").then_some(NOW-1)],
         ).unwrap();
     }
+    db.execute(
+        "UPDATE attempts SET output_rate='62.4' WHERE id='recovered'",
+        [],
+    )
+    .unwrap();
     assert_eq!(
         get(&usage, path).await,
         json!({"asOf":NOW, "accounts":[
-            {"id":"a","successAt":NOW-60,"failure":{"at":NOW-7200,"reason":"overloaded","usagePending":false}},
-            {"id":"b","successAt":NOW-DAY,"failure":{"at":NOW-54,"reason":"other","usagePending":false}},
-            {"id":"c","successAt":null,"failure":{"at":NOW-47,"reason":"overloaded","usagePending":true}}
+            {"id":"a","performance":{"requests":2,"succeeded":1,"rateLimited":0,"tokenP95":125,"rateMedian":62.4},"successAt":NOW-60,"failure":{"at":NOW-7200,"reason":"overloaded","usagePending":false}},
+            {"id":"b","performance":{"requests":2,"succeeded":1,"rateLimited":0,"tokenP95":125,"rateMedian":null},"successAt":NOW-DAY,"failure":{"at":NOW-54,"reason":"other","usagePending":false}},
+            {"id":"c","performance":{"requests":0,"succeeded":0,"rateLimited":0,"tokenP95":null,"rateMedian":null},"successAt":null,"failure":{"at":NOW-47,"reason":"overloaded","usagePending":true}}
         ]})
     );
     assert_eq!(

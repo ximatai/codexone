@@ -359,7 +359,7 @@ impl PrimingTransport for PrimingProbe {
 fn catalog() -> Vec<PrimingModel> {
     vec![PrimingModel {
         catalog_revision: None,
-        account: None,
+        accounts: Vec::new(),
         id: "synthetic-model".into(),
         input_micros_per_million: 1,
         output_micros_per_million: 1,

@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::managed::GovernanceWriter;
 
+mod maintenance;
 mod routing;
 use routing::{Routing, Strategy};
 
@@ -33,18 +34,82 @@ pub struct Snapshot {
     pub active: Vec<Model>,
     retired: Vec<Model>,
     #[serde(default)]
-    account_for_model: HashMap<String, String>,
+    account_for_model: HashMap<String, AccountScope>,
     #[serde(default)]
     routing: Routing,
+    #[serde(default)]
+    auto_discovery: bool,
+}
+
+// Preserve the legacy string representation for a single pinned account.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum AccountScope {
+    Fixed(String),
+    Group(Vec<String>),
+}
+
+impl AccountScope {
+    fn ids(&self) -> &[String] {
+        match self {
+            Self::Fixed(id) => std::slice::from_ref(id),
+            Self::Group(ids) => ids,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        let ids = self.ids();
+        (1..=64).contains(&ids.len())
+            && ids.iter().all(|id| valid_id(id) && id.len() <= 64)
+            && ids.iter().collect::<HashSet<_>>().len() == ids.len()
+    }
+
+    fn stored(&self) -> Result<String> {
+        match self {
+            Self::Fixed(id) => Ok(id.clone()),
+            Self::Group(ids) => serde_json::to_string(ids).map_err(|_| Error::Unavailable),
+        }
+    }
 }
 
 impl Snapshot {
-    pub fn model_owner(&self, model: &str) -> Option<&str> {
-        self.account_for_model.get(model).map(String::as_str)
+    pub fn is_retired(&self, id: &str) -> bool {
+        self.retired.iter().any(|m| m.id == id)
+    }
+
+    pub fn route_accounts(&self, model: &str) -> &[String] {
+        self.account_for_model
+            .get(model)
+            .map_or(&[], AccountScope::ids)
+    }
+
+    fn set_scope(&mut self, model: &str, value: &Value) -> Result<()> {
+        let mut ids: Vec<String> =
+            serde_json::from_value(value.clone()).map_err(|_| Error::InvalidCommand)?;
+        let scope = match ids.len() {
+            0 => {
+                self.account_for_model.remove(model);
+                return Ok(());
+            }
+            1 => AccountScope::Fixed(ids.remove(0)),
+            _ => AccountScope::Group(ids),
+        };
+        if !scope.valid() {
+            return Err(Error::InvalidCommand);
+        }
+        self.account_for_model.insert(model.into(), scope);
+        Ok(())
+    }
+
+    fn describe_scope(&self, model: &str, row: &mut Value) {
+        let ids = self.route_accounts(model);
+        row["account"] = json!(if ids.len() == 1 { ids.first() } else { None });
+        row["routeAccounts"] = json!(ids);
     }
 
     fn validate(&self, images: Option<&ImageConfiguration>) -> Result<()> {
-        if !self.routing.valid()
+        if !self.account_for_model.values().all(AccountScope::valid)
+            || !self.routing.valid()
             || !valid_models(&self.active)
             || (!self.retired.is_empty() && !valid_models(&self.retired))
             || images.is_some_and(|images| !images.is_valid(&self.active))
@@ -68,7 +133,7 @@ struct Discovery {
 
 impl Discovery {
     fn fresh(&self, now: i64) -> bool {
-        now - self.fetched_at < DISCOVERY_TTL
+        (0..DISCOVERY_TTL).contains(&(now - self.fetched_at))
     }
 
     fn entry(&self, id: &str) -> Option<&Value> {
@@ -89,6 +154,9 @@ struct ObservedModels {
 struct State {
     snapshot: Arc<Snapshot>,
     discovery: Option<Discovery>,
+    history: Option<maintenance::Saved>,
+    observations_degraded: bool,
+    listings: Arc<codexone_execution::ModelListings>,
     capabilities: HashMap<String, ObservedModels>,
 }
 
@@ -130,17 +198,29 @@ impl Directory {
             retired: Vec::new(),
             account_for_model: HashMap::new(),
             routing: Routing::default(),
+            auto_discovery: false,
         });
         snapshot
             .validate(config.image_generation.as_ref())
             .map_err(|_| Error::Unavailable)?;
+        let (history, capabilities) = writer
+            .run(Work::Read, |db, _, _| {
+                Ok(maintenance::load(db.connection()))
+            })
+            .await
+            .unwrap_or_default();
+        let observations_degraded = capabilities.is_none();
+        let capabilities = capabilities.unwrap_or_default();
         Ok(Self {
             writer,
             runtime,
             state: Arc::new(Mutex::new(State {
                 snapshot: Arc::new(snapshot),
                 discovery: None,
-                capabilities: HashMap::new(),
+                history,
+                observations_degraded,
+                listings: maintenance::index(&capabilities),
+                capabilities,
             })),
             config: config.clone(),
             diagnosing: Semaphore::new(1),
@@ -198,7 +278,14 @@ impl Directory {
             }
             match route {
                 Endpoint::Read => {},
-                Endpoint::Refresh(id) => self.refresh(id).await?,
+                Endpoint::History=>{
+                    let (revision,history)={
+                        let state=self.state.lock().unwrap();
+                        (state.snapshot.revision,state.history.clone().ok_or(Error::Unavailable)?)
+                    };
+                    return Ok(json!({"revision":revision,"history":maintenance::history(&history)}));
+                }
+                Endpoint::Refresh(id) => self.refresh(id,true).await?,
                 _ => {
                     let content_type = crate::headers::values(request.headers(), "content-type");
                     if !matches!(content_type.as_slice(), [value] if value.to_ascii_lowercase().starts_with("application/json"))
@@ -290,7 +377,7 @@ impl Directory {
         Ok(report)
     }
 
-    async fn refresh(&self, id: &str) -> Result<()> {
+    async fn refresh(&self, id: &str, manual: bool) -> Result<()> {
         let _permit = self.refreshing.try_acquire().map_err(|_| Error::Conflict)?;
         let fingerprint = &self.config.client_fingerprint;
         let version = fingerprint
@@ -331,56 +418,85 @@ impl Directory {
             .cloned()
             .collect();
         let fetched_at = crate::unix_time();
-        let mut state = self.state.lock().unwrap();
-        state
-            .capabilities
-            .retain(|_, entry| (0..DISCOVERY_TTL).contains(&(fetched_at - entry.observed_at)));
-        if state.capabilities.len() >= 64
-            && !state.capabilities.contains_key(id)
-            && let Some(oldest) = state
-                .capabilities
-                .iter()
-                .min_by_key(|(_, entry)| entry.observed_at)
-                .map(|(id, _)| id.clone())
-        {
-            state.capabilities.remove(&oldest);
-        }
-        state.capabilities.insert(
-            id.into(),
-            ObservedModels {
-                revision: account_revision,
-                observed_at: fetched_at,
-                models: entries
-                    .iter()
-                    .filter_map(|v| v["slug"].as_str().map(str::to_owned))
-                    .collect(),
-            },
-        );
-        state.discovery = Some(Discovery {
-            account: id.into(),
-            account_revision,
-            revision: Uuid::new_v4().to_string().to_ascii_uppercase(),
-            fetched_at,
-            entries,
-        });
-        Ok(())
+        let id = id.to_owned();
+        let state = self.state.clone();
+        let models: Vec<_> = entries
+            .iter()
+            .filter_map(|v| v["slug"].as_str().map(str::to_owned))
+            .collect();
+        self.writer
+            .run(Work::Optional, move |db, _, _| {
+                let tx = db.begin_immediate()?;
+                if state.lock().unwrap().observations_degraded {
+                    let current: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM accounts
+                        WHERE id=?1 AND revision=?2 AND mode='enabled' AND authorization='ready')",
+                        params![id, account_revision],
+                        |r| r.get(0),
+                    )?;
+                    if !current {
+                        return Err(Error::Conflict);
+                    }
+                } else {
+                    maintenance::save_listing(&tx, &id, account_revision, fetched_at, &models)?;
+                }
+                let mut state = state.lock().unwrap();
+                if !manual && !state.snapshot.auto_discovery {
+                    return Err(Error::Conflict);
+                }
+                tx.commit()?;
+                state.capabilities.retain(|_, entry| {
+                    (0..DISCOVERY_TTL).contains(&(fetched_at - entry.observed_at))
+                });
+                if state.capabilities.len() >= 64
+                    && !state.capabilities.contains_key(&id)
+                    && let Some(oldest) = state
+                        .capabilities
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.observed_at)
+                        .map(|(id, _)| id.clone())
+                {
+                    state.capabilities.remove(&oldest);
+                }
+                state.capabilities.insert(
+                    id.clone(),
+                    ObservedModels {
+                        revision: account_revision,
+                        observed_at: fetched_at,
+                        models,
+                    },
+                );
+                state.listings = maintenance::index(&state.capabilities);
+                if manual {
+                    state.discovery = Some(Discovery {
+                        account: id,
+                        account_revision,
+                        revision: Uuid::new_v4().to_string().to_ascii_uppercase(),
+                        fetched_at,
+                        entries,
+                    });
+                }
+                Ok(())
+            })
+            .await
     }
 
     fn document(&self) -> Value {
         let state = self.state.lock().unwrap();
         let snapshot = &state.snapshot;
-        let discovery = state.discovery.as_ref();
+        let discovery = state
+            .discovery
+            .as_ref()
+            .filter(|d| d.fresh(crate::unix_time()));
         let active: Vec<_> = snapshot
             .active
             .iter()
             .map(|model| {
                 let mut row = metadata(model, "enabled", None, false);
-                row["account"] = json!(snapshot.model_owner(&model.id));
+                snapshot.describe_scope(&model.id, &mut row);
                 row["inputMicrosPerMillion"] = json!(model.input_micros_per_million);
                 row["outputMicrosPerMillion"] = json!(model.output_micros_per_million);
-                if let Some(update) =
-                    refreshed_profile(snapshot, model, discovery, crate::unix_time())
-                {
+                if let Some(update) = refreshed_profile(model, discovery, crate::unix_time()) {
                     row["profileUpdate"] = metadata(
                         &update,
                         "enabled",
@@ -395,30 +511,23 @@ impl Directory {
             .retired
             .iter()
             .map(|model| {
-                if let Some(discovery) = discovery
-                    && snapshot.account_for_model.get(&model.id) == Some(&discovery.account)
-                    && let Some(entry) = discovery.entry(&model.id)
-                {
-                    let mut updated = from_candidate(
-                        &model.id,
-                        entry,
-                        model.input_micros_per_million,
-                        model.output_micros_per_million,
-                    );
-                    updated.reasoning_settings = model.reasoning_settings.clone();
+                let mut row = metadata(model, "retired", None, false);
+                row["inputMicrosPerMillion"] = json!(model.input_micros_per_million);
+                row["outputMicrosPerMillion"] = json!(model.output_micros_per_million);
+                snapshot.describe_scope(&model.id, &mut row);
+                if let Some(mut updated) = refreshed_profile(model, discovery, crate::unix_time()) {
                     let reset = reasoning_reset(&updated);
                     if reset {
                         updated.reasoning_settings = None;
                     }
-                    metadata(
+                    row["profileUpdate"] = metadata(
                         &updated,
                         "retired",
                         Some(model.vision_input == Some(true)),
                         reset,
-                    )
-                } else {
-                    metadata(model, "retired", None, false)
+                    );
                 }
+                row
             })
             .collect();
         let known: HashSet<_> = snapshot
@@ -451,11 +560,16 @@ impl Directory {
             .filter(|(_, entry)| (0..DISCOVERY_TTL).contains(&(now - entry.observed_at)))
             .collect();
         json!({
+            "autoDiscovery":snapshot.auto_discovery,
+            "historyCount":state.history.as_ref().map(Vec::len),
+            "observationsDegraded":state.observations_degraded,
             "routing":{"strategy":snapshot.routing.strategy,"priority":snapshot.routing.priority,
                 "inherited":self.inherited,"effective":snapshot.routing.effective(self.inherited)},
             "observations":observations,"observationTtlSeconds":DISCOVERY_TTL,
             "revision": snapshot.revision, "active": active, "retired": retired, "candidates": candidates,
             "imageModels": self.image_models(), "account": discovery.map(|entry| &entry.account),
+            "candidateAccountRevision":discovery.map(|d|d.account_revision),
+            "candidateModels":discovery.map(|d|d.entries.iter().filter_map(|e|e["slug"].as_str()).collect::<Vec<_>>()),
             "candidateRevision": discovery.map(|entry| &entry.revision), "fetchedAt": discovery.map(|entry| entry.fetched_at),
         })
     }
@@ -466,7 +580,10 @@ impl Directory {
             .and_then(Value::as_i64)
             .filter(|revision| (0..i64::MAX).contains(revision))
             .ok_or(Error::InvalidCommand)?;
-        let id = if matches!(route, Endpoint::Routing) {
+        let id = if matches!(
+            route,
+            Endpoint::Routing | Endpoint::Batch | Endpoint::Discovery
+        ) {
             ""
         } else {
             body.get("model")
@@ -474,7 +591,7 @@ impl Directory {
                 .filter(|id| (1..=128).contains(&id.len()))
                 .ok_or(Error::InvalidCommand)?
         };
-        let (next, expected_account) = {
+        let (next, expected_account, previous) = {
             let state = self.state.lock().unwrap();
             if state.snapshot.revision != expected {
                 return Err(Error::Conflict);
@@ -486,8 +603,27 @@ impl Directory {
             let discovery = state.discovery.as_ref();
             let mut account = None;
             match route {
+                Endpoint::Discovery if fields_only(body, &["revision", "enabled"]) => {
+                    next.auto_discovery = body
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .ok_or(Error::InvalidCommand)?;
+                }
+                Endpoint::Discovery => return Err(Error::InvalidCommand),
+                Endpoint::Restore => maintenance::restore(&mut next, &state, id, body)?,
+                Endpoint::Batch => {
+                    account = Some(maintenance::batch(&mut next, body, discovery, now)?)
+                }
                 Endpoint::Routing => {
                     next.routing = Routing::parse(body)?;
+                }
+                Endpoint::Scope => {
+                    if !fields_only(body, &["revision", "model", "routeAccounts"])
+                        || !body.contains_key("routeAccounts")
+                        || (index.is_none() && !next.retired.iter().any(|m| m.id == id))
+                    {
+                        return Err(Error::InvalidCommand);
+                    }
                 }
                 Endpoint::Change => {
                     account = change_enabled(&mut next, index, id, body, discovery, now)?
@@ -545,7 +681,7 @@ impl Directory {
                     let index = index.ok_or(Error::Conflict)?;
                     let discovery = matching_discovery(discovery, body, now)?;
                     let mut refreshed =
-                        refreshed_profile(&next, &next.active[index], Some(discovery), now)
+                        refreshed_profile(&next.active[index], Some(discovery), now)
                             .ok_or(Error::Conflict)?;
                     if reset != reasoning_reset(&refreshed) {
                         return Err(Error::Conflict);
@@ -558,11 +694,37 @@ impl Directory {
                 }
                 _ => unreachable!("write route"),
             }
+            if let Some(scope) = body.get("routeAccounts") {
+                next.set_scope(id, scope)?;
+            }
             next.validate(self.config.image_generation.as_ref())?;
-            (next, account)
+            (next, account, state.snapshot.clone())
         };
         let images = self.image_models();
+        let check_accounts =
+            if body.contains_key("routeAccounts") || matches!(route, Endpoint::Restore) {
+                next.route_accounts(id).to_vec()
+            } else {
+                Vec::new()
+            };
+        let replacements =
+            if matches!(route, Endpoint::Batch) && body.contains_key("replaceAccount") {
+                body["models"]
+                    .as_array()
+                    .ok_or(Error::InvalidCommand)?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
         let routing_change = matches!(route, Endpoint::Routing);
+        let candidate = body
+            .get("candidateRevision")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let record_history = !matches!(route, Endpoint::Routing | Endpoint::Discovery)
+            && self.state.lock().unwrap().history.is_some();
         let state = self.state.clone();
         self.writer.run(Work::Optional, move |db, _, _| {
             let serialized = serde_json::to_string(&next).map_err(|_| Error::Unavailable)?;
@@ -578,19 +740,33 @@ impl Directory {
                     params![id, revision], |row| row.get(0),
                 )?;
                 if !current { return Err(Error::Conflict); }
+                maintenance::check_target(&tx, &id, &replacements)?;
             }
-            if routing_change {
-                for id in &next.routing.priority {
-                    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)",[id],|row|row.get::<_,bool>(0))?{
-                        return Err(Error::UnknownAccount);
-                    }
+            let priority=next.routing.priority.iter().filter(|_|routing_change);
+            for id in check_accounts.iter().chain(priority) {
+                let exists:bool=tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)",[id],|row|row.get(0))?;
+                if !exists {
+                    return Err(Error::UnknownAccount);
                 }
+            }
+            let saved = crate::unix_time();
+            if record_history {
+                maintenance::save(&tx, &previous, saved)?;
             }
             store(&tx, &next, &serialized, &images)?;
             // The publication belongs to the accepted writer command. A cancelled admin
             // response cannot leave the running directory behind durable state.
             let mut current = state.lock().unwrap();
+            if let Some(candidate)=candidate && !current.discovery.as_ref().is_some_and(|d|
+                d.revision==candidate && d.fresh(crate::unix_time())) {
+                return Err(Error::Conflict);
+            }
             tx.commit()?;
+            if record_history && let Some(history)=&mut current.history{
+                history.insert(0, (saved, previous));
+                history.truncate(5);
+            }
             current.snapshot = Arc::new(next);
             Ok(())
         }).await
@@ -600,7 +776,12 @@ impl Directory {
 #[derive(Clone, Copy)]
 enum Endpoint<'a> {
     Read,
+    History,
+    Restore,
+    Batch,
+    Discovery,
     Routing,
+    Scope,
     Preview,
     Compatibility,
     Change,
@@ -614,7 +795,12 @@ impl<'a> Endpoint<'a> {
     fn recognize(request: &'a Request<Bytes>) -> Option<Self> {
         Some(match (request.method(), request.uri().path()) {
             (&Method::GET, "/api/models") => Self::Read,
+            (&Method::GET, "/api/models/history") => Self::History,
             (&Method::PUT, "/api/models") => Self::Change,
+            (&Method::PUT, "/api/models/restore") => Self::Restore,
+            (&Method::PUT, "/api/models/batch") => Self::Batch,
+            (&Method::PUT, "/api/models/discovery") => Self::Discovery,
+            (&Method::PUT, "/api/models/scope") => Self::Scope,
             (&Method::PUT, "/api/models/routing") => Self::Routing,
             (&Method::POST, "/api/models/preview") => Self::Preview,
             (&Method::POST, "/api/models/compatibility") => Self::Compatibility,
@@ -671,7 +857,14 @@ fn store(tx: &Transaction<'_>, next: &Snapshot, document: &str, images: &[String
             .map_err(|_| Error::Unavailable)?;
         tx.execute(
             "INSERT INTO model_directory_routes(model,account,reasoning_efforts) VALUES(?,?,?)",
-            params![model.id, next.account_for_model.get(&model.id), efforts],
+            params![
+                model.id,
+                next.account_for_model
+                    .get(&model.id)
+                    .map(AccountScope::stored)
+                    .transpose()?,
+                efforts
+            ],
         )?;
     }
     Ok(())
@@ -691,6 +884,7 @@ fn change_enabled(
         "revision",
         "enabled",
         "candidateRevision",
+        "routeAccounts",
         "inputMicrosPerMillion",
         "outputMicrosPerMillion",
         "allowedReasoningEfforts",
@@ -701,6 +895,7 @@ fn change_enabled(
         "revision",
         "enabled",
         "candidateRevision",
+        "routeAccounts",
         "resetReasoningSettings",
         "allowedReasoningEfforts",
         "defaultReasoningEffort",
@@ -721,14 +916,14 @@ fn change_enabled(
         return Ok(None);
     }
     let retired = next.retired.iter().position(|model| model.id == id);
-    let owner = next.account_for_model.get(id);
+
     if body
         .get("candidateRevision")
         .is_some_and(|revision| !revision.is_string())
     {
         return Err(Error::InvalidCommand);
     }
-    let discovery = if owner.is_some() || retired.is_none() {
+    let discovery = if body.contains_key("candidateRevision") || retired.is_none() {
         Some(matching_discovery(discovery, body, now)?)
     } else {
         None
@@ -742,10 +937,7 @@ fn change_enabled(
         }
         let reset = reset_requested(body)?;
         let original = next.retired.remove(index);
-        if let Some(owner) = owner {
-            let discovery = discovery
-                .filter(|entry| &entry.account == owner)
-                .ok_or(Error::Conflict)?;
+        if let Some(discovery) = discovery {
             let entry = discovery.entry(id).ok_or(Error::Conflict)?;
             let mut updated = from_candidate(
                 id,
@@ -753,6 +945,7 @@ fn change_enabled(
                 original.input_micros_per_million,
                 original.output_micros_per_million,
             );
+            updated.image_generation = original.image_generation;
             updated.reasoning_settings = original.reasoning_settings;
             if reset != reasoning_reset(&updated) {
                 return Err(Error::Conflict);
@@ -774,8 +967,7 @@ fn change_enabled(
         let discovery = discovery.expect("new models require discovery");
         let entry = discovery.entry(id).ok_or(Error::InvalidCommand)?;
         let (input, output) = rates(body)?;
-        next.account_for_model
-            .insert(id.into(), discovery.account.clone());
+
         from_candidate(id, entry, input, output)
     };
     if body.contains_key("allowedReasoningEfforts") || body.contains_key("defaultReasoningEffort") {
@@ -785,20 +977,8 @@ fn change_enabled(
     Ok(discovery.map(|entry| (entry.account.clone(), entry.account_revision)))
 }
 
-fn refreshed_profile(
-    snapshot: &Snapshot,
-    old: &Model,
-    discovery: Option<&Discovery>,
-    now: i64,
-) -> Option<Model> {
+fn refreshed_profile(old: &Model, discovery: Option<&Discovery>, now: i64) -> Option<Model> {
     let discovery = discovery.filter(|entry| entry.fresh(now))?;
-    if snapshot
-        .account_for_model
-        .get(&old.id)
-        .is_some_and(|owner| owner != &discovery.account)
-    {
-        return None;
-    }
     let entry = discovery.entry(&old.id)?;
     if old.upstream.as_ref() == Some(entry) {
         return None;

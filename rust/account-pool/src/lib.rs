@@ -5,7 +5,7 @@ mod routing;
 mod session;
 mod waiters;
 
-pub use health::{Health, HealthObservation, HealthOutcome, HealthUpdate};
+pub use health::{Health, HealthObservation, HealthOutcome, HealthUpdate, ModelListings};
 pub use routing::{
     Candidate, Preview, PreviewCandidate, ResetRank, RoutingPolicy, Selection, admit, preview,
     resolve_affinity, resolve_hint,

@@ -418,6 +418,7 @@ pub struct ManagedAdmissionRequest {
 /// Affinity supplied by the request transport on each preparation pass.
 #[derive(Clone, Debug, Default)]
 pub struct PoolRouting {
+    pub listings: std::sync::Arc<crate::ModelListings>,
     pub prefer_soonest_reset: bool,
     pub priority: Vec<String>,
     /// Directory snapshot used to validate and price this turn.

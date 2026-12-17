@@ -9,6 +9,11 @@ use crate::{DAY, Error, MAX_ATTEMPTS, Query, Result, query::FAULTS, sql::Predica
 
 #[derive(Default)]
 struct Evidence {
+    requests: usize,
+    succeeded: usize,
+    limits: usize,
+    tokens: Vec<i64>,
+    rates: Vec<f64>,
     success: Option<i64>,
     failure: Option<Value>,
 }
@@ -30,6 +35,21 @@ fn reason<'a>(fault: Option<&'a str>, failure: Option<&'a str>) -> &'a str {
     }
 }
 
+// Only report models with positive prior use. If the bounded window cannot
+// reach 30 days, no model can satisfy the HAVING clause.
+pub(crate) fn idle(db: &Connection, now: i64) -> Result<Value> {
+    let mut stmt=db.prepare("WITH recent AS (
+        SELECT created_at_epoch,admission_json FROM attempts INDEXED BY attempts_created
+        WHERE created_at_epoch IS NOT NULL ORDER BY created_at_epoch DESC LIMIT 10000)
+        SELECT h.model FROM recent r JOIN health_models h ON h.model=json_extract(r.admission_json,'$.model')
+        WHERE coalesce(json_extract(r.admission_json,'$.mode'),'generation')='generation'
+        GROUP BY h.model HAVING MAX(r.created_at_epoch)<=?1 LIMIT 48")?;
+    let models = stmt
+        .query_map([now - 30 * DAY], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!({"models":models}))
+}
+
 pub(crate) fn recent(db: &Connection, key: String, model: String, now: i64) -> Result<Value> {
     let query = Query {
         start: now - DAY,
@@ -44,7 +64,7 @@ pub(crate) fn recent(db: &Connection, key: String, model: String, now: i64) -> R
     // closed_unknown is an administrative closure, not a provider result.
     let mut statement = db.prepare(&format!(
         "SELECT identity,created_at_epoch,json_extract(outcome_json,'$.kind'),
-            json_extract(outcome_json,'$.fault'),json_extract(outcome_json,'$.failure'),state='unknown'
+            json_extract(outcome_json,'$.fault'),json_extract(outcome_json,'$.failure'),state='unknown',json_extract(outcome_json,'$.firstTokenMilliseconds'),output_rate
          FROM attempts WHERE {} AND state IN ('settled','unknown') AND closed_unknown_at_epoch IS NULL
          AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=attempts.identity
             AND a.namespace=attempts.namespace)
@@ -81,6 +101,25 @@ pub(crate) fn recent(db: &Connection, key: String, model: String, now: i64) -> R
         }
         let entry = accounts.entry(id.to_owned()).or_default();
         let at: i64 = row.get(1)?;
+        if !pending {
+            entry.requests += 1;
+            if cause.is_none() {
+                entry.succeeded += 1;
+                entry
+                    .tokens
+                    .extend(row.get::<_, Option<i64>>(6)?.filter(|n| *n >= 0));
+                entry.rates.extend(
+                    row.get::<_, Option<String>>(7)?
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v >= 0.0),
+                );
+            }
+            if row.get_ref(4)?.as_str().ok() == Some("rate_limited")
+                || cause == Some("quota_exhausted")
+            {
+                entry.limits += 1;
+            }
+        }
         if let Some(reason) = cause {
             entry
                 .failure
@@ -89,8 +128,11 @@ pub(crate) fn recent(db: &Connection, key: String, model: String, now: i64) -> R
             entry.success.get_or_insert(at);
         }
     }
-    let records: Vec<Value> = accounts.into_iter().map(|(id, evidence)| {
-        json!({"id":id,"successAt":evidence.success,"failure":evidence.failure})
+    let records: Vec<Value> = accounts.into_iter().map(|(id, mut evidence)| {
+        evidence.tokens.sort_unstable();
+        let p95=evidence.tokens.get((evidence.tokens.len()*95).div_ceil(100).saturating_sub(1));
+        let speed=crate::overview::median(&mut evidence.rates);
+        json!({"id":id,"performance":{"requests":evidence.requests,"succeeded":evidence.succeeded,"rateLimited":evidence.limits,"tokenP95":p95,"rateMedian":speed},"successAt":evidence.success,"failure":evidence.failure})
     }).collect();
     Ok(json!({"asOf":now,"accounts":records}))
 }

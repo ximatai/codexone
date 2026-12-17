@@ -156,6 +156,7 @@ enum Endpoint {
     Breakdown,
     Cost,
     Efficiency,
+    ModelIdle,
     ModelEvidence,
     Daily,
     InFlight,
@@ -172,6 +173,7 @@ impl Endpoint {
             "/api/usage/breakdown" => Self::Breakdown,
             "/api/usage/cost" => Self::Cost,
             "/api/usage/efficiency" => Self::Efficiency,
+            "/api/usage/model-idle" => Self::ModelIdle,
             "/api/usage/model-evidence" => Self::ModelEvidence,
             "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
@@ -244,6 +246,12 @@ impl Usage {
                 let query = Query::parse(raw)?;
                 self.reader
                     .read(move |db| performance::report(db, &query, now))
+                    .await
+            }
+            Endpoint::ModelIdle => {
+                parameters(raw, &[])?;
+                self.reader
+                    .read(move |db| model_evidence::idle(db, now))
                     .await
             }
             Endpoint::ModelEvidence => {

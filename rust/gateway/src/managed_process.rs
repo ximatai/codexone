@@ -2197,7 +2197,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let (status, configured) = manage("PUT", routing, Some(policy.clone()));
     assert_eq!(status, 200, "{configured}");
     assert_eq!(configured["routing"]["effective"], "priority");
-    assert_eq!(configured["active"][1]["account"], "account-a");
+    assert_eq!(configured["active"][1]["routeAccounts"], json!([]));
     assert!(configured["observations"]["account-a"]["models"].is_array());
     assert_eq!(manage("PUT", routing, Some(policy)).0, 409);
     let preview = "/api/models/preview";
@@ -2300,6 +2300,27 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         .0,
         200
     );
+    assert_eq!(
+        manage(
+            "PUT",
+            "/api/models/scope",
+            Some(
+                json!({"revision":4,"model":"synth-next","routeAccounts":["account-a","account-b"]})
+            )
+        )
+        .0,
+        200
+    );
+    let batch = json!({"revision":5,"replaceAccount":"account-b","models":["synth-next"],"candidateRevision":refreshed["candidateRevision"]});
+    let (status, replaced) = manage("PUT", "/api/models/batch", Some(batch));
+    assert_eq!(status, 200, "{replaced}");
+    assert_eq!(replaced["active"][1]["routeAccounts"], json!(["account-a"]));
+    assert_eq!(
+        replaced["routing"]["priority"],
+        configured["routing"]["priority"]
+    );
+    let undo = json!({"revision":6,"sourceRevision":5,"model":"synth-next"});
+    assert_eq!(manage("PUT", "/api/models/restore", Some(undo)).0, 200);
     gateway.terminate();
 
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -2318,12 +2339,16 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         launch_with_stderr(root, Some(port), stderr.reopen().unwrap().into());
     let (status, stored) = request(admin, "GET", "/api/models", Some(ADMIN), None);
     assert_eq!(status, 200, "{stored}");
-    assert_eq!(stored["revision"], 4);
+    assert_eq!(stored["revision"], 7);
+    assert_eq!(
+        stored["active"][1]["routeAccounts"],
+        json!(["account-a", "account-b"])
+    );
     assert_eq!(
         stored["routing"]["priority"],
         json!(["account-b", "account-a"])
     );
-    assert_eq!(stored["observations"], json!({}));
+    assert!(stored["observations"]["account-a"]["models"].is_array());
     assert_eq!(stored["active"][0]["inputMicrosPerMillion"], 1_000_000);
     assert_eq!(stored["active"][1]["contextWindow"], 65_536);
     assert_eq!(stored["candidateRevision"], Value::Null);
@@ -2334,7 +2359,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
             "/api/models/reasoning",
             Some(ADMIN),
             Some(json!({
-                "revision": 4, "model": "synth-text", "allowedReasoningEfforts": ["high"],
+                "revision": 7, "model": "synth-text", "allowedReasoningEfforts": ["high"],
                 "defaultReasoningEffort": "high",
             }))
         )
@@ -2354,6 +2379,68 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
         .0,
         403
     );
+
+    // Reproduce a model pinned to a stopped account after the discovery cache was lost.
+    let put = |path, body| request(admin, "PUT", path, Some(ADMIN), Some(body));
+    let scope = |revision, ids: Value| {
+        put(
+            "/api/models/scope",
+            json!({"revision":revision,"model":"synth-text","routeAccounts":ids}),
+        )
+    };
+    assert_eq!(scope(8, json!(["account-b", "account-b"])).0, 400);
+    assert_eq!(scope(8, json!(["account-b"])).0, 200);
+    assert_eq!(scope(8, json!([])).0, 409);
+    let check = |revision| {
+        request(
+            admin,
+            "POST",
+            "/api/models/preview",
+            Some(ADMIN),
+            Some(
+                json!({"revision":revision,"key":issued["key"]["id"],"model":"synth-text","kind":"text","effort":"high"}),
+            ),
+        )
+    };
+    let denied = check(9);
+    assert_eq!(denied.0, 200);
+    assert_eq!(denied.1["selected"], Value::Null);
+    let verify_denial = |status, reason: &str| {
+        let (actual, body) = request(
+            data,
+            "POST",
+            "/v1/responses",
+            Some(key),
+            Some(json!({"model":"synth-text","input":"synthetic","reasoning":{"effort":"high"}})),
+        );
+        assert_eq!(actual, status, "{body}");
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let recorded: String = db
+            .query_row(
+                "SELECT reason FROM request_diagnostics WHERE request_id=?1 AND model='synth-text'",
+                [body["error"]["request_id"].as_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, reason);
+    };
+    verify_denial(503, "model_account_disabled");
+    let retired = put(
+        "/api/models",
+        json!({"revision":9,"model":"synth-text","enabled":false}),
+    );
+    assert_eq!(retired.1["retired"][0]["account"], "account-b");
+    verify_denial(403, "model_retired");
+    let restored = put(
+        "/api/models",
+        json!({"revision":10,"model":"synth-text","enabled":true,"routeAccounts":["account-b","account-a"]}),
+    );
+    assert_eq!(restored.0, 200, "{restored:?}");
+    assert_eq!(restored.1["active"][1]["inputMicrosPerMillion"], 1_000_000);
+    assert_eq!(restored.1["active"][1]["reasoningEfforts"], json!(["high"]));
+    assert_eq!(check(11).1["selected"], "account-a");
+    assert_eq!(scope(11, json!([])).0, 200);
+    assert_eq!(check(12).1["selected"], "account-a");
 
     let search = "/backend-api/codex/alpha/search";
     let safety = "/backend-api/codex/safety/arc";

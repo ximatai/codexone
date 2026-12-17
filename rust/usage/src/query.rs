@@ -63,6 +63,7 @@ pub const INCOMPLETE: &[&str] = &[
 pub fn rejection_stage(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "account_cooldown"
+        | "model_account_disabled"
         | "account_dispatch_unavailable"
         | "account_refresh_required"
         | "account_authorization_required"
@@ -83,6 +84,9 @@ pub fn rejection_stage(reason: &str) -> Option<&'static str> {
         | "invalid_turn_state"
         | "conflicting_turn_state"
         | "invalid_client_metadata"
+        | "model_retired"
+        | "model_key_denied"
+        | "model_not_in_directory"
         | "model_not_allowed"
         | "reasoning_effort_not_allowed"
         | "reasoning_effort_context_unavailable"

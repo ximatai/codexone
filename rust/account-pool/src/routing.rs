@@ -56,6 +56,7 @@ pub struct RoutingPolicy<'a> {
     /// Listed healthy primaries win in order. Unlisted backups balance normally.
     pub priority: &'a [String],
     pub reset_rank: Option<ReadRank>,
+    pub listings: Option<&'a crate::ModelListings>,
 }
 
 fn binding_owners(
@@ -307,14 +308,14 @@ fn rank<'a, E: From<Error>>(
                 preferred_wait = Some(delay);
             }
         } else {
-            healthy.push((active, identity, candidate));
+            healthy.push((active, identity, candidate, candidate.revision));
         }
     }
     if let Some(wait) = preferred_wait {
         return Ok(Ranked::Pacing(wait));
     }
     if !healthy.is_empty() {
-        return Ok(choose_ready(tx, selection, affinity, now, healthy));
+        return Ok(choose_ready(tx, health, selection, affinity, now, healthy));
     }
     if let Some(wait) = shortest {
         return Ok(Ranked::Pacing(wait));
@@ -337,21 +338,30 @@ fn active_count(tx: &Transaction<'_>, identity: &Identity) -> Result<i64> {
 
 fn choose_ready<'a>(
     tx: &Transaction<'_>,
+    health: &Health,
     selection: &Selection<'a>,
     affinity: Option<&Identity>,
     now: i64,
-    ready: Vec<(i64, &'a Identity, &'a Candidate)>,
+    ready: Vec<(i64, &'a Identity, &'a Candidate, i64)>,
 ) -> Ranked<'a> {
     if affinity.is_some() || selection.required.is_some() {
         return Ranked::Account(ready[0].2, "bound");
     }
-    if let Some((_, _, candidate)) = ready
+    if let Some((_, _, candidate, _)) = ready
         .iter()
-        .find(|(_, id, _)| selection.preferred == Some(id))
+        .find(|(_, id, _, _)| selection.preferred == Some(id))
     {
         return Ranked::Account(candidate, "affinity");
     }
-    let (candidate, reason) = choose_fresh(tx, selection.policy, selection.seed, now, ready);
+    let (candidate, reason) = choose_fresh(
+        tx,
+        health,
+        selection.model,
+        selection.policy,
+        selection.seed,
+        now,
+        ready,
+    );
     Ranked::Account(candidate, reason)
 }
 
@@ -359,27 +369,43 @@ fn choose_ready<'a>(
 /// The payload is the prepared candidate for dispatch, or a row index for a forecast.
 fn choose_fresh<'a, T: Copy>(
     tx: &Transaction<'_>,
+    health: &Health,
+    model: &str,
     policy: RoutingPolicy<'_>,
     seed: &str,
     now: i64,
-    mut ready: Vec<(i64, &'a Identity, T)>,
+    mut ready: Vec<(i64, &'a Identity, T, i64)>,
 ) -> (T, &'static str) {
     if ready.len() == 1 {
         return (ready[0].2, "only_ready");
     }
     for id in policy.priority {
-        if let Some((_, _, value)) = ready.iter().find(|(_, identity, _)| &identity.id == id) {
+        if let Some((_, _, value, _)) = ready.iter().find(|(_, identity, _, _)| &identity.id == id)
+        {
             return (*value, "priority");
         }
     }
-    let least = ready.iter().map(|(active, _, _)| *active).min().unwrap();
-    ready.retain(|(active, _, _)| *active == least);
+    let least = ready.iter().map(|(active, _, _, _)| *active).min().unwrap();
+    ready.retain(|(active, _, _, _)| *active == least);
     if ready.len() == 1 {
         return (ready[0].2, "least_active");
     }
+    // Preserve load and explicit quota ordering. Missing listings are neutral.
+    if let Some(listings) = policy.listings
+        && policy.reset_rank.is_none()
+    {
+        let rank = |(_, id, _, revision): &(i64, &Identity, T, i64)| {
+            health.model_rank(id, model, *revision, now, listings)
+        };
+        let best = ready.iter().map(rank).max().unwrap();
+        ready.retain(|row| rank(row) == best);
+        if ready.len() == 1 {
+            return (ready[0].2, "model_evidence");
+        }
+    }
     let tie = |identity: &'a Identity| (route_tie(seed, identity), &identity.id);
     let baseline = |reason| {
-        let (_, _, value) = ready.iter().min_by_key(|(_, id, _)| tie(id)).unwrap();
+        let (_, _, value, _) = ready.iter().min_by_key(|(_, id, _, _)| tie(id)).unwrap();
         (*value, reason)
     };
     let Some(read) = policy.reset_rank else {
@@ -388,7 +414,7 @@ fn choose_fresh<'a, T: Copy>(
     // One stale or absent observation degrades the entire tie to balanced routing.
     let scores: Option<Vec<_>> = ready
         .iter()
-        .map(|(_, id, value)| read(tx, &id.id, now).map(|rank| (rank, *id, *value)))
+        .map(|(_, id, value, _)| read(tx, &id.id, now).map(|rank| (rank, *id, *value)))
         .collect();
     let Some(scores) = scores else {
         return baseline("quota_fallback");
@@ -436,7 +462,7 @@ pub fn preview<E: From<Error>>(
     allows_account: impl Fn(&str) -> std::result::Result<bool, E>,
 ) -> std::result::Result<Preview, E> {
     let now = unix_seconds(now_micros)?;
-    let mut statement=tx.prepare("SELECT id,namespace,mode,authorization,credential_version FROM accounts ORDER BY id LIMIT 65").map_err(Error::from)?;
+    let mut statement=tx.prepare("SELECT id,namespace,mode,authorization,credential_version,revision FROM accounts ORDER BY id LIMIT 65").map_err(Error::from)?;
     let accounts = statement
         .query_map([], |row| {
             Ok((
@@ -447,6 +473,7 @@ pub fn preview<E: From<Error>>(
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })
         .map_err(Error::from)?
@@ -457,7 +484,7 @@ pub fn preview<E: From<Error>>(
     }
     let mut ready = Vec::new();
     let mut candidates = Vec::new();
-    for (identity, mode, auth, version) in &accounts {
+    for (identity, mode, auth, version, revision) in &accounts {
         if !identity.valid() {
             return Err(Error::StorageUnavailable.into());
         }
@@ -484,7 +511,7 @@ pub fn preview<E: From<Error>>(
                     "pacing"
                 }
                 Availability::Ready => {
-                    ready.push((active, identity, candidates.len()));
+                    ready.push((active, identity, candidates.len(), *revision));
                     "ready"
                 }
             }
@@ -499,7 +526,7 @@ pub fn preview<E: From<Error>>(
     let (selected, reason) = if ready.is_empty() {
         (None, "unavailable")
     } else {
-        let (i, reason) = choose_fresh(tx, policy, "preview", now, ready);
+        let (i, reason) = choose_fresh(tx, health, model, policy, "preview", now, ready);
         candidates[i].reason = "selected";
         (Some(candidates[i].id.clone()), reason)
     };
@@ -538,4 +565,47 @@ fn route_tie(seed: &str, identity: &Identity) -> u64 {
         .fold(14_695_981_039_346_656_037, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
         })
+}
+
+#[test]
+fn model_hints_break_only_current_balanced_ties() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut listings = crate::ModelListings::default();
+    listings.insert("a", 1, 100, &["sol".into()]);
+    let tx = db.transaction().unwrap();
+    let a = Identity {
+        id: "a".into(),
+        namespace: "a".into(),
+    };
+    let b = Identity {
+        id: "b".into(),
+        namespace: "b".into(),
+    };
+    let mut health = Health::default();
+    let pick = |h: &Health, now, active, priority: &[String]| {
+        choose_fresh(
+            &tx,
+            h,
+            "sol",
+            RoutingPolicy {
+                listings: Some(&listings),
+                priority,
+                reset_rank: None,
+            },
+            "test",
+            now,
+            vec![(active, &a, 0, 1), (0, &b, 1, 1)],
+        )
+    };
+    assert_eq!(pick(&health, 100, 0, &[]), (0, "model_evidence"));
+    assert_eq!(pick(&health, 100, 1, &[]), (1, "least_active"));
+    health.observe_model(b.clone(), "sol".into(), 1, 101, true);
+    assert_eq!(pick(&health, 101, 0, &[]).1, "balanced");
+    assert_eq!(health.model_rank(&a, "sol", 2, 101, &listings), 0);
+    assert_eq!(health.model_rank(&b, "sol", 2, 101, &listings), 0);
+    assert_eq!(pick(&health, 101, 0, &["a".into()]), (0, "priority"));
+    health.observe_model(b.clone(), "sol".into(), 1, 102, false);
+    assert_eq!(pick(&health, 102, 0, &[]), (0, "model_evidence"));
+    assert_eq!(pick(&health, 1002, 0, &[]).1, "balanced");
+    assert_eq!(health.model_rank(&b, "sol", 1, 103, &listings), -1);
 }

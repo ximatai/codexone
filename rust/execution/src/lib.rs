@@ -12,7 +12,7 @@ mod static_identity;
 mod worker;
 
 pub use codexone_account_pool::{
-    Identity as AccountIdentity, SessionAffinity, SessionLabel, TurnStateOwners,
+    Identity as AccountIdentity, ModelListings, SessionAffinity, SessionLabel, TurnStateOwners,
 };
 pub use model::*;
 pub use static_identity::{

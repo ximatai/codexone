@@ -48,6 +48,7 @@ class SyntheticOAuth(BaseHTTPRequestHandler):
                 assert self.headers.get('ChatGPT-Account-Id') == 'synthetic-account'
                 fail = self.server.control.get('model_discovery_failure')
                 changed = self.server.control.get('model_changed')
+                level = 'medium' if self.server.control.get('medium_only') else 'high'
                 delay = self.server.control.get('model_discovery_delay', 0)
             assert parse_qs(urlsplit(self.path).query).get('client_version')
             if fail:
@@ -57,8 +58,8 @@ class SyntheticOAuth(BaseHTTPRequestHandler):
             return self.reply({'models': [
                 {'slug': 'synthetic-nova', 'visibility': 'list', 'base_instructions': 'Synthetic model guidance.',
                  'input_modalities': ['text', 'image'] if changed else ['text'],
-                 'supported_reasoning_levels': ([{'effort': 'low', 'description': 'Low'}] if changed else []) + [{'effort': 'high', 'description': 'High'}],
-                 'default_reasoning_level': 'high'},
+                 'supported_reasoning_levels': ([{'effort': 'low', 'description': 'Low'}] if changed else []) + [{'effort': level, 'description': level.title()}],
+                 'default_reasoning_level': level},
                 {'slug': 'synthetic-incomplete', 'visibility': 'list'},
             ]})
         if self.path == '/backend-api/wham/rate-limit-reset-credits':
