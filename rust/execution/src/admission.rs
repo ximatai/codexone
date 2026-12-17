@@ -401,7 +401,9 @@ fn catalog_supports(
     let denied: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM model_directory WHERE singleton=1)
           AND NOT EXISTS (
-            SELECT 1 FROM model_directory_routes r WHERE model=?1 AND (account IS NULL OR account=?2)
+            SELECT 1 FROM model_directory_routes r WHERE model=?1 AND (account IS NULL OR account=?2 OR
+                CASE WHEN substr(r.account,1,1)='[' THEN EXISTS (
+                    SELECT 1 FROM json_each(r.account) WHERE value=?2) ELSE 0 END)
              AND (reasoning_efforts IS NULL OR (
                ((?4 IS NULL AND ?3) OR ?4 IN (SELECT value FROM json_each(r.reasoning_efforts)))
                AND ?5
@@ -501,7 +503,9 @@ pub(crate) fn pool_readiness_credentials(
            WHERE (
              NOT EXISTS (SELECT 1 FROM model_directory_routes WHERE model=m.model)
              OR EXISTS (SELECT 1 FROM model_directory_routes r WHERE r.model=m.model
-               AND (r.account IS NULL OR r.account=a.id))
+               AND (r.account IS NULL OR r.account=a.id OR
+                CASE WHEN substr(r.account,1,1)='[' THEN EXISTS (
+                    SELECT 1 FROM json_each(r.account) WHERE value=a.id) ELSE 0 END))
            )
            AND NOT EXISTS (
              SELECT 1 FROM account_model_health h WHERE h.account_id=a.id AND h.model=m.model
@@ -764,9 +768,13 @@ fn reset_rank(db: &Connection, id: &str, now: i64) -> Option<pool::ResetRank> {
 }
 
 impl PoolRouting {
-    fn policy(&self, requirements: &Requirements) -> pool::RoutingPolicy<'_> {
+    fn policy(&self, requirements: &Requirements, generation: bool) -> pool::RoutingPolicy<'_> {
         pool::RoutingPolicy {
             priority: &self.priority,
+            listings: (generation
+                && requirements.route == Route::Conversation
+                && requirements.image_model.is_none())
+            .then_some(self.listings.as_ref()),
             reset_rank: (self.prefer_soonest_reset
                 && requirements.route == Route::Conversation
                 && requirements.image_model.is_none())
@@ -800,7 +808,7 @@ pub(crate) fn preview(
         tx,
         health,
         &input.model,
-        routing.policy(&input.requirements),
+        routing.policy(&input.requirements, true),
         now_micros,
         |id| {
             if input.requirements.route == Route::Images {
@@ -856,7 +864,7 @@ pub(crate) fn admit_pool(
         connection: routing.connection.as_ref(),
         required: routing.required.as_ref(),
         preferred: routing.preferred.as_ref(),
-        policy: routing.policy(&request.requirements),
+        policy: routing.policy(&request.requirements, request.mode == Mode::Generation),
     };
     let result = pool::admit(
         tx,

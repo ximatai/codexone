@@ -538,6 +538,7 @@ impl Pool {
             let routing = PoolRouting {
                 prefer_soonest_reset: policy.prefer_soonest_reset,
                 priority: policy.priority,
+                listings: policy.listings,
                 catalog_revision,
                 connection: affinity
                     .as_ref()

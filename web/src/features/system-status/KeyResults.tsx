@@ -20,7 +20,7 @@ import { DataTable, type DataColumn } from "../../shared/ui/DataTable";
 import { businessDate, businessTime } from "../../shared/business-day";
 import type { KeySummary, KeySummaryReport } from "./round2-api";
 import { compactCount, compactKeyTokens } from "../../shared/compact-count";
-import { dollarAmount, estimateNote } from "../../shared/presentation";
+import { apiAmount, apiCoverage, apiNote } from "../../shared/presentation";
 import styles from "./overview.module.css";
 
 export function highFailure(
@@ -117,7 +117,7 @@ export function KeyResults({
     {
       id: "key",
       title: "Key",
-      width: "20%",
+      width: "17%",
       render: (row) => (
         <Stack gap={4} align="flex-start">
           <Group gap={6} wrap="nowrap" className={styles.keyIdentity}>
@@ -317,32 +317,19 @@ export function KeyResults({
       ),
     },
     {
-      id: "estimatedMicros",
-      title: "估算费用",
-      width: "10%",
-      render: (row) => {
-        const incomplete = row.priceUsageIncomplete !== false;
-        return (
-          <Text
-            size="sm"
-            title={
-              row.estimatedMicros == null
-                ? "估算费用未记录"
-                : incomplete
-                  ? `已观测费用下界 · ${estimateNote}`
-                  : estimateNote
-            }
-          >
-            <ContinuousValue
-              text={
-                row.estimatedMicros == null
-                  ? "—"
-                  : `${incomplete ? "≥ " : ""}${dollarAmount(row.estimatedMicros)}`
-              }
-            />
+      id: "apiPicos",
+      title: "API 等值费用",
+      width: "13%",
+      render: (row) => (
+        <div title={apiNote}>
+          <Text size="sm">
+            <ContinuousValue text={apiAmount(row.apiPicos)} />
           </Text>
-        );
-      },
+          <Text size="xs" c="dimmed">
+            {apiCoverage(row.apiPriced, row.admitted)}
+          </Text>
+        </div>
+      ),
     },
   ];
   return (
@@ -400,6 +387,11 @@ export function KeyResults({
           </Text>
         )}
       </Group>
+      {rows.length > 0 && (
+        <Text size="xs" c="dimmed" mb="xs">
+          {apiNote} ≥ 表示已观测下界，— 表示未计价。
+        </Text>
+      )}
       {query.isError && !report ? (
         <Text size="sm" c="dimmed">
           Key 汇总读取失败

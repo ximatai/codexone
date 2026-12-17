@@ -515,7 +515,7 @@ impl Session {
         let models = snapshot
             .as_ref()
             .map_or(config.models.as_slice(), |directory| &directory.active);
-        rejection.inspect(&request, models);
+        rejection.inspect(&request, models, snapshot.as_deref(), None);
         // Keep the authentication snapshot used for encoding until transactional admission.
         // A changed revision then rejects the turn before these bytes can be sent.
         let key = match &self.authorization {
@@ -588,7 +588,12 @@ impl Session {
         let models = snapshot
             .as_ref()
             .map_or(config.models.as_slice(), |directory| &directory.active);
-        rejection.inspect(&input.protocol_request, models);
+        rejection.inspect(
+            &input.protocol_request,
+            models,
+            snapshot.as_deref(),
+            input.key.as_ref(),
+        );
         let previous_reasoning = identity.as_ref().and_then(|_| {
             let previous = self.previous_turns.lock().unwrap();
             let snapshot = previous.get(&input.request.lane)?;

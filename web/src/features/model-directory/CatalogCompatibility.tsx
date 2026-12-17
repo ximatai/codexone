@@ -38,17 +38,20 @@ function declaration(value: boolean | null) {
 
 export function CatalogCompatibility({
   directory,
+  focus,
   accounts,
   csrf,
 }: {
+  focus?: { model?: string; keyId?: string; past?: string };
   directory: Directory;
   accounts: Account[];
   csrf: string;
 }) {
   const { revision } = directory;
   const masked = usePrivacyMask();
-  const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [open, setOpen] = useState(!!focus);
+  const [selected, setSelected] = useState<string | null>(focus?.keyId ?? null);
+  const target = directory.active.find((m) => m.id === focus?.model);
   const keys = useQuery({
     queryKey: ["catalog-compatibility-keys"],
     queryFn: ({ signal }) => fetchKeys(signal),
@@ -85,6 +88,24 @@ export function CatalogCompatibility({
         </Group>
         {open && (
           <>
+            {!masked && focus?.past && (
+              <Alert>
+                历史请求 · {focus.past}。下方按当前配置模拟新文本请求。
+              </Alert>
+            )}
+            {!masked && focus?.model && (
+              <Text size="sm">
+                {focus.model} ·{" "}
+                {target
+                  ? "当前已启用"
+                  : directory.retired.some((m) => m.id === focus.model)
+                    ? "当前已停用，请先恢复模型"
+                    : "当前目录中不存在"}
+              </Text>
+            )}
+            {selected && keys.isSuccess && !key && (
+              <Text c="orange">原 Key 已不在当前列表中。</Text>
+            )}
             <Group align="end">
               <Select
                 label="诊断 Key"
@@ -164,16 +185,21 @@ export function CatalogCompatibility({
                   档位更新指
                   configuration_update。账号可用性见下方，实际服务档位以请求记录为准。
                 </Text>
-                {!masked && key && directory.active.length > 0 && (
-                  <ModelDiagnostics
-                    key={[key.id, report.keyRevision, revision].join("/")}
-                    keyId={key.id}
-                    csrf={csrf}
-                    directory={directory}
-                    accounts={accounts}
-                    report={report}
-                  />
-                )}
+                {!masked &&
+                  key &&
+                  (!focus?.model || target) &&
+                  directory.active.length > 0 && (
+                    <ModelDiagnostics
+                      key={[key.id, report.keyRevision, revision].join("/")}
+                      initialModel={target?.id}
+                      autoRun={!!focus}
+                      keyId={key.id}
+                      csrf={csrf}
+                      directory={directory}
+                      accounts={accounts}
+                      report={report}
+                    />
+                  )}
                 {report.models.length === 0 ? (
                   <Alert color="orange">
                     此 Key 的目录没有可见的对话模型。

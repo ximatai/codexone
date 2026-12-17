@@ -31,6 +31,8 @@ type Props = {
   directory: Directory;
   accounts: Account[];
   report: MeasuredCatalog;
+  initialModel?: string;
+  autoRun?: boolean;
   keyId: string;
   csrf: string;
 };
@@ -83,6 +85,7 @@ function Results({
           const found =
             account && discovery(directory, account, model, checkedAt);
           const record = history?.accounts.find((a) => a.id === id);
+          const perf = record?.performance;
           const failure = record?.failure;
           const success = record?.successAt;
           const selected = id === preview.selected;
@@ -118,6 +121,18 @@ function Results({
                         ? "最近成功 " + localTime(success)
                         : "近 24 小时无已结算的成功记录"}
                     </Text>
+                    {perf && perf.requests > 0 && (
+                      <Text size="xs">
+                        已结算 {perf.requests} 次 · 成功{" "}
+                        {((100 * perf.succeeded) / perf.requests).toFixed(1)}% ·
+                        限流 {perf.rateLimited} 次 · 首 Token P95{" "}
+                        {perf.tokenP95 == null ? "—" : perf.tokenP95 + " ms"} ·
+                        输出中位数{" "}
+                        {perf.rateMedian == null
+                          ? "—"
+                          : perf.rateMedian.toFixed(1) + " Token/s"}
+                      </Text>
+                    )}
                     {failure && (
                       <Text size="xs" c="dimmed">
                         最近失败 {localTime(failure.at)} ·{" "}
@@ -154,11 +169,14 @@ export function ModelDiagnostics({
   accounts,
   report,
   keyId,
+  initialModel,
+  autoRun,
   csrf,
 }: Props) {
   const [choice, setChoice] = useState<string | null>(null);
   const [level, setLevel] = useState<string | null>(null);
-  const model = choice ?? report.models[0]?.id ?? directory.active[0].id;
+  const model =
+    choice ?? initialModel ?? report.models[0]?.id ?? directory.active[0].id;
   const visible = report.models.find((m) => m.id === model);
   const levels = visible?.reasoningEfforts ?? [];
   const recommended = visible?.defaultEffort;
@@ -195,7 +213,7 @@ export function ModelDiagnostics({
         checkedAt: history?.asOf ?? Math.floor(Date.now() / 1000),
       };
     },
-    enabled: false,
+    enabled: !!autoRun && !!visible && !choice && !level,
     gcTime: 0,
     retry: false,
   });

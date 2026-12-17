@@ -1,7 +1,12 @@
 import { UsageDisclosure } from "./UsageDisclosure";
 import { Tooltip } from "@mantine/core";
-import { metricLabels, money, estimateNote } from "../../shared/presentation";
-import type { UsageReport, Metrics } from "./api";
+import {
+  metricLabels,
+  apiAmount,
+  apiNote,
+  apiCoverage,
+} from "../../shared/presentation";
+import type { UsageReport } from "./api";
 import { failures } from "../../shared/presentation";
 import { number, duration } from "./format";
 import styles from "./usage.module.css";
@@ -18,6 +23,11 @@ export function UsageSummary({ report }: { report: UsageReport }) {
           BigInt(totals.metrics.outputTokens)
         ).toLocaleString("zh-CN");
   const items = [
+    [
+      "API 等值费用",
+      apiAmount(totals.metrics.apiPicos),
+      apiCoverage(totals.metrics.apiPriced, totals.admitted) + " · " + apiNote,
+    ],
     ["请求", totals.admitted.toLocaleString(), "生成 / 预热 / 压缩"],
     [
       "失败 / 取消",
@@ -104,25 +114,30 @@ export function UsageEvidence({
             {totals.partial} 部分 · {totals.unavailable} 不可用
           </small>
         </div>
-        {(Object.entries(metricLabels) as [keyof Metrics, string][]).map(
-          ([field, title]) => (
-            <div key={field}>
-              <span>{title}</span>
-              <strong>
-                {totals.admitted === 0
-                  ? "—"
-                  : field === "estimatedMicros"
-                    ? `${(totals.metrics.priceCompleteness ?? (incomplete ? "partial" : "complete")) !== "complete" && totals.metrics[field] != null ? "≥ " : ""}${money(totals.metrics[field])}`
-                    : number(totals.metrics[field], incomplete)}
-              </strong>
-            </div>
-          ),
-        )}
+        {(
+          Object.entries(metricLabels) as [keyof typeof metricLabels, string][]
+        ).map(([field, title]) => (
+          <div key={field}>
+            <span>{title}</span>
+            <strong>
+              {totals.admitted === 0
+                ? "—"
+                : field === "apiPicos"
+                  ? apiAmount(totals.metrics.apiPicos)
+                  : number(totals.metrics[field], incomplete)}
+            </strong>
+            {field === "apiPicos" && (
+              <small>
+                {apiCoverage(totals.metrics.apiPriced, totals.admitted)}
+              </small>
+            )}
+          </div>
+        ))}
       </div>
       <p className={styles.hint}>
-        {incomplete
-          ? "含不完整/缺失证据：数值只表示已观测下界，未知部分无法量化，不能当零。"
-          : estimateNote}{" "}
+        {apiNote}{" "}
+        {incomplete &&
+          "含不完整/缺失证据：数值只表示已观测下界，未知部分无法量化，不能当零。"}{" "}
         明细仅保留最近 90 天；更早执行保留 UTC 日汇总，按同名业务日期展示，超过
         90 天的数据日界近似、总量保留。待核对满 24 小时自动关闭，用量仍为未知。
         图片工具 token 与宿主响应 token 分别统计；SVG

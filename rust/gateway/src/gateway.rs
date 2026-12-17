@@ -414,6 +414,14 @@ async fn run_configured(
     });
     let access: Arc<[_]> = runtime.allowed_networks.into();
     let stopping = CancellationToken::new();
+    let discovery_task = app.pool.clone().map(|pool| {
+        let token = stopping.clone();
+        tokio::spawn(async move {
+            if let Some(directory) = pool.directory() {
+                tokio::select! { _=token.cancelled()=>{}, _=directory.maintain()=>{} }
+            }
+        })
+    });
     let mut maintenance = app.execution.clone().map(|execution| {
         let stopping = stopping.clone();
         tokio::spawn(async move { supervise_execution_maintenance(&execution, stopping).await })
@@ -482,6 +490,9 @@ async fn run_configured(
         managed.stop_quota();
     }
     stopping.cancel();
+    if let Some(task) = discovery_task {
+        failed |= task.await.is_err();
+    }
     if let Some(task) = maintenance {
         failed |= task.await.is_err();
     }

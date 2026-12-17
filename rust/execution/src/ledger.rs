@@ -373,6 +373,7 @@ pub(crate) fn finalize(
         )?;
         record_concurrency(&tx, &owner.namespace, &owner.identity, now, active)?;
     }
+    let first_outcome = snapshot.outcome.is_none();
     let health_update = if let Some(outcome) = outcome {
         let update = save_outcome(
             &tx,
@@ -404,6 +405,30 @@ pub(crate) fn finalize(
     tx.commit()?;
     if let Some(update) = health_update {
         health.apply(update);
+    }
+    let admission = &snapshot.admission;
+    if first_outcome
+        && admission.mode == Some(Mode::Generation)
+        && admission
+            .requirements
+            .as_ref()
+            .is_some_and(|r| r.route == Route::Conversation && r.image_model.is_none())
+        && let (Some(outcome), Some(model), Some(account)) =
+            (outcome, &admission.model, &admission.account_snapshot)
+        && (outcome.kind == OutcomeKind::Succeeded
+            || (outcome.kind == OutcomeKind::Failed
+                && outcome.fault == Some(Fault::ModelUnavailable)))
+    {
+        health.observe_model(
+            AccountIdentity {
+                id: admission.owner.identity.clone(),
+                namespace: admission.owner.namespace.clone(),
+            },
+            model.clone(),
+            account.revision,
+            outcome.at_unix_seconds,
+            outcome.kind == OutcomeKind::Succeeded,
+        );
     }
     Ok(output_settled_at)
 }

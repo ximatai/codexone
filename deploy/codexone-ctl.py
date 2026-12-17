@@ -82,6 +82,7 @@ class Build(NamedTuple):
     version: str
     revision: str
     schema: int
+    groups: bool
 
     @classmethod
     def read(cls, pin, raw):
@@ -90,7 +91,7 @@ class Build(NamedTuple):
                 and re.fullmatch(r'[0-9a-f]{40}', data.get('revision', ''))
                 and type(data.get('schemaVersion')) is int, '发行元数据无效。')
         version_key(data['version'])
-        return cls(pin, data['version'], data['revision'], data['schemaVersion'])
+        return cls(pin, data['version'], data['revision'], data['schemaVersion'], data.get('modelGroups') is True)
 
     @classmethod
     def inspect(cls, pin, pull=False):
@@ -128,6 +129,9 @@ class Installation:
                 and gateway['environment'].get('CODEXONE_LOCAL_CONTROL') == '/tmp/codexone-control',
                 '请核对安装标识并使用与维护工具配套的 Compose 模板。')
         suffix = self.project[len('codexone-'):]
+        self.gateway_user = gateway.get('user', '10001:10001')
+        require(isinstance(self.gateway_user, str) and re.fullmatch(r'[0-9]+:[0-9]+', self.gateway_user),
+                '无法确认数据卷访问身份。')
         self.volumes = {'/var/lib/codexone': 'codexone-data-' + suffix,
                         '/var/backups/codexone': 'codexone-backups-' + suffix}
         mounts = {v['target']: config['volumes'][v['source']]['name']
@@ -303,9 +307,26 @@ class Installation:
                 self.stop(cid, new, started, args)
             else:
                 require(state in ('created', 'exited'), '目标容器状态不确定，停止回退。')
+        self.compatible_routes(old, new)
         self.select(old.pin)
         self.start(old, args.timeout)
         self.finish()
+
+    def compatible_routes(self, target, current, cid=None):
+        if target is None or target.groups:
+            return
+        sql = """SELECT EXISTS(SELECT 1 FROM model_directory d,
+                 json_each(d.document,'$.accountForModel') j WHERE j.type='array')
+                 OR EXISTS(SELECT 1 FROM model_directory_routes WHERE substr(account,1,1)='[');"""
+        command = ('-readonly', '/var/lib/codexone/core.sqlite', sql)
+        if cid:
+            result = call('docker', 'exec', cid, '/usr/bin/sqlite3', *command)
+        else:
+            result = call('docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
+                          '--cap-drop=ALL', '--security-opt=no-new-privileges', '--platform=linux/amd64',
+                          '--user', self.gateway_user, '--mount', 'type=volume,readonly,src=' + self.volumes['/var/lib/codexone']
+                          + ',dst=/var/lib/codexone', '--entrypoint=/usr/bin/sqlite3', current.pin, *command)
+        require(result == '0', '目标不支持多账号范围，请将所有模型（含停用项）改为自动或单选。')
 
     def execute(self, args):
         if os.path.lexists(self.root / PENDING):
@@ -319,11 +340,17 @@ class Installation:
             raise Refused('当前网关未就绪，请先核对健康检查、账号及已有暂停状态。') from None
         print('当前网关就绪', current.version, current.revision, 'schema', current.schema)
         target = self.target(current, args)
+        self.compatible_routes(target, current, cid)
         if args.action == 'check':
             if target:
                 self.same_instance(cid, current, started)
             return
         self.stop(cid, current, started, args)
+        try:
+            self.compatible_routes(target, current)
+        except Refused:
+            self.start(current, args.timeout)
+            raise Refused('无法确认模型范围兼容，原镜像已重新就绪。') from None
         try:
             bundle = self.snapshot()
         except Failed:

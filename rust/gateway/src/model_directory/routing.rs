@@ -55,6 +55,7 @@ impl Directory {
         PoolRouting {
             prefer_soonest_reset: strategy == Strategy::SoonestReset,
             priority: snapshot.routing.priority.clone(),
+            listings: self.state.lock().unwrap().listings.clone(),
             catalog_revision: Some(snapshot.revision),
             ..Default::default()
         }

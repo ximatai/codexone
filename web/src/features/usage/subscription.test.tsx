@@ -10,6 +10,7 @@ import {
   comparisonDefaults,
   monthlyCycle,
 } from "./subscription";
+import { coverageRate } from "./CostVisuals";
 import { SubscriptionComparison } from "./SubscriptionComparison";
 
 vi.mock("../../shared/management", async (original) => ({
@@ -107,7 +108,7 @@ it("compares usable selected text with the full plan while naming legacy gaps", 
     await screen.findByText(
       /已计入文本样本参考.*同期套餐成本占 API 25.64%.*1\/3.9/,
     ),
-  ).toHaveTextContent("API 费用高出 $9.67 · 按已过时长折算一周期 API $390.00");
+  ).toHaveTextContent("API 费用高出 $9.67");
   expect(
     screen.getByText(/缺失写入证据的输入暂按普通输入计价/),
   ).toHaveTextContent("图片或 SVG 1");
@@ -217,4 +218,11 @@ it("queries the actual current calendar cycle at business midnight", async () =>
   expect(
     cycleFraction(prefs, 480, cycleStart - 86400, cycleStart + 86400),
   ).toBeCloseTo(1 / 29 + 1 / 31);
+});
+
+it("keeps near-complete and tiny price coverage distinct from the endpoints", () => {
+  expect(coverageRate(9999, 10000)).toBe(">99.9%");
+  expect(coverageRate(1, 10000)).toBe("<0.1%");
+  expect(coverageRate(10000, 10000)).toBe("100.0%");
+  expect(coverageRate(0, 10000)).toBe("0.0%");
 });

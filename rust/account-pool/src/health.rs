@@ -9,9 +9,34 @@ const OVERLOADED: &str = "upstream_unavailable";
 const RATE_LIMITED: &str = "rate_limited";
 const REJECTED: &str = "authentication_rejected";
 
+/// Immutable discovery index, shared by dispatch and forecast.
+#[derive(Debug, Default)]
+pub struct ModelListings(HashMap<String, Listing>);
+
+#[derive(Debug)]
+struct Listing {
+    revision: i64,
+    observed_at: i64,
+    models: std::collections::HashSet<String>,
+}
+
+impl ModelListings {
+    pub fn insert(&mut self, id: &str, revision: i64, observed_at: i64, models: &[String]) {
+        self.0.insert(
+            id.to_owned(),
+            Listing {
+                revision,
+                observed_at,
+                models: models.iter().cloned().collect(),
+            },
+        );
+    }
+}
+
 /// The writer's process-local pacing state. Recreate it on restart; SQLite retains deadlines.
 #[derive(Default)]
 pub struct Health {
+    outcomes: HashMap<(Identity, String), (i64, i64, bool)>,
     pacing: HashMap<Identity, HashMap<String, Pacing>>,
 }
 
@@ -56,6 +81,58 @@ pub(crate) enum Availability {
 }
 
 impl Health {
+    /// Short-lived, post-commit hints. Never participate in admission or retries.
+    pub fn observe_model(
+        &mut self,
+        identity: Identity,
+        model: String,
+        revision: i64,
+        at: i64,
+        supported: bool,
+    ) {
+        let key = (identity, model);
+        if let Some(entry) = self.outcomes.get_mut(&key) {
+            if (revision, at) >= (entry.0, entry.1) {
+                *entry = (revision, at, supported);
+            }
+            return;
+        }
+        if self.outcomes.len() >= 2048 {
+            self.outcomes.retain(|_, (_, time, _)| *time > at - 900);
+            if self.outcomes.len() >= 2048
+                && let Some(key) = self
+                    .outcomes
+                    .iter()
+                    .min_by_key(|(_, (_, time, _))| *time)
+                    .map(|(k, _)| k.clone())
+            {
+                self.outcomes.remove(&key);
+            }
+        }
+        self.outcomes.insert(key, (revision, at, supported));
+    }
+
+    pub(crate) fn model_rank(
+        &self,
+        identity: &Identity,
+        model: &str,
+        revision: i64,
+        now: i64,
+        listings: &ModelListings,
+    ) -> i8 {
+        if let Some(&(rev, at, success)) = self.outcomes.get(&(identity.clone(), model.to_owned()))
+            && rev == revision
+            && (0..900).contains(&(now - at))
+        {
+            return if success { 1 } else { -1 };
+        }
+        i8::from(listings.0.get(&identity.id).is_some_and(|entry| {
+            entry.revision == revision
+                && (0..900).contains(&(now - entry.observed_at))
+                && entry.models.contains(model)
+        }))
+    }
+
     fn pacing(&self, identity: &Identity, model: &str, persisted_until: i64) -> Pacing {
         let state = self
             .pacing

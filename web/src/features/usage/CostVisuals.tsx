@@ -8,8 +8,9 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import type { CostTotals } from "./api";
+import type { CostTotals, fetchForecastWeek } from "./api";
 import type { compareCost } from "./subscription";
+import { apiAmount } from "../../shared/presentation";
 import styles from "./cost.module.css";
 
 const usd = new Intl.NumberFormat("en-US", {
@@ -22,14 +23,31 @@ type Figures = {
   plan: number | null;
   comparison: ReturnType<typeof compareCost>;
   partial: boolean;
+  cycleDays: number | null;
+  week: Awaited<ReturnType<typeof fetchForecastWeek>> | undefined;
+  forecastError: boolean;
 };
-export function CostVisuals({ totals, plan, comparison, partial }: Figures) {
+export function coverageRate(priced: number, admitted: number) {
+  const percent = (priced / admitted) * 100;
+  if (priced > 0 && percent < 0.1) return "<0.1%";
+  if (priced < admitted && percent > 99.9) return ">99.9%";
+  return percent.toFixed(1) + "%";
+}
+export function CostVisuals({
+  totals,
+  plan,
+  comparison,
+  partial,
+  cycleDays,
+  week,
+  forecastError,
+}: Figures) {
   const api = amount(totals.apiPicos);
-  const equivalent = totals.priced ? usd.format(api) : "—";
+  const equivalent = totals.priced ? apiAmount(totals.apiPicos) : "—";
   const paid = plan === null ? "—" : usd.format(plan);
   const delta = comparison?.difference ?? 0;
   const color = delta < 0 ? "orange" : "teal";
-  const caption = delta < 0 ? "套餐多支出" : "预计节省";
+  const caption = delta < 0 ? "套餐多支出" : "订阅节省";
   const difference = comparison ? usd.format(Math.abs(delta)) : "—";
   const ratio = comparison
     ? comparison.divisor >= 1
@@ -75,7 +93,7 @@ export function CostVisuals({ totals, plan, comparison, partial }: Figures) {
           <Stack gap="sm">
             {[
               ["API 等值费用", equivalent, api, "indigo.4"],
-              ["同期套餐成本", paid, plan, "teal.5"],
+              ["已分摊订阅成本", paid, plan, "teal.5"],
             ].map(([name, value, n, tint]) => (
               <div key={name}>
                 <Group justify="space-between" mb={5}>
@@ -129,28 +147,45 @@ export function CostVisuals({ totals, plan, comparison, partial }: Figures) {
         </Paper>
       </div>
       <Paper withBorder p="lg" radius="md" className={styles.metrics}>
+        <div>
+          <Metric
+            label={cycleDays ? `预计 ${cycleDays} 天 API 费用` : "周期预测"}
+            value={
+              week && week !== "over_limit" && cycleDays
+                ? usd.format(week.daily * cycleDays)
+                : "—"
+            }
+          />
+          <Text size="xs" c="dimmed">
+            {!cycleDays
+              ? "需有效套餐周期和全部用量"
+              : forecastError
+                ? "预测读取失败"
+                : week === undefined
+                  ? "读取完整业务日…"
+                  : week === "over_limit"
+                    ? "前 7 个完整业务日超过 10 万条准入，暂不预测"
+                    : week
+                      ? `前 7 个完整业务日平均每天 ${usd.format(week.daily)} × ${cycleDays} 天，已计价 ${week.priced}/${week.admitted}，线性预测`
+                      : "缺少可用的 7 天历史或正金额，暂不预测"}
+          </Text>
+        </div>
         <Metric
-          label="折算整周期 API 费用"
-          value={comparison ? usd.format(comparison.cycleApi) : "—"}
-        />
-        <Metric
-          label="缓存命中节省"
-          value={
-            totals.priced
-              ? usd.format(amount(totals.cacheReadSavingsPicos))
-              : "—"
-          }
+          label="缓存折扣节省（已扣除）"
+          value={totals.priced ? apiAmount(totals.cacheReadSavingsPicos) : "—"}
         />
         <Metric
           label="长上下文加价（已含）"
           value={
-            totals.priced
-              ? usd.format(amount(totals.longContextPremiumPicos))
-              : "—"
+            totals.priced ? apiAmount(totals.longContextPremiumPicos) : "—"
           }
         />
         <Metric
-          label="已计价 / 准入请求"
+          label={
+            totals.admitted
+              ? `计价覆盖率 ${coverageRate(totals.priced, totals.admitted)} · 已计价 / 准入`
+              : "已计价 / 准入请求"
+          }
           value={
             totals.priced.toLocaleString() +
             " / " +

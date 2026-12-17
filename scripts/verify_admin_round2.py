@@ -152,13 +152,18 @@ def verify_accounts(probe, binary):
                 assert [item['id'] for item in retired['retired']] == ['synthetic-nova']
                 assert document(request(port, 'GET', '/api/keys/options', **auth))['models'] == ['synthetic-text']
                 enable = dict(revision=retired['revision'], model='synthetic-nova', enabled=True)
-                assert request(port, 'PUT', '/api/models', enable, **auth)[0] == 409
+                restored_saved = document(request(port, 'PUT', '/api/models', enable, **auth))
+                assert restored_saved['active'][1]['visionInput'] is False
+                assert restored_saved['active'][1]['routeAccounts'] == []
+                retired = document(request(port, 'PUT', '/api/models',
+                    dict(enable, revision=restored_saved['revision'], enabled=False), **auth))
+                enable['revision'] = retired['revision']
                 with server.guard:
                     server.control['model_discovery_failure'] = False
                     server.control['model_changed'] = True
                 refreshed = document(request(port, 'POST', '/api/accounts/' + account['id'] + '/model-candidates', **auth))
-                assert refreshed['retired'][0]['visionInput'] is True
-                assert refreshed['retired'][0]['previousVisionInput'] is False
+                assert refreshed['retired'][0]['profileUpdate']['visionInput'] is True
+                assert refreshed['retired'][0]['profileUpdate']['previousVisionInput'] is False
                 enable['candidateRevision'] = refreshed['candidateRevision']
                 assert request(port, 'PUT', '/api/models',
                     dict(enable, allowedReasoningEfforts=['high'], defaultReasoningEffort='low'), **auth)[0] == 400
@@ -177,7 +182,26 @@ def verify_accounts(probe, binary):
                     dict(enable, revision=retired_again['revision'], candidateRevision=refreshed['candidateRevision'],
                          allowedReasoningEfforts=['high'], defaultReasoningEffort=None), **auth))
                 assert reenabled['active'][1]['configuredReasoningEfforts'] == ['high']
-                policy = verify_routing(port, account['id'], reenabled, database)
+                assert reenabled['historyCount'] == 5 and 'history' not in reenabled
+                assert request(port, 'GET', '/api/models/history')[0] == 401
+                history = document(request(port, 'GET', '/api/models/history', **auth))
+                assert history['revision'] == reenabled['revision'] and len(history['history']) == 5
+                assert 'base_instructions' not in json.dumps(history)
+                with server.guard:
+                    server.control['model_changed'] = True
+                update = document(request(port, 'POST', candidates_path, **auth))
+                batch = dict(revision=update['revision'], candidateRevision=update['candidateRevision'],
+                             models=['synthetic-nova'])
+                assert request(port, 'PUT', '/api/models/batch', dict(batch, models=batch['models'] + ['missing']), **auth)[0] == 409
+                assert request(port, 'PUT', '/api/models/batch', dict(batch, replaceAccount=account['id']), **auth)[0] == 409
+                changed = document(request(port, 'PUT', '/api/models/batch', batch, **auth))
+                assert changed['active'][1]['visionInput'] is True
+                assert changed['active'][1]['configuredReasoningEfforts'] == ['high']
+                undo = dict(revision=changed['revision'], sourceRevision=update['revision'], model='synthetic-nova')
+                reverted = document(request(port, 'PUT', '/api/models/restore', undo, **auth))
+                assert reverted['active'][1]['visionInput'] is False
+                assert request(port, 'PUT', '/api/models/restore', undo, **auth)[0] == 409
+                policy = verify_routing(port, account['id'], reverted, database)
                 assert restored['active'][1]['visionInput'] is True
                 assert account['credentialUpdatedAtUnixSeconds'] == updated
                 assert account['accessExpiresAtUnixSeconds'] == expires
@@ -193,12 +217,65 @@ def verify_accounts(probe, binary):
                 account = document(request(port, 'GET', '/api/accounts', **auth))['accounts'][0]
                 after_restart = document(request(port, 'GET', '/api/models', **auth))
                 assert after_restart['routing'] == policy
-                assert after_restart['observations'] == {}
+                assert after_restart['historyCount'] == 5 and after_restart['candidateRevision'] is None
+                assert len(document(request(port, 'GET', '/api/models/history', **auth))['history']) == 5
+                setting = dict(revision=after_restart['revision'], enabled=True)
+                enabled = document(request(port, 'PUT', '/api/models/discovery', setting, **auth))
+                assert enabled['autoDiscovery']
+                for _ in range(30):
+                    status = document(request(port, 'GET', '/api/models', **auth))
+                    if status['observations'][account['id']]['revision'] == account['revision']:
+                        break
+                    time.sleep(0.5)
+                assert status['observations'][account['id']]['revision'] == account['revision']
+                assert status['candidateRevision'] is None
+                disabled = document(request(port, 'PUT', '/api/models/discovery',
+                                            dict(revision=status['revision'], enabled=False), **auth))
+                retired = document(request(port, 'PUT', '/api/models',
+                                           dict(revision=disabled['revision'], model='synthetic-nova', enabled=False), **auth))
+                with server.guard:
+                    server.control.update(model_changed=False, medium_only=True)
+                updated = document(request(port, 'POST', candidates_path, **auth))
+                preview = updated['retired'][0]['profileUpdate']
+                assert preview['resetReasoningRequired'] and preview['reasoningEfforts'] == ['medium']
+                assert preview['configuredDefaultReasoningEffort'] is None and preview['defaultReasoningEffort'] == 'medium'
+                body = dict(revision=retired['revision'], model='synthetic-nova', enabled=True,
+                            candidateRevision=updated['candidateRevision'])
+                assert request(port, 'PUT', '/api/models', body, **auth)[0] == 409
+                applied = document(request(port, 'PUT', '/api/models', dict(body, resetReasoningSettings=True), **auth))
+                assert applied['active'][1]['reasoningEfforts'] == ['medium']
+                assert document(request(port, 'GET', '/api/usage/model-idle', **auth))['models'] == []
+                assert after_restart['observations'][account['id']]['revision'] != account['revision']
                 print('PASS: routing revision, account observation, policy-bound no-dispatch preview and restart')
                 assert account['credentialUpdatedAtUnixSeconds'] is None
                 assert account['accessExpiresAtUnixSeconds'] == expires
             finally:
                 release(process)
+            for broken, columns in (
+                ('model_history', 'unexpected INTEGER'),
+                ('model_observations', 'unexpected INTEGER'),
+                ('model_history', 'revision INTEGER PRIMARY KEY, saved INTEGER NOT NULL, document INTEGER NOT NULL'),
+                ('model_observations', 'account TEXT PRIMARY KEY, revision INTEGER NOT NULL, observed INTEGER NOT NULL, models INTEGER NOT NULL'),
+            ):
+                with sqlite3.connect(database) as db:
+                    db.execute(f'ALTER TABLE {broken} RENAME TO saved_table')
+                    db.execute(f'CREATE TABLE {broken}({columns}) STRICT')
+                process, port = start()
+                try:
+                    state = document(request(port, 'GET', '/api/models', **auth))
+                    assert state['active'][1]['id'] == 'synthetic-nova'
+                    assert state['observationsDegraded'] == (broken == 'model_observations')
+                    assert (state['historyCount'] is None) == (broken == 'model_history')
+                    assert request(port, 'GET', '/api/models/history', **auth)[0] == (503 if broken == 'model_history' else 200)
+                    assert request(port, 'POST', candidates_path, **auth)[0] == 200
+                    assert request(port, 'PUT', '/api/models/scope', dict(revision=state['revision'],
+                                   model='synthetic-nova', routeAccounts=[]), **auth)[0] == 200
+                finally:
+                    release(process)
+                with sqlite3.connect(database) as db:
+                    db.execute(f'DROP TABLE {broken}')
+                    db.execute(f'ALTER TABLE saved_table RENAME TO {broken}')
+            print('PASS: isolated optional metadata failures, history endpoint and reset on incompatible reactivation')
             assert server.calls == 1
             print('PASS: account and model-directory HTTP, CAS, failed discovery retention, persisted activation and retirement')
 

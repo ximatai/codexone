@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import importlib.util
 import io
 import hashlib
+import sqlite3
 import runpy
 import subprocess
 import sys
@@ -43,7 +44,7 @@ class Docker:
     def manifests(self, pin):
         return json.dumps(dict(version='1.26.64' if pin == OLD else '1.26.65-rc.1',
                                schemaVersion=19 if pin == OLD else self.schema,
-                               revision=pin[-40:]))
+                               modelGroups=pin == NEW, revision=pin[-40:]))
 
     def __call__(self, *argv, **options):
         assert isinstance(options.get('timeout', 30), int)
@@ -55,7 +56,7 @@ class Docker:
             if args[0] == 'config':
                 return json.dumps(dict(name=PROJECT,
                     volumes={k: dict(name=v) for k, v in VOLUMES.items()},
-                    services={'gateway': dict(image=pin, pull_policy='missing' if self.fail == 'auto-pull' else 'never',
+                    services={'gateway': dict(image=pin, user='12001:12002', pull_policy='missing' if self.fail == 'auto-pull' else 'never',
                         environment={'CODEXONE_LOCAL_CONTROL': '/tmp/codexone-control'},
                         volumes=[dict(source='data', type='volume', target='/var/lib/codexone'),
                                  dict(source='backups', type='volume', target='/var/backups/codexone')])}))
@@ -86,6 +87,21 @@ class Docker:
             return ''
         if argv[1] == 'image':
             return 'linux/amd64'
+        if '-readonly' in argv:
+            assert 'accountForModel' in argv[-1] and 'model_directory_routes' in argv[-1]
+            if argv[1] == 'run':
+                assert argv[argv.index('--user') + 1] == '12001:12002'
+            grouped = self.fail == 'groups' or (self.fail == 'late-groups' and argv[1] == 'run')
+            doc = dict(active=[], retired=[dict(id='retired')],
+                       accountForModel={'retired': ['a', 'b'] if grouped else 'a'})
+            db = sqlite3.connect(':memory:')
+            try:
+                db.executescript('CREATE TABLE model_directory(document TEXT);'
+                                 'CREATE TABLE model_directory_routes(account TEXT);')
+                db.execute('INSERT INTO model_directory VALUES (?)', (json.dumps(doc),))
+                return str(db.execute(argv[-1]).fetchone()[0])
+            finally:
+                db.close()
         if argv[1] == 'run':
             assert '--network=none' in argv and '--read-only' in argv
             return self.manifests(argv[-2]) if argv[-1] == '/opt/release.json' else '19'
@@ -154,6 +170,18 @@ class Flow(unittest.TestCase):
              patch.object(ctl.time, 'monotonic', side_effect=range(100)), \
              redirect_stdout(self.out), ctl.installation(self.root) as setup:
             setup.execute(args)
+
+    def test_rollback_checks_groups_before_and_after_stop(self):
+        self.apply()
+        self.docker.steps.clear()
+        self.docker.fail = 'groups'
+        with self.assertRaisesRegex(ctl.Refused, '多账号'):
+            self.apply(action='rollback', image=None)
+        self.assertEqual(self.docker.steps, [])
+        self.docker.fail = 'late-groups'
+        with self.assertRaisesRegex(ctl.Refused, '原镜像已重新就绪'):
+            self.apply(action='rollback', image=None)
+        self.assertEqual(self.docker.active, NEW)
 
     def test_upgrade_and_rollback_reuse_the_database_and_preserve_the_manifest(self):
         self.docker.status['pending'] = 2

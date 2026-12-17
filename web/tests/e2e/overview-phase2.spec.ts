@@ -116,6 +116,24 @@ test("overview keeps accessible trends, principal names, details and responsive 
         checks: [{ name: "execution_store", ready: true }],
       },
       "/api/accounts": { accounts: [account], nextCursor: null },
+      "/api/models": {
+        revision: 1,
+        active: [
+          {
+            id: "demo-sol",
+            state: "enabled",
+            reasoningEfforts: ["high"],
+            defaultReasoningEffort: "high",
+          },
+        ],
+        retired: [],
+        candidates: [],
+        imageModels: [],
+        account: null,
+        fetchedAt: null,
+      },
+      "/api/keys": { keys: [], nextCursor: null },
+      "/api/usage/model-idle": { models: ["demo-sol"] },
       "/api/runtime/storage": {
         admissionAllowed: true,
         optionalWorkAllowed: true,
@@ -219,6 +237,11 @@ test("overview keeps accessible trends, principal names, details and responsive 
     await route.fulfill({ json: data[path] });
   });
   await page.goto("/");
+  await expect(
+    page.getByText(
+      /仅一个可选账号.*没有匹配模型和档位的有效 Key.*30 天无生成准入记录/,
+    ),
+  ).toBeVisible();
   await expect(page.getByLabel("概览连接状态")).toHaveAttribute(
     "data-live-mode",
     "polling",
@@ -266,7 +289,7 @@ test("overview keeps accessible trends, principal names, details and responsive 
   await expect(
     page
       .getByRole("region", { name: "今日 Key 请求汇总" })
-      .getByRole("columnheader", { name: "估算费用" }),
+      .getByRole("columnheader", { name: "API 等值费用" }),
   ).toBeVisible();
   await expect(page.getByText("5.0%", { exact: true })).toBeVisible();
   await expect(

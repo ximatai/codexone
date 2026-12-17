@@ -10,6 +10,8 @@ import {
 } from "../../shared/account-presentation";
 import { EmptyState, ErrorState, LoadingState } from "../../shared/ui/States";
 import { useState } from "react";
+import { fetchDirectory } from "../model-directory/api";
+import { routeStatus, scopeOf } from "../model-directory/AvailabilityMatrix";
 import { PoolConsole } from "./PoolConsole";
 import { Link, useSearchParams } from "react-router";
 import { localTime } from "../../shared/presentation";
@@ -50,6 +52,33 @@ export function AccountManagement({
   embedded?: boolean;
 }) {
   const state = useAccounts();
+  const directory = useQuery({
+    queryKey: ["model-directory"],
+    queryFn: ({ signal }) => fetchDirectory(signal),
+    enabled: state.accounts.length > 0 && state.configured,
+  });
+  function stopImpact(id: string) {
+    if (!directory.data) return null;
+    const now = Date.now() / 1000;
+    const affected = directory.data.active.filter((m) => {
+      const ids = scopeOf(m);
+      return (
+        routeStatus(ids, state.accounts, m.id, now).count === 1 &&
+        routeStatus(
+          ids,
+          state.accounts.filter((a) => a.id !== id),
+          m.id,
+          now,
+        ).count === 0
+      );
+    });
+    return affected.length ? (
+      <Alert color="yellow" mb="xs">
+        按当前状态，停用后以下模型将没有可选账号：
+        {affected.map((m) => m.id).join("、")}
+      </Alert>
+    ) : null;
+  }
   const [params, setParams] = useSearchParams();
   const [forceTarget, setForceTarget] = useState<api.Account | null>(null);
   const currentForceTarget = state.accounts.find(
@@ -223,6 +252,7 @@ export function AccountManagement({
                         />
                       )}
                     </Group>
+                    {item.mode === "enabled" && stopImpact(item.id)}
                     {item.mode === "draining" && (
                       <Alert mb="sm" color="yellow" title="仅续接已有会话">
                         不接收新会话。可在详情的「设置」中启用或停用。
@@ -391,6 +421,7 @@ export function AccountManagement({
           ) : (
             <Text>目标账号已不存在或不在当前账号列表中。</Text>
           ))}
+        {account?.mode === "enabled" && stopImpact(account.id)}
         {account && (
           <AccountDetailPanels
             embedded={embedded}

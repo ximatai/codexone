@@ -241,6 +241,8 @@ impl Rejection {
         &mut self,
         request: &codexone_responses::Request,
         models: &[codexone_config::Model],
+        directory: Option<&crate::model_directory::Snapshot>,
+        key: Option<&codexone_execution::AuthenticatedKey>,
     ) {
         self.mode = match request.mode {
             codexone_responses::Mode::Generation => Mode::Generation,
@@ -248,7 +250,20 @@ impl Rejection {
             codexone_responses::Mode::Warmup => Mode::Warmup,
             codexone_responses::Mode::Priming => Mode::Priming,
         };
-        self.selection = Some(RequestSelection::inspect(request, models));
+        let mut selection = RequestSelection::inspect(request, models);
+        if identifier(&request.model).is_some()
+            && directory.is_some_and(|d| d.is_retired(&request.model))
+        {
+            selection.catalog_model = Some(request.model.clone());
+            selection.model_reason = "model_retired";
+        } else if selection.catalog_model.is_some()
+            && key.is_some_and(|k| !k.allows_model(&request.model))
+        {
+            selection.model_reason = "model_key_denied";
+        } else if directory.is_some() && selection.catalog_model.is_none() {
+            selection.model_reason = "model_not_in_directory";
+        }
+        self.selection = Some(selection);
     }
 
     pub async fn record(
@@ -260,7 +275,14 @@ impl Rejection {
     ) {
         let (failure, reason) = match error.code {
             "invalid_api_key" | "api_key_expired" => return,
-            "model_not_allowed" => ("model_not_allowed", Some("model_not_allowed")),
+            "model_not_allowed" => (
+                "model_not_allowed",
+                Some(
+                    self.selection
+                        .as_ref()
+                        .map_or("model_not_allowed", |v| v.model_reason),
+                ),
+            ),
             "reasoning_effort_not_allowed" => (
                 "invalid_request",
                 error.detail.or_else(|| {
@@ -330,6 +352,11 @@ impl Rejection {
                 if seen {
                     return Some(());
                 }
+                let reason = if reason == Some("account_dispatch_unavailable") {
+                    model.as_deref().and_then(|id| fixed_route_block(&tx, id, now)).or(reason)
+                } else {
+                    reason
+                };
                 tx.execute("DELETE FROM request_diagnostics WHERE at_epoch < ?1", [now - 30 * 86400]).ok()?;
                 tx.execute(
                     "DELETE FROM request_diagnostics WHERE request_id IN (
@@ -348,7 +375,25 @@ impl Rejection {
     }
 }
 
+// Describe the fixed route at recording time without retaining account identifiers.
+fn fixed_route_block(db: &rusqlite::Connection, model: &str, now: i64) -> Option<&'static str> {
+    db.query_row(
+        "SELECT a.mode='disabled',
+                a.authorization IN ('requires_auth','auth_uncertain') OR coalesce(h.auth_rejected_version=a.credential_version,0),
+                coalesce(c.until_epoch>?2,0)
+         FROM model_directory_routes r JOIN accounts a ON a.id=r.account
+         LEFT JOIN account_health h ON h.account_id=a.id
+         LEFT JOIN account_model_health c ON c.account_id=a.id AND c.model=r.model
+         WHERE r.model=?1", rusqlite::params![model,now], |row| {
+            Ok(if row.get::<_,bool>(0)? {Some("model_account_disabled")}
+            else if row.get::<_,bool>(1)? {Some("account_authorization_required")}
+            else if row.get::<_,bool>(2)? {Some("account_cooldown")}
+            else {None})
+         }).ok().flatten()
+}
+
 pub struct RequestSelection {
+    model_reason: &'static str,
     catalog_model: Option<String>,
     public_model: Option<String>,
     effort: &'static str,
@@ -369,6 +414,7 @@ impl RequestSelection {
             _ => "invalid",
         };
         Self {
+            model_reason: "model_not_allowed",
             catalog_model,
             public_model,
             effort,

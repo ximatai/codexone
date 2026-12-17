@@ -170,6 +170,5 @@ export function compareCost(
     percent: (plan / api) * 100,
     divisor: api / plan,
     difference: api - plan,
-    cycleApi: api / fraction,
   };
 }

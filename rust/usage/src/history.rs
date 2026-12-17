@@ -1,3 +1,4 @@
+use crate::cost::PRICE_COLUMNS;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
@@ -22,7 +23,7 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     let admitted = Predicate::usage(query, false, true, now);
     let rejected = Predicate::usage(query, true, true, now);
     if query.page_only {
-        let (records, next_cursor) = page(db, query, &admitted, &rejected)?;
+        let (records, next_cursor) = page(db, query, &admitted, &rejected, now)?;
         return Ok(json!({"rows":records,"nextCursor":next_cursor}));
     }
     let historical = Predicate::usage(query, false, false, now);
@@ -72,11 +73,11 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     let mut total = Average::default();
     let mut statement = db.prepare(&format!(
         "SELECT usage_json, outcome_json, created_at_epoch, key_id, state,
-         MAX(reserved,estimated), closed_unknown_at_epoch IS NOT NULL FROM attempts WHERE {a}"
+         MAX(reserved,estimated), closed_unknown_at_epoch IS NOT NULL, {PRICE_COLUMNS} FROM attempts WHERE {a}"
     ))?;
     let mut cursor = statement.query(params_from_iter(&admitted.values))?;
     while let Some(row) = cursor.next()? {
-        let sample = Sample::read(row)?;
+        let sample = Sample::priced(row, 7, now)?;
         let at: i64 = row.get(2)?;
         let state = row.get_ref(4)?.as_str().map_err(|_| Error::Unavailable)?;
         let settled = state == "settled";
@@ -121,7 +122,7 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
         "admitted": all.requests, "recordedRejections": rejection_count,
         "inFlight": in_flight, "unknown": outstanding, "complete":all.requests - all.incomplete,
         "partial":partial, "unavailable":unavailable, "failed":all.failed, "cancelled":all.cancelled,
-        "unresolvedExposureMicros":exposure.to_string(), "metrics":all.metrics(),
+        "unresolvedExposureMicros":exposure.to_string(), "metrics":all.priced_metrics(),
         "historicalWithoutTime":historical_count, "usageUnknown":unknown.values().sum::<i64>(),
         "unknownReasons":unknown, "averageFirstEventMilliseconds":events.average.value(),
         "averageTotalMilliseconds":total.value(), "p95FirstEventMilliseconds":events.p95(db,&admitted)?,
@@ -149,7 +150,7 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
         })
         .collect();
 
-    let (records, next_cursor) = page(db, query, &admitted, &rejected)?;
+    let (records, next_cursor) = page(db, query, &admitted, &rejected, now)?;
     let rejection_counts = if query.rejected_only {
         rows(
             db,
@@ -245,6 +246,7 @@ fn page(
     query: &Query,
     admitted: &Predicate,
     rejected: &Predicate,
+    now: i64,
 ) -> Result<(Vec<Value>, Option<String>)> {
     // Bound both sources before extracting dozens of JSON fields or joining Key labels.
     // The prefixed cursor preserves deterministic ordering across sources sharing a second.
@@ -278,18 +280,18 @@ fn page(
           json_extract(outcome_json,'$.metrics.connectMilliseconds'),json_extract(outcome_json,'$.metrics.connectionReused'),
           json_extract(outcome_json,'$.metrics.dispatchStarted'),json_extract(outcome_json,'$.metrics.httpFallback'),
           json_extract(outcome_json,'$.cooldownSeconds'),
-          json_extract(admission_json,'$.selectedReasoningEffort')
+          json_extract(admission_json,'$.selectedReasoningEffort'), {PRICE_COLUMNS}
          FROM (SELECT * FROM attempts WHERE {} {older_admissions}
                ORDER BY created_at_epoch DESC,id DESC LIMIT {count})
         UNION ALL
         SELECT 'rejected','r:'||request_id,request_id,at_epoch,key_id,model,mode,NULL,request_id,NULL,'failed',failure,NULL,
           NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
           reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL,
-          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, {}
          FROM (SELECT * FROM request_diagnostics WHERE {} {older_rejections}
                ORDER BY at_epoch DESC,request_id DESC LIMIT {count})) h
         LEFT JOIN managed_keys k ON k.id=h.key_id",
-        metric_columns(false), admitted.sql(), rejected.sql(),
+        metric_columns(false), admitted.sql(), crate::cost::NO_PRICE_COLUMNS, rejected.sql(),
     );
     let mut values: Vec<SqlValue> = Vec::new();
     for predicate in [admitted, rejected] {
@@ -300,7 +302,7 @@ fn page(
     }
     sql.push_str(" ORDER BY at_epoch DESC,cursor_id DESC LIMIT ?");
     values.push((query.limit as i64 + 1).into());
-    let mut records = rows(db, &sql, &values, record)?;
+    let mut records = rows(db, &sql, &values, |row| record(row, now))?;
     let more = records.len() > query.limit;
     if more {
         records.pop();
@@ -316,7 +318,7 @@ fn page(
     ))
 }
 
-fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
+fn record(row: &Row<'_>, now: i64) -> rusqlite::Result<(Value, Cursor)> {
     let text = |index| row.get::<_, Option<String>>(index);
     let count = |index| row.get::<_, Option<i64>>(index);
     let reason = text(35)?.filter(|value| rejection_stage(value).is_some());
@@ -338,6 +340,8 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
     if !(3..=260).contains(&cursor.id.len()) || cursor.id.contains('\0') {
         return Err(rusqlite::Error::InvalidQuery);
     }
+    let mut details = metrics(Some(row), 13)?;
+    crate::cost::Equivalent::read(row, cursor.at, 51, now)?.publish(&mut details);
     let value = json!({
         "kind": row.get::<_, String>(0)?, "id": row.get::<_, String>(2)?,
         "atUnixSeconds": cursor.at, "keyID": row.get::<_, String>(4)?, "model": text(5)?,
@@ -345,14 +349,14 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         "state": optional_enum(row, 9, STATES)?, "outcome": optional_enum(row, 10, OUTCOMES)?,
         "failure": optional_enum(row, 11, FAILURES)?,
         "completeness": optional_enum(row, 12, &["complete", "partial"])?,
-        "metrics": metrics(Some(row), 13)?, "firstEventMilliseconds": count(26)?,
+        "metrics": details, "firstEventMilliseconds": count(26)?,
         "totalMilliseconds": count(27)?, "reasoningEffort": text(28)?, "serviceTier": text(29)?,
         "actualServiceTier": text(30)?, "requestMetadataRecorded": row.get::<_, i64>(31)? == 1,
         "svgAuthorModel": text(32)?, "usageMissingReasons": missing,
         "upstreamIncompleteReason": text(34)?.filter(|value| INCOMPLETE.contains(&value.as_str())),
         "rejectionStage": reason.as_deref().and_then(rejection_stage), "rejectionReason": reason,
         "selectedReasoningEffort": text(50)?,
-        "principal": text(51)?, "displayName": text(52)?,
+        "principal": text(60)?, "displayName": text(61)?,
         "clientKind": optional_enum(row,39,CLIENTS)?,
         "clientVersion": text(40)?.filter(|s|valid_version(s)),
         "transport": optional_enum(row,41,TRANSPORTS)?,
@@ -364,7 +368,7 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         "firstTokenMilliseconds": count(37)?, "firstTextMilliseconds": count(38)?,
         "routingReason": text(36)?.filter(|reason| matches!(reason.as_str(),
             "bound" | "affinity" | "only_ready" | "priority" | "least_active" | "balanced" |
-            "quota_fallback" | "available_quota" | "soonest_reset")),
+            "model_evidence" | "quota_fallback" | "available_quota" | "soonest_reset")),
     });
     Ok((value, cursor))
 }

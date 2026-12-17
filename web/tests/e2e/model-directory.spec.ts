@@ -133,6 +133,7 @@ for (const width of [1320, 390]) {
           candidateRevision: "00000000-0000-4000-8000-000000000000",
           model: "gpt-5.6-luna",
           enabled: true,
+          routeAccounts: [],
           inputMicrosPerMillion: 200_000,
           outputMicrosPerMillion: 1_234_567,
           allowedReasoningEfforts: ["medium", "high"],
@@ -599,6 +600,13 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
               {
                 id: primary.id,
                 successAt: now - 60,
+                performance: {
+                  requests: 8,
+                  succeeded: 7,
+                  tokenP95: 354,
+                  rateMedian: 62.4,
+                  rateLimited: 1,
+                },
                 failure: {
                   at: now - 200,
                   reason: "overloaded",
@@ -638,6 +646,9 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
   await expect(page.getByText(/未列出 · 0 条在途 · 预计至/)).toBeVisible();
   await expect(page.getByText("上游退避中", { exact: true })).toBeVisible();
   await expect(page.getByText(/上游过载 · 用量待核对/)).toBeVisible();
+  await expect(
+    page.getByText(/成功 87.5% · 限流 1 次 · 首 Token P95 354 ms/),
+  ).toBeVisible();
   await expect(page.getByText("失败后已有成功请求")).toBeVisible();
   await expect(page.getByText(/最近失败.*模型不可用/)).toBeVisible();
   await expectNoHorizontalOverflow(page);
@@ -645,6 +656,7 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
   await simulate.click();
   await expect(page.getByText(/近期记录暂不可用/)).toBeVisible();
   await expect(page.getByText(/1 \/ 2 个账号可选/)).toBeVisible();
+  await expect(page.getByText(/成功 87.5%/)).toHaveCount(0);
   await expect(page.getByText("失败后已有成功请求")).toHaveCount(0);
   await select("诊断 Key", "平板");
   await expect(simulate).toBeEnabled();
@@ -652,4 +664,379 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
   await page.getByTitle("隐藏敏感信息").click();
   await expect(page.getByText("调用诊断", { exact: true })).toHaveCount(0);
   expect(requests.sort()).toEqual(["history", "history", "preview", "preview"]);
+});
+
+test("restores a stopped model without a discovery and changes its route", async ({
+  page,
+}) => {
+  await reviewFixture(page);
+  const item = {
+    id: "demo-offline",
+    reasoningEfforts: [],
+    defaultReasoningEffort: null,
+  };
+  let active = false;
+  let ids = ["disabled-owner"];
+  const directory = () => ({
+    revision: active ? 2 : 1,
+    active: active ? [{ ...item, state: "enabled", routeAccounts: ids }] : [],
+    retired: active
+      ? []
+      : [{ ...item, state: "retired", account: "disabled-owner" }],
+    imageModels: [],
+    candidates: [],
+    account: null,
+    fetchedAt: null,
+  });
+  await page.route("**/api/accounts", (route) =>
+    route.fulfill({
+      json: {
+        accounts: ["disabled-owner", "ready-owner"].map((id, i) => ({
+          id,
+          revision: 1,
+          credentialVersion: 1,
+          mode: i ? "enabled" : "disabled",
+          authorization: "ready",
+          createdAtUnixSeconds: 1,
+        })),
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/models", async (route) => {
+    if (route.request().method() === "PUT") {
+      expect(route.request().postDataJSON()).toEqual({
+        model: item.id,
+        enabled: true,
+        revision: 1,
+        routeAccounts: [],
+      });
+      active = true;
+      ids = [];
+    }
+    await route.fulfill({ json: directory() });
+  });
+  await page.route("**/api/models/scope", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      model: item.id,
+      revision: 2,
+      routeAccounts: ["ready-owner"],
+    });
+    ids = ["ready-owner"];
+    await route.fulfill({ json: { ...directory(), revision: 3 } });
+  });
+  await page.goto("/#/models");
+  await page.getByRole("button", { name: "重新启用" }).click();
+  const modal = page.getByRole("dialog");
+  await expect(modal.getByText(/暂无可选账号/)).toBeVisible();
+  await modal.getByRole("radio", { name: "自动调度" }).check();
+  await modal.getByRole("button", { name: "确认启用" }).click();
+  await page.getByRole("button", { name: "编辑路由" }).click();
+  await modal.getByRole("radio", { name: "指定账号" }).check();
+  await expect(modal.getByRole("button", { name: "保存路由" })).toBeDisabled();
+  await modal.getByPlaceholder("选择一个或多个账号").click();
+  await page.getByRole("option", { name: /ready-owner/ }).click();
+  await page.keyboard.press("Escape");
+  await modal.getByRole("button", { name: "保存路由" }).click();
+  await expect(page.getByText("模型路由已更新。")).toBeVisible();
+});
+
+test("replaces only reviewed models and previews single-model recovery", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  const state = await reviewFixture(page);
+  state.alerts = 0;
+  state.keys.splice(4);
+  state.keys.forEach((k, i) =>
+    Object.assign(k, {
+      displayName: "设备" + i,
+      models: ["demo-sol"],
+      reasoningEfforts: { "demo-sol": [i === 1 ? "low" : "high"] },
+    }),
+  );
+  const [target, old] = state.accounts;
+  Object.assign(target, {
+    mode: "enabled",
+    authorization: "ready",
+    displayName: "新账号",
+    revision: 1,
+  });
+  Object.assign(old, { mode: "disabled", displayName: "原账号" });
+  const now = Math.floor(Date.now() / 1000);
+  const candidateRevision = "00000000-0000-4000-8000-000000000000";
+  const previous = {
+    id: "demo-sol",
+    state: "enabled",
+    routeAccounts: [old.id],
+    reasoningEfforts: ["high"],
+    defaultReasoningEffort: "high",
+    inputMicrosPerMillion: 1000000,
+    outputMicrosPerMillion: 2000000,
+  };
+  let revision = 5;
+  const data = () => ({
+    revision,
+    account: target.id,
+    candidateAccountRevision: 1,
+    candidateModels: [previous.id, "missing"],
+    observations: {
+      [target.id]: { revision: 1, observedAt: now, models: [previous.id] },
+    },
+    candidateRevision,
+    fetchedAt: now - 720,
+    active: [
+      { ...previous, routeAccounts: [revision === 6 ? target.id : old.id] },
+      { ...previous, id: "missing" },
+    ],
+    retired: [],
+    imageModels: [],
+    candidates: [],
+    historyCount: revision === 6 ? 1 : 0,
+  });
+  let reads = 0;
+  await page.route("**/api/models/history", (route) => {
+    reads++;
+    return route.fulfill({
+      json: {
+        revision,
+        history: [{ revision: 5, saved: now, models: [previous] }],
+      },
+    });
+  });
+  await page.route("**/api/models", (route) => route.fulfill({ json: data() }));
+  await page.route("**/api/models/batch", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      revision: 5,
+      candidateRevision,
+      models: [previous.id],
+      replaceAccount: old.id,
+    });
+    revision = 6;
+    return route.fulfill({ json: data() });
+  });
+  await page.route("**/api/models/restore", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      revision: 6,
+      sourceRevision: 5,
+      model: previous.id,
+    });
+    revision = 7;
+    return route.fulfill({ json: data() });
+  });
+  await page.goto("/#/models");
+  await page.getByRole("button", { name: "替换路由账号" }).click();
+  const select = async (label: string, value: RegExp) => {
+    await page.getByRole("combobox", { name: label }).click();
+    await page.getByRole("option", { name: value }).click();
+  };
+  await select("待替换账号", /原账号/);
+  await expect(page.getByRole("checkbox", { name: "missing" })).toBeDisabled();
+  await expect(page.getByText(/最新列表未确认/)).toBeVisible();
+  await page.getByRole("checkbox", { name: "demo-sol" }).check();
+  for (const [i, reason] of [
+    "当前匹配",
+    "档位不匹配",
+    "已过期",
+    "已停用",
+  ].entries()) {
+    await expect(page.getByText(reason + "（1）· 设备" + i)).toBeVisible();
+  }
+  await expectNoHorizontalOverflow(page);
+  await page.getByRole("button", { name: /确认替换账号/ }).click();
+  await expect(page.getByText("已更新 1 个模型。")).toBeVisible();
+  expect(reads).toBe(0);
+  await page.getByRole("button", { name: /配置历史/ }).click();
+  await select("变更前版本", /版本 5/);
+  expect(reads).toBe(1);
+  await select("要恢复的模型", /demo-sol/);
+  await expect(page.getByText(/恢复后 · 启用 · 原账号/)).toBeVisible();
+  await page.getByRole("button", { name: "确认恢复此模型" }).click();
+  await expect(page.getByText("已恢复 demo-sol 的配置。")).toBeVisible();
+  await page.getByRole("link", { name: "诊断模型" }).first().click();
+  await expect(page.getByText("demo-sol · 当前已启用")).toBeVisible();
+});
+
+test("resets disjoint reasoning efforts when reactivating a retired model", async ({
+  page,
+}) => {
+  await reviewFixture(page);
+  const candidateRevision = "00000000-0000-4000-8000-000000000000";
+  const previous = {
+    id: "demo-retired",
+    state: "retired",
+    reasoningEfforts: ["high"],
+    configuredReasoningEfforts: ["high"],
+    defaultReasoningEffort: "high",
+    configuredDefaultReasoningEffort: "high",
+  };
+  const update = {
+    ...previous,
+    supportedReasoningEfforts: ["medium"],
+    reasoningEfforts: [],
+    profileDefaultReasoningEffort: "medium",
+    resetReasoningRequired: true,
+  };
+  let applied = false;
+  await page.route("**/api/models", (route) => {
+    if (route.request().method() === "PUT") {
+      expect(route.request().postDataJSON()).toEqual({
+        model: previous.id,
+        revision: 4,
+        enabled: true,
+        routeAccounts: [],
+        candidateRevision,
+        resetReasoningSettings: true,
+        allowedReasoningEfforts: null,
+        defaultReasoningEffort: null,
+      });
+      applied = true;
+    }
+    return route.fulfill({
+      json: {
+        revision: applied ? 5 : 4,
+        candidateRevision,
+        account: null,
+        fetchedAt: null,
+        active: applied
+          ? [{ ...update, state: "enabled", reasoningEfforts: ["medium"] }]
+          : [],
+        retired: applied ? [] : [{ ...previous, profileUpdate: update }],
+        imageModels: [],
+        candidates: [],
+      },
+    });
+  });
+  await page.goto("/#/models");
+  await page.getByRole("button", { name: "更新资料并启用" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox", { name: "medium" })).toBeChecked();
+  const confirm = dialog.getByRole("button", { name: "确认启用" });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /确认按新资料重置/ }).check();
+  await confirm.click();
+  await expect(
+    page.getByText("模型已启用，可在 Key 权限中选择。"),
+  ).toBeVisible();
+});
+
+test("keeps conflict feedback across directory refresh and syncs background discovery", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await reviewFixture(page);
+  let revision = 1,
+    reads = 0;
+  await page.route("**/api/models", (route) => {
+    reads++;
+    return route.fulfill({
+      json: {
+        revision,
+        autoDiscovery: true,
+        historyCount: revision === 2 ? null : 0,
+        observationsDegraded: reads >= 3,
+        active: [],
+        retired: [],
+        candidates: [],
+        imageModels: [],
+        account: null,
+        fetchedAt: null,
+      },
+    });
+  });
+  await page.route("**/api/models/discovery", (route) => {
+    revision = 2;
+    return route.fulfill({
+      status: 409,
+      json: { error: { code: "conflict" } },
+    });
+  });
+  await page.goto("/#/models");
+  await page.getByRole("button", { name: /后台发现 · 已开启/ }).click();
+  await page.getByRole("button", { name: "关闭后台发现" }).click();
+  await expect(page.getByText(/配置历史不可用/)).toBeVisible();
+  await expect(page.getByText(/配置、账号或候选已变化/)).toBeVisible();
+  await page.clock.fastForward(61000);
+  await expect(page.getByText(/发现记录无法持久化/)).toBeVisible();
+});
+
+test("pauses polling during maintenance and blocks retiring the last model via restore", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2028-02-29T12:00:00Z") });
+  await reviewFixture(page);
+  const model = {
+    id: "only",
+    state: "enabled",
+    reasoningEfforts: ["high"],
+    defaultReasoningEffort: "high",
+  };
+  const directory = {
+    revision: 2,
+    autoDiscovery: true,
+    historyCount: 1,
+    active: [model],
+    retired: [],
+    candidates: [],
+    imageModels: [],
+    account: null,
+    fetchedAt: null,
+  };
+  let reads = 0;
+  await page.route("**/api/models", (route) => {
+    reads++;
+    return route.fulfill({ json: directory });
+  });
+  await page.route("**/api/models/history", (route) =>
+    route.fulfill({
+      json: {
+        revision: 2,
+        history: [
+          { revision: 1, saved: 100, models: [{ ...model, state: "retired" }] },
+        ],
+      },
+    }),
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/models/discovery", async (route) => {
+    await pending;
+    await route.fulfill({
+      json: { ...directory, revision: 3, autoDiscovery: false },
+    });
+  });
+  await page.goto("/#/models");
+  await expect(page.getByRole("button", { name: /配置历史/ })).toBeVisible();
+  const ready = await page.evaluate(() => Date.now());
+  await page.getByRole("button", { name: /配置历史/ }).click();
+  await page.getByRole("combobox", { name: "变更前版本" }).click();
+  await page.getByRole("option", { name: /版本 1/ }).click();
+  await page.getByRole("combobox", { name: "要恢复的模型" }).click();
+  await page.getByRole("option", { name: "only" }).click();
+  await expect(page.getByText(/至少保留一个启用/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "确认恢复此模型" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: /后台发现 · 已开启/ }).click();
+  // Cross the polling deadline inside the 10-second write timeout.
+  await page.clock.fastForward(
+    ready + 55000 - (await page.evaluate(() => Date.now())),
+  );
+  const sent = page.waitForRequest("**/api/models/discovery");
+  await page.getByRole("button", { name: "关闭后台发现" }).click();
+  await sent;
+  try {
+    await expect(
+      page.getByRole("button", { name: "关闭后台发现" }),
+    ).toBeDisabled();
+    await page.clock.fastForward(6000);
+    expect(reads).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByRole("button", { name: /后台发现 · 已关闭/ }),
+  ).toBeVisible();
 });

@@ -58,7 +58,7 @@ impl Jobs {
                     .map(|model| PrimingModel {
                         id: model.id.clone(),
                         catalog_revision: Some(snapshot.revision),
-                        account: snapshot.model_owner(&model.id).map(str::to_owned),
+                        accounts: snapshot.route_accounts(&model.id).to_vec(),
                         input_micros_per_million: model.input_micros_per_million,
                         output_micros_per_million: model.output_micros_per_million,
                         reasoning_efforts: model

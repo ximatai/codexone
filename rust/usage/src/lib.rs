@@ -156,6 +156,7 @@ enum Endpoint {
     Breakdown,
     Cost,
     Efficiency,
+    ModelIdle,
     ModelEvidence,
     Daily,
     InFlight,
@@ -172,6 +173,7 @@ impl Endpoint {
             "/api/usage/breakdown" => Self::Breakdown,
             "/api/usage/cost" => Self::Cost,
             "/api/usage/efficiency" => Self::Efficiency,
+            "/api/usage/model-idle" => Self::ModelIdle,
             "/api/usage/model-evidence" => Self::ModelEvidence,
             "/api/usage/performance" => Self::Performance,
             "/api/usage/daily" => Self::Daily,
@@ -246,6 +248,12 @@ impl Usage {
                     .read(move |db| performance::report(db, &query, now))
                     .await
             }
+            Endpoint::ModelIdle => {
+                parameters(raw, &[])?;
+                self.reader
+                    .read(move |db| model_evidence::idle(db, now))
+                    .await
+            }
             Endpoint::ModelEvidence => {
                 let mut values = parameters(raw, &["key", "model"])?;
                 let key = required_id(&mut values, "key", 256)?;
@@ -275,7 +283,8 @@ impl Usage {
                     .await
             }
             Endpoint::Daily => {
-                let mut values = parameters(raw, &["days", "end", "key", "model"])?;
+                let mut values = parameters(raw, &["days", "end", "key", "model", "forecast"])?;
+                let forecast = boolean(&values, "forecast", false)?;
                 let query = daily_query(
                     day,
                     now,
@@ -284,8 +293,23 @@ impl Usage {
                     values.remove("key"),
                     values.remove("model"),
                 )?;
+                if forecast
+                    && (query.end != day.start(now)
+                        || query.end - query.start != 7 * DAY
+                        || query.key.is_some()
+                        || query.model.is_some())
+                {
+                    return Err(Error::Invalid);
+                }
                 self.reader
-                    .read(move |db| summary::daily(db, &query, day, now))
+                    .read(move |db| {
+                        let over_limit =
+                            cost::exceeds_price_limit(db, query.start, query.end.min(now))?;
+                        if forecast && over_limit {
+                            return Ok(json!({"forecastHistory":false,"forecastOverLimit":true}));
+                        }
+                        summary::daily(db, &query, day, now, !over_limit)
+                    })
                     .await
             }
             Endpoint::InFlight => {

@@ -46,6 +46,8 @@ export interface Metrics {
   outputTokens: string | null;
   cachedTokens: string | null;
   images: string | null;
+  apiPicos?: string | null;
+  apiPriced?: number;
   estimatedMicros: string | null;
 }
 export interface UsageKeyTokens {
@@ -89,6 +91,8 @@ export interface UsageReport {
     admitted: number;
     inputTokens?: string | null;
     outputTokens?: string | null;
+    apiPicos?: string | null;
+    apiPriced?: number;
     estimatedMicros?: string | null;
     priceIncomplete?: boolean;
     recordedRejections: number;
@@ -217,6 +221,7 @@ function metrics(raw: unknown): Metrics {
     outputTokens: metric(value.outputTokens),
     cachedTokens: metric(value.cachedTokens),
     images: metric(value.images),
+    ...apiPrice(value),
     estimatedMicros: metric(value.estimatedMicros),
   };
 }
@@ -421,6 +426,7 @@ export function parseUsage(raw: unknown): UsageReport {
       atUnixSeconds: at,
       inputTokens: metric(item.inputTokens ?? null),
       outputTokens: metric(item.outputTokens ?? null),
+      ...apiPrice(item),
       estimatedMicros: metric(item.estimatedMicros ?? null),
       priceIncomplete: nullableBoolean(item.priceIncomplete) ?? false,
       admitted: integer(item.admitted),
@@ -702,10 +708,12 @@ export interface KeyUsage {
   admitted: number;
   failed: number;
   pending: number;
+  apiPicos?: string | null;
+  apiPriced?: number;
   estimatedMicros: string | null;
   lastUsedAtUnixSeconds: number | null;
 }
-export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
+export async function fetchKeyUsage(signal?: AbortSignal) {
   const value = object(await request("/api/usage/keys", { signal }));
   const start = integer(value.startUnixSeconds),
     end = integer(value.endUnixSeconds);
@@ -717,7 +725,7 @@ export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
     value.keys.length > 256
   )
     throw invalid();
-  return value.keys.map((raw) => {
+  const keys: KeyUsage[] = value.keys.map((raw) => {
     const item = object(raw);
     return {
       keyID: text(item.keyID),
@@ -731,6 +739,7 @@ export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
       admitted: integer(item.admitted),
       failed: integer(item.failed),
       pending: integer(item.pending),
+      ...(item.apiPriced === undefined ? {} : apiPrice(item)),
       estimatedMicros: metric(item.estimatedMicros),
       lastUsedAtUnixSeconds:
         item.lastUsedAtUnixSeconds === null
@@ -738,6 +747,7 @@ export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
           : integer(item.lastUsedAtUnixSeconds),
     };
   });
+  return { keys, end };
 }
 
 function metadataValue(raw: unknown): string | null {
@@ -889,6 +899,13 @@ function costTotals(raw: unknown) {
 
 export type CostTotals = ReturnType<typeof costTotals>;
 
+function apiPrice(item: Record<string, unknown>) {
+  const apiPicos = item.apiPicos == null ? null : costDecimal(item.apiPicos);
+  const apiPriced = integer(item.apiPriced ?? 0);
+  if ((apiPriced === 0) !== (apiPicos === null)) throw invalid();
+  return { apiPicos, apiPriced };
+}
+
 function costDecimal(value: unknown) {
   const raw = text(value, 40);
   if (!/^\d+$/.test(raw)) throw invalid();
@@ -921,6 +938,42 @@ function costRepricing(raw: unknown) {
   };
 }
 export type CostRepricing = ReturnType<typeof costRepricing>;
+
+export async function fetchForecastWeek(
+  end: number,
+  offset: number,
+  signal: AbortSignal,
+) {
+  const value = object(
+    await request("/api/usage/daily?days=7&end=" + end + "&forecast=true", {
+      signal,
+    }),
+  );
+  if (value.forecastOverLimit === true) return "over_limit" as const;
+  if (
+    readBusinessDay(value).offsetMinutes !== offset ||
+    !Array.isArray(value.buckets) ||
+    value.buckets.length !== 7
+  )
+    throw invalid();
+  if (value.forecastHistory !== true) return null;
+  let picos = 0n,
+    priced = 0,
+    admitted = 0;
+  for (const [index, raw] of value.buckets.entries()) {
+    const bucket = object(raw);
+    if (bucket.atUnixSeconds !== end - (7 - index) * 86400) throw invalid();
+    const count = integer(bucket.requests);
+    const price = apiPrice(object(bucket.metrics));
+    if (price.apiPriced > count) throw invalid();
+    picos += BigInt(price.apiPicos ?? "0");
+    priced += price.apiPriced;
+    admitted += count;
+  }
+  return priced && picos > 0n
+    ? { daily: Number(picos) / 7e12, priced, admitted }
+    : null;
+}
 
 export async function fetchCostReport(
   filters: UsageFilters,

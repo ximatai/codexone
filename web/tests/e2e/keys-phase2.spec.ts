@@ -161,3 +161,55 @@ test("desktop sidebar collapses across pages and reloads without hiding mobile d
   await expect(keys.getByText("访问密钥", { exact: true })).toBeVisible();
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
 });
+
+test("Key detail drops yesterday's price while the new business day loads", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2028-02-29T15:59:00Z") });
+  const state = await reviewFixture(page);
+  state.alerts = 0;
+  state.keys.splice(1);
+  const midnight = Date.parse("2028-02-29T16:00:00Z") / 1000;
+  let reads = 0,
+    release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/usage/keys", async (route) => {
+    const second = ++reads > 1;
+    if (second) await pending;
+    const start = midnight - (second ? 0 : 86400);
+    await route.fulfill({
+      json: {
+        timezone: "UTC+08:00",
+        businessDay: { offsetMinutes: 480 },
+        startUnixSeconds: start,
+        endUnixSeconds: start + 86400,
+        keys: [
+          {
+            keyID: state.keys[0].id,
+            principal: "synthetic",
+            admitted: 1,
+            failed: 0,
+            pending: 0,
+            estimatedMicros: "0",
+            apiPriced: 1,
+            apiPicos: second ? "0" : "1200000000000",
+            lastUsedAtUnixSeconds: start,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/#/keys?detail=" + state.keys[0].id);
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByText("$1.20", { exact: true })).toBeVisible();
+  await page.clock.fastForward(61000);
+  try {
+    await expect.poll(() => reads).toBe(2);
+    await expect(drawer.getByText("$1.20", { exact: true })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(drawer.getByText("$0.00", { exact: true })).toBeVisible();
+});

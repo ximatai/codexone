@@ -1,5 +1,16 @@
-/** Display units only. API values and governance continue to use integer micro USD. */
-export const estimateNote = "按配置费率估算，非账单";
+/** Display API equivalents in pico USD and ledger estimates in micro USD. */
+export const apiNote =
+  "按默认 API 单价估算，已计入缓存折扣。仅含可计价文本，不代表账单。";
+export function apiAmount(picos?: string | null) {
+  if (picos == null) return "—";
+  const cents = (BigInt(picos) + 5000000000n) / 10000000000n;
+  return formatCents(cents);
+}
+export function apiCoverage(priced: number | undefined, admitted: number) {
+  return priced == null
+    ? "计价覆盖未知"
+    : `已计价 ${priced.toLocaleString()} / ${admitted.toLocaleString()}`;
+}
 export function money(
   value: string | number | null | undefined,
   unlimited = false,
@@ -8,7 +19,9 @@ export function money(
   return `估算 ${dollarAmount(value)}`;
 }
 export function dollarAmount(value: string | number): string {
-  const cents = (BigInt(value) + 5000n) / 10000n;
+  return formatCents((BigInt(value) + 5000n) / 10000n);
+}
+function formatCents(cents: bigint) {
   return `$${(cents / 100n).toLocaleString("en-US")}.${(cents % 100n).toString().padStart(2, "0")}`;
 }
 export function dollarsToMicros(value: string | number): number {
@@ -105,7 +118,7 @@ export const metricLabels = {
   imageOutputTokens: "图片输出 token",
   imageInputTextTokens: "图片输入中的文本 token",
   imageInputImageTokens: "图片输入中的图像 token",
-  estimatedMicros: "估算费用",
+  apiPicos: "API 等值费用",
 };
 export const accountModes = {
   enabled: "允许使用",

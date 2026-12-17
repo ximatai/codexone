@@ -23,7 +23,7 @@ use codexone_wire::reasoning::{EFFORTS, wire_effort};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PrimingModel {
     pub catalog_revision: Option<i64>,
-    pub account: Option<String>,
+    pub accounts: Vec<String>,
     pub id: String,
     pub input_micros_per_million: i64,
     pub output_micros_per_million: i64,
@@ -372,12 +372,8 @@ fn check_catalog_revision(db: &rusqlite::Connection, expected: Option<i64>) -> R
 }
 
 fn models_for_account(mut models: Vec<PrimingModel>, account: &str) -> Vec<PrimingModel> {
-    models.retain(|model| {
-        model
-            .account
-            .as_deref()
-            .is_none_or(|owner| owner == account)
-    });
+    models
+        .retain(|model| model.accounts.is_empty() || model.accounts.iter().any(|id| id == account));
     models.sort_by(|a, b| {
         let price = |model: &PrimingModel| {
             i128::from(model.input_micros_per_million) + i128::from(model.output_micros_per_million)

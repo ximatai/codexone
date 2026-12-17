@@ -278,12 +278,8 @@ struct Report {
     historical_without_time: bool,
 }
 
-fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool, limit: u32) -> Result<Report> {
-    let predicate = Predicate::usage(query, false, true, now);
-    // Check per-attempt context, version and coverage in one bounded cursor. The
-    // reader applies its usual cancel/deadline hook to this scan as well.
-    let mut statement = db.prepare(&format!(
-        "SELECT created_at_epoch,key_id,json_extract(admission_json,'$.model'),
+// Keep every management view on the same per-request evidence and price snapshot.
+pub(crate) const PRICE_COLUMNS: &str = "json_extract(admission_json,'$.model'),
          json_extract(outcome_json,'$.actualServiceTier'),
          (COALESCE(json_extract(admission_json,'$.client.transport'),'')='images'
             OR COALESCE(json_extract(usage_json,'$.nativeImages'),0)=1
@@ -295,7 +291,109 @@ fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool, limit: u32) 
             OR json_extract(usage_json,'$.svgOutputTokens') IS NOT NULL),
          json_extract(usage_json,'$.completeness'),json_extract(usage_json,'$.inputTokens'),
          json_extract(usage_json,'$.cachedTokens'),json_extract(usage_json,'$.outputTokens'),
-         json_extract(usage_json,'$.cacheWriteTokens[0]'),json_extract(usage_json,'$.cacheWriteTokens[1]')
+         json_extract(usage_json,'$.cacheWriteTokens[0]'),json_extract(usage_json,'$.cacheWriteTokens[1]')";
+pub(crate) const NO_PRICE_COLUMNS: &str = "NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL";
+
+fn read_attempt<'a>(row: &'a Row<'_>, at: i64, base: usize) -> rusqlite::Result<Attempt<'a>> {
+    let model = row.get_ref(base)?.as_str().ok();
+    let [input, cached, output] = [
+        optional_count(row, base + 4)?,
+        optional_count(row, base + 5)?,
+        optional_count(row, base + 6)?,
+    ];
+    let tokens = match (row.get_ref(base + 3)?.as_str().ok(), input, cached, output) {
+        (Some("complete"), Some(input), Some(cached), Some(output)) if cached <= input => {
+            Some([input, cached, output])
+        }
+        _ => None,
+    };
+    let writes = optional_count(row, base + 7)?.zip(optional_count(row, base + 8)?);
+    Ok(Attempt {
+        at,
+        model,
+        tier: Tier::reported(row.get_ref(base + 1)?.as_str().ok()),
+        media: row.get::<_, Option<bool>>(base + 2)?.unwrap_or(false),
+        tokens,
+        writes: writes.map(|(short, extended)| [short, extended]),
+    })
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Equivalent {
+    picos: i128,
+    priced: u32,
+}
+
+impl Equivalent {
+    pub fn read(row: &Row<'_>, at: i64, base: usize, now: i64) -> rusqlite::Result<Self> {
+        // Match the cost report's exclusive cutoff without hiding active requests.
+        if at >= now {
+            return Ok(Self::default());
+        }
+        let mut totals = Totals::default();
+        totals.add(&read_attempt(row, at, base)?);
+        Ok(Self {
+            picos: totals.api_picos,
+            priced: totals.priced,
+        })
+    }
+
+    pub fn add(&mut self, other: Self) {
+        self.picos += other.picos;
+        self.priced += other.priced;
+    }
+
+    pub fn publish(self, target: &mut Value) {
+        target["apiPicos"] = json!((self.priced > 0).then(|| self.picos.to_string()));
+        target["apiPriced"] = json!(self.priced);
+    }
+}
+
+pub(crate) fn exceeds_price_limit(db: &Connection, start: i64, end: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts INDEXED BY attempts_created
+        WHERE created_at_epoch>=?1 AND created_at_epoch<?2 LIMIT 1 OFFSET ?3)",
+        (start, end, MAX_ATTEMPTS),
+        |row| row.get::<_, bool>(0),
+    )?)
+}
+
+pub(crate) fn key_prices(
+    db: &Connection,
+    start: i64,
+    end: i64,
+    mut keys: BTreeMap<String, Equivalent>,
+) -> Result<Option<BTreeMap<String, Equivalent>>> {
+    // Preserve the activity summary above the repricing limit. Check the
+    // covering index before extracting evidence, never return a partial sum.
+    if keys.is_empty() {
+        return Ok(Some(keys));
+    }
+    if exceeds_price_limit(db, start, end)? {
+        return Ok(None);
+    }
+    let mut statement = db.prepare(&format!("SELECT key_id,created_at_epoch,{PRICE_COLUMNS}
+        FROM attempts INDEXED BY attempts_created WHERE created_at_epoch>=?1 AND created_at_epoch<?2"))?;
+    let mut cursor = statement.query([start, end])?;
+
+    while let Some(row) = cursor.next()? {
+        let key: &str = row.get_ref(0)?.as_str().map_err(|_| Error::Unavailable)?;
+        if key.len() > 256 {
+            return Err(Error::Capacity);
+        }
+        if let Some(price) = keys.get_mut(key) {
+            price.add(Equivalent::read(row, row.get(1)?, 2, end)?);
+        }
+    }
+    Ok(Some(keys))
+}
+
+fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool, limit: u32) -> Result<Report> {
+    let predicate = Predicate::usage(query, false, true, now);
+    // Check per-attempt context, version and coverage in one bounded cursor. The
+    // reader applies its usual cancel/deadline hook to this scan as well.
+    let mut statement = db.prepare(&format!(
+        "SELECT created_at_epoch,key_id,{PRICE_COLUMNS}
          FROM attempts WHERE {} AND created_at_epoch<? LIMIT {}",
         predicate.sql(),
         limit + 1
@@ -312,30 +410,11 @@ fn scan(db: &Connection, query: &Query, now: i64, group_keys: bool, limit: u32) 
             return Err(Error::Capacity);
         }
         let key: &str = row.get_ref(1)?.as_str().map_err(|_| Error::Unavailable)?;
-        let model = row.get_ref(2)?.as_str().ok();
+        let attempt = read_attempt(row, row.get(0)?, 2)?;
+        let model = attempt.model;
         if key.len() > 256 || model.is_some_and(|name| name.len() > 128) {
             return Err(Error::Capacity);
         }
-        let [input, cached, output] = [
-            optional_count(row, 6)?,
-            optional_count(row, 7)?,
-            optional_count(row, 8)?,
-        ];
-        let tokens = match (row.get_ref(5)?.as_str().ok(), input, cached, output) {
-            (Some("complete"), Some(input), Some(cached), Some(output)) if cached <= input => {
-                Some([input, cached, output])
-            }
-            _ => None,
-        };
-        let writes = optional_count(row, 9)?.zip(optional_count(row, 10)?);
-        let attempt = Attempt {
-            at: row.get(0)?,
-            model,
-            tier: Tier::reported(row.get_ref(3)?.as_str().ok()),
-            media: row.get(4)?,
-            tokens,
-            writes: writes.map(|(short, extended)| [short, extended]),
-        };
         totals.add(&attempt);
         add_group(&mut models, model, &attempt)?;
         if group_keys {
