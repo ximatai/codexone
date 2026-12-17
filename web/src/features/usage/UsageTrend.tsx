@@ -15,9 +15,9 @@ export function UsageTrend({ report }: { report: UsageReport }) {
   const [measure, setMeasure] = useState("requests");
   const price = measure === "price";
   const tokens = measure === "tokens";
-  const title = price ? "估算费用趋势" : tokens ? "Token 趋势" : "请求趋势";
+  const title = price ? "API 等值费用趋势" : tokens ? "Token 趋势" : "请求趋势";
   const series = price
-    ? [{ name: "price", label: "估算费用 (USD)", color: "teal.6" }]
+    ? [{ name: "price", label: "API 等值费用 (USD)", color: "teal.6" }]
     : tokens
       ? [
           { name: "input", label: "输入", color: "brand.5" },
@@ -54,8 +54,8 @@ export function UsageTrend({ report }: { report: UsageReport }) {
       item.input = (item.input ?? 0n) + BigInt(point.inputTokens);
     if (point.outputTokens != null)
       item.output = (item.output ?? 0n) + BigInt(point.outputTokens);
-    if (point.estimatedMicros != null)
-      item.price = (item.price ?? 0n) + BigInt(point.estimatedMicros);
+    if (point.apiPicos != null)
+      item.price = (item.price ?? 0n) + BigInt(point.apiPicos);
     grouped.set(at, item);
   }
   const points = [...grouped].map(([at, item]) => ({
@@ -65,7 +65,7 @@ export function UsageTrend({ report }: { report: UsageReport }) {
     ),
     input: item.input == null ? null : Number(item.input),
     output: item.output == null ? null : Number(item.output),
-    price: item.price == null ? null : Number(item.price) / 1e6,
+    price: item.price == null ? null : Number(item.price) / 1e12,
     admitted: item.admitted,
     rejected: item.rejected,
   }));
@@ -116,10 +116,11 @@ export function UsageTrend({ report }: { report: UsageReport }) {
         {(price || tokens) && (
           <Box fz="xs" c="dimmed">
             {price
-              ? "按已配置费率估算，缺失费用留空。"
+              ? "已计入缓存折扣，仅含可计价文本。"
               : "输入含缓存，原生图片用量另计。"}
             {(report.totals.partial + report.totals.unavailable > 0 ||
-              (price && report.buckets.some((p) => p.priceIncomplete))) &&
+              (price &&
+                report.buckets.some((p) => (p.apiPriced ?? 0) < p.admitted))) &&
               "存在不完整记录，已知值为下界。"}
           </Box>
         )}

@@ -40,7 +40,12 @@ import {
 } from "react-router";
 import { readPage } from "../../shared/view-memory";
 import { KeyName } from "../../shared/KeyName";
-import { localTime } from "../../shared/presentation";
+import {
+  apiAmount,
+  apiCoverage,
+  apiNote,
+  localTime,
+} from "../../shared/presentation";
 export function KeyManagement() {
   const masked = usePrivacyMask();
   const navigationType = useNavigationType();
@@ -439,6 +444,21 @@ export function KeyManagement() {
                       / {api.formatKeyLimit(detail.limits.tokens)}
                     </Text>
                   </div>
+                  {!masked &&
+                    !usage.isError &&
+                    usage.data
+                      ?.filter((item) => item.keyID === detail.id)
+                      .map((item) => (
+                        <div key={item.keyID} title={apiNote}>
+                          <Text size="xs" c="dimmed">
+                            今日 API 等值费用
+                          </Text>
+                          <Text fw={700}>{apiAmount(item.apiPicos)}</Text>
+                          <Text size="xs" c="dimmed">
+                            {apiCoverage(item.apiPriced, item.admitted)}
+                          </Text>
+                        </div>
+                      ))}
                   <Button
                     component={Link}
                     to={`/usage?key=${encodeURIComponent(detail.id)}`}

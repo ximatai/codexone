@@ -29,12 +29,13 @@ import {
 import { IconCopy, IconCheck } from "@tabler/icons-react";
 import { Link, useInRouterContext } from "react-router";
 import { useState } from "react";
-import type { Metrics, UsageReport } from "./api";
+import type { UsageReport } from "./api";
 import {
   failures,
   modes,
   states,
   outcomes,
+  apiAmount,
   metricLabels,
   money,
   localTime,
@@ -343,7 +344,7 @@ export function UsageDetail({
                 <Text size="sm">响应已完成，用量待核对，无需重新生成。</Text>
               )}
             <Text size="sm">
-              费用：
+              账本估算：
               {detail.metrics.priceCompleteness === "unavailable"
                 ? "价格不可用"
                 : (detail.metrics.priceCompleteness ?? detail.completeness) ===
@@ -377,15 +378,17 @@ export function UsageDetail({
                 <Group key={key} display="contents">
                   <dt>{label}</dt>
                   <dd>
-                    {key === "estimatedMicros"
-                      ? `${(detail.metrics.priceCompleteness ?? detail.completeness) !== "complete" && detail.metrics.estimatedMicros != null ? "≥ " : ""}${money(detail.metrics.estimatedMicros)}`
+                    {key === "apiPicos"
+                      ? apiAmount(detail.metrics.apiPicos)
                       : number(
-                          detail.metrics[key as keyof Metrics],
+                          detail.metrics[key as keyof typeof metricLabels],
                           detail.completeness !== "complete",
                         )}
                   </dd>
                 </Group>
               ))}
+              <dt>账本估算（配置费率）</dt>
+              <dd>{`${(detail.metrics.priceCompleteness ?? detail.completeness) !== "complete" && detail.metrics.estimatedMicros != null ? "≥ " : ""}${money(detail.metrics.estimatedMicros)}`}</dd>
             </dl>
           </Paper>
         </Stack>

@@ -53,7 +53,7 @@ const header = line([
   "SVG 输入 Token",
   "SVG 输出 Token",
   "SVG 推理 Token",
-  "估算费用 USD 微元",
+  "账本估算费用 USD 微元",
   "费用完整性",
   "排队 ms",
   "账号准备 ms",
@@ -65,6 +65,7 @@ const header = line([
   "总耗时 ms",
   "端到端 Token/s",
   "估算生成 Token/s",
+  "API 等值费用（万亿分之一美元）",
 ]);
 export function csvRow(row: UsageRow) {
   const m = row.metrics;
@@ -109,6 +110,7 @@ export function csvRow(row: UsageRow) {
     row.totalMilliseconds,
     outputRate(row),
     outputRate(row, true),
+    m.apiPicos,
   ]);
 }
 export async function collectCsv(

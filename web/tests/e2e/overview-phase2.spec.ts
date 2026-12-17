@@ -289,7 +289,7 @@ test("overview keeps accessible trends, principal names, details and responsive 
   await expect(
     page
       .getByRole("region", { name: "今日 Key 请求汇总" })
-      .getByRole("columnheader", { name: "估算费用" }),
+      .getByRole("columnheader", { name: "API 等值费用" }),
   ).toBeVisible();
   await expect(page.getByText("5.0%", { exact: true })).toBeVisible();
   await expect(

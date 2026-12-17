@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  apiAmount,
   money,
   dollarsToMicros,
   microsToDollars,
@@ -7,6 +8,13 @@ import {
   states,
   terms,
 } from "./presentation";
+it("rounds API equivalents only at the cent boundary and preserves missing prices", () => {
+  expect(apiAmount(null)).toBe("—");
+  expect(apiAmount("0")).toBe("$0.00");
+  expect(apiAmount("4999999999")).toBe("$0.00");
+  expect(apiAmount("5000000000")).toBe("$0.01");
+  expect(apiAmount("1000000004999999999")).toBe("$1,000,000.00");
+});
 it("converts micro USD exactly, retaining missing and unlimited semantics", () => {
   expect(money(1000000)).toBe("估算 $1.00");
   expect(money("10000000000000001")).toBe("估算 $10,000,000,000.00");

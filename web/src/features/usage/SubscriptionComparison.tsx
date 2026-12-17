@@ -1,3 +1,4 @@
+import { apiAmount as money } from "../../shared/presentation";
 import { IconAdjustments } from "@tabler/icons-react";
 import { CostVisuals } from "./CostVisuals";
 import styles from "./cost.module.css";
@@ -26,7 +27,12 @@ import {
 } from "../../shared/business-day";
 import { ManagementError } from "../../shared/management";
 import { usePrivacyMask } from "../../shared/privacy-mask";
-import { fetchCostReport, type CostTotals, type UsageFilters } from "./api";
+import {
+  fetchForecastWeek,
+  fetchCostReport,
+  type CostTotals,
+  type UsageFilters,
+} from "./api";
 import { UsageDisclosure } from "./UsageDisclosure";
 import {
   comparisonDefaults,
@@ -63,7 +69,6 @@ const usd = new Intl.NumberFormat("en-US", {
   currency: "USD",
 });
 const amount = (picos: string) => Number(picos) / 1e12;
-const money = (picos: string) => usd.format(amount(picos));
 
 export function SubscriptionComparison(props: Props) {
   const masked = usePrivacyMask();
@@ -202,6 +207,11 @@ function Calculator({ standalone, filters, labels, onUnauthorized }: Props) {
         }
       } else if (standalone) return;
     }
+    if (standalone)
+      void client.invalidateQueries({
+        queryKey: ["usage", "forecast", today, offset],
+        refetchType: "none",
+      });
     void query.refetch();
   }
 
@@ -252,6 +262,28 @@ function Calculator({ standalone, filters, labels, onUnauthorized }: Props) {
     filters.failedOnly ||
     filters.rejectedOnly
   );
+  const cycleDays = monthly
+    ? cycle
+      ? (cycle.end - cycle.start) / 86400
+      : null
+    : days;
+  // Read only after the main report releases the single usage reader.
+  const forecast = useQuery({
+    queryKey: ["usage", "forecast", today, offset],
+    enabled: !!standalone && !!report && !scopeIsFiltered && cycleDays !== null,
+    queryFn: ({ signal }) => fetchForecastWeek(today, offset, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  useEffect(() => {
+    if (
+      forecast.error instanceof ManagementError &&
+      forecast.error.status === 401
+    )
+      onUnauthorized();
+  }, [forecast.error, onUnauthorized]);
   const windowHasUnlocatedUsage =
     report?.archived || report?.historicalWithoutTime;
   const defaultComparison =
@@ -518,6 +550,9 @@ function Calculator({ standalone, filters, labels, onUnauthorized }: Props) {
           {standalone ? (
             <CostVisuals
               totals={totals}
+              cycleDays={scopeIsFiltered ? null : cycleDays}
+              week={forecast.isError ? null : forecast.data}
+              forecastError={forecast.isError}
               comparison={defaultComparison}
               plan={plan}
               partial={sampleOnly || !!windowHasUnlocatedUsage}
@@ -536,7 +571,7 @@ function Calculator({ standalone, filters, labels, onUnauthorized }: Props) {
                     totals.priced ? money(totals.longContextPremiumPicos) : "—",
                   ],
                   [
-                    "缓存命中节省",
+                    "缓存折扣节省",
                     totals.priced ? money(totals.cacheReadSavingsPicos) : "—",
                   ],
                 ].map(([label, value]) => (
@@ -681,7 +716,6 @@ function ComparisonFigures({
       {" · "}
       {comparison.difference >= 0 ? "API 费用高出" : "套餐成本高出"}{" "}
       {usd.format(Math.abs(comparison.difference))}
-      {" · "}按已过时长折算一周期 API {usd.format(comparison.cycleApi)}
     </Text>
   );
 }
@@ -768,7 +802,7 @@ function CostDetails({
               <Table.Th>覆盖 / 准入</Table.Th>
               <Table.Th>API 等值</Table.Th>
               {standalone && <Table.Th>费用占比</Table.Th>}
-              <Table.Th>缓存命中节省</Table.Th>
+              <Table.Th>缓存折扣节省</Table.Th>
               <Table.Th>缓存写入费用</Table.Th>
             </Table.Tr>
           </Table.Thead>
@@ -805,7 +839,7 @@ function CostDetails({
                       />
                     </Table.Td>
                   )}
-                  <Table.Td data-label="缓存命中节省">
+                  <Table.Td data-label="缓存折扣节省">
                     {totals.priced ? money(totals.cacheReadSavingsPicos) : "—"}
                   </Table.Td>
                   <Table.Td data-label="缓存写入费用">

@@ -6,7 +6,7 @@ import { report } from "../subscription-fixture";
 for (const width of [390, 1440]) {
   test(
     "cost views read once per range and reprice locally at " + width,
-    async ({ page }) => {
+    async ({ page }, info) => {
       await page.setViewportSize({ width, height: 920 });
       const state = await reviewFixture(page);
       state.alerts = 1;
@@ -25,6 +25,22 @@ for (const width of [390, 1440]) {
           },
         });
       });
+      await page.route("**/api/usage/daily?days=7&end=*", (route) => {
+        const end = Number(
+          new URL(route.request().url()).searchParams.get("end"),
+        );
+        return route.fulfill({
+          json: {
+            timezone: "UTC",
+            forecastHistory: true,
+            buckets: Array.from({ length: 7 }, (_, i) => ({
+              atUnixSeconds: end - (7 - i) * 86400,
+              requests: 2,
+              metrics: { apiPicos: "1000000000000", apiPriced: 2 },
+            })),
+          },
+        });
+      });
       await page.goto("/");
       await expect(page.getByLabel("订阅额度与系统状态")).toBeVisible();
       await expect(page.getByText("套餐价值", { exact: true })).toHaveCount(0);
@@ -35,8 +51,16 @@ for (const width of [390, 1440]) {
         await page.getByRole("button", { name: "打开导航" }).click();
       await page.getByRole("link", { name: "费用分析" }).click();
       await expect(
-        page.getByText("同期套餐成本", { exact: true }),
+        page.getByText("已分摊订阅成本", { exact: true }),
       ).toBeVisible();
+      await expect(page.getByText("预计 30 天 API 费用")).toBeVisible();
+      await expect(page.getByText("$30.00", { exact: true })).toBeVisible();
+      await expect(page.getByText(/已计价 14\/14/)).toBeVisible();
+      if (width === 1440)
+        await page.screenshot({
+          path: info.outputPath("cost-dashboard.png"),
+          animations: "disabled",
+        });
       expect(windows).toEqual([30 * 86400]);
       await expect(page.getByText("费用明细")).toBeVisible();
       await page.getByText("按 Key", { exact: true }).click();

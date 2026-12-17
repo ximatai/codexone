@@ -17,7 +17,7 @@ import {
 } from "../../shared/account-presentation";
 import { ManagementError } from "../../shared/management";
 import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
-import { localTime, money } from "../../shared/presentation";
+import { apiAmount, apiCoverage, localTime } from "../../shared/presentation";
 import {
   fetchBreakdown,
   type BreakdownRow,
@@ -182,7 +182,7 @@ export function Breakdown({
                   "取消",
                   ...(errors
                     ? ["最近发生", by === "fault" ? "处理建议" : "记录缺测"]
-                    : ["输入 + 输出", "缓存占比", "估算费用"]),
+                    : ["输入 + 输出", "缓存占比", "API 等值费用"]),
                 ].map((label) => (
                   <Table.Th key={label}>{label}</Table.Th>
                 ))}
@@ -249,11 +249,10 @@ export function Breakdown({
                               )}
                         </Table.Td>
                         <Table.Td>
-                          {item.metrics.estimatedMicros != null &&
-                          item.metrics.priceCompleteness === "partial"
-                            ? "≥ "
-                            : ""}
-                          {money(item.metrics.estimatedMicros)}
+                          {apiAmount(item.metrics.apiPicos)}
+                          <Text size="xs" c="dimmed">
+                            {apiCoverage(item.metrics.apiPriced, item.requests)}
+                          </Text>
                         </Table.Td>
                       </>
                     )}

@@ -123,6 +123,11 @@ export const keySummary = z
               .object({ input: metric, output: metric })
               .nullish(),
             images: metric.optional(),
+            apiPicos: z
+              .string()
+              .regex(/^[0-9]{1,40}$/)
+              .nullish(),
+            apiPriced: count.optional(),
             estimatedMicros: metric.optional(),
             priceUsageIncomplete: z.boolean().nullish(),
             tokenUsageIncomplete: z.boolean().optional(),
