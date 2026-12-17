@@ -14,6 +14,7 @@ export const routeReasons: Record<string, string> = {
   least_active: "在途最少",
   available_quota: "优先使用仍有额度的账号",
   soonest_reset: "额度最早重置",
+  model_evidence: "同负载下优先选择模型支持证据更充分的账号",
   quota_fallback: "额度证据不足，已按负载均衡",
   unavailable: "当前暂无就绪账号",
   key_denied: "Key 不可用，或不允许此模型、能力或档位",

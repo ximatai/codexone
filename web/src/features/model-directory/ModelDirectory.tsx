@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -14,7 +14,8 @@ import {
   Text,
   Title,
 } from "@mantine/core";
-import { Link } from "react-router";
+import { ModelMaintenance } from "./ModelMaintenance";
+import { Link, useLocation } from "react-router";
 import { ManagementError, request } from "../../shared/management";
 import { useManagementSession } from "../../shared/session";
 import { usePrivacyMask } from "../../shared/privacy-mask";
@@ -25,7 +26,8 @@ import { fetchAccounts } from "../account-management/api";
 import styles from "./ModelDirectory.module.css";
 
 import { parse, fetchDirectory, type Model } from "./api";
-import { AvailabilityMatrix } from "./AvailabilityMatrix";
+import { ScopeFields, ScopeSummary, type ScopeDraft } from "./ModelScope";
+import { AvailabilityMatrix, scopeOf } from "./AvailabilityMatrix";
 import { CatalogCompatibility } from "./CatalogCompatibility";
 // Standard input/output rates in USD per million tokens.
 const referenceRates = new Map<string, readonly [number, number]>([
@@ -154,7 +156,17 @@ export function ModelDirectory() {
   const owner = useManagementSession();
   const queryClient = useQueryClient();
   const masked = usePrivacyMask();
+  const location = useLocation();
+  const focus = location.state?.diagnose as
+    { model?: string; keyId?: string; past?: string } | undefined;
   const [account, setAccount] = useState<string | null>(null);
+  const [scopeOnly, setScopeOnly] = useState(false);
+  const [scope, setScope] = useState<ScopeDraft>({ automatic: true, ids: [] });
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now() / 1000), 15000);
+    return () => clearInterval(timer);
+  }, []);
   const [selected, setSelected] = useState<Model | null>(null);
   const [rateEdit, setRateEdit] = useState<{
     model: string;
@@ -187,9 +199,13 @@ export function ModelDirectory() {
     queryKey: ["model-directory"],
     queryFn: ({ signal }) => fetchDirectory(signal),
     enabled: !!owner.session,
+    refetchInterval: (q) =>
+      q.state.data?.autoDiscovery && !working ? 60000 : false,
+    refetchIntervalInBackground: false,
   });
   const accounts = useQuery({
     queryKey: ["model-directory-accounts"],
+    refetchInterval: 30000,
     queryFn: ({ signal }) => fetchAccounts(signal),
     enabled: !!owner.session && !!query.data,
   });
@@ -235,6 +251,13 @@ export function ModelDirectory() {
 
   async function apply() {
     if (!selected || !data || !owner.session || working) return;
+    const routeAccounts = scope.automatic ? [] : scope.ids;
+    if (
+      (scopeOnly || selected.state !== "enabled") &&
+      !scope.automatic &&
+      !scope.ids.length
+    )
+      return;
     const newModel = selected.state === "candidate";
     if (newModel && !ratesValid) return;
     if (selected.resetReasoningRequired && !resetReasoning) return;
@@ -244,43 +267,52 @@ export function ModelDirectory() {
     setNotice("");
     try {
       parse(
-        await request("/api/models", {
+        await request(scopeOnly ? "/api/models/scope" : "/api/models", {
           method: "PUT",
           csrf: owner.session.csrf,
-          body: {
-            revision: approvedRevision,
-            model: selected.id,
-            enabled: selected.state !== "enabled",
-            ...(activationReasoning
-              ? reasoningBody(selected, activationReasoning)
-              : {}),
-            ...(selected.resetReasoningRequired && resetReasoning
-              ? { resetReasoningSettings: true }
-              : {}),
-            ...(selected.state !== "enabled" && approvedCandidateRevision
-              ? { candidateRevision: approvedCandidateRevision }
-              : {}),
-            ...(newModel
-              ? {
-                  inputMicrosPerMillion: inputMicros,
-                  outputMicrosPerMillion: outputMicros,
-                }
-              : {}),
-          },
+          body: scopeOnly
+            ? { revision: approvedRevision, model: selected.id, routeAccounts }
+            : {
+                ...(selected.state !== "enabled" ? { routeAccounts } : {}),
+                revision: approvedRevision,
+                model: selected.id,
+                enabled: selected.state !== "enabled",
+                ...(activationReasoning
+                  ? reasoningBody(selected, activationReasoning)
+                  : {}),
+                ...(selected.resetReasoningRequired && resetReasoning
+                  ? { resetReasoningSettings: true }
+                  : {}),
+                ...(selected.state !== "enabled" && approvedCandidateRevision
+                  ? { candidateRevision: approvedCandidateRevision }
+                  : {}),
+                ...(newModel
+                  ? {
+                      inputMicrosPerMillion: inputMicros,
+                      outputMicrosPerMillion: outputMicros,
+                    }
+                  : {}),
+              },
         }),
       );
       setSelected(null);
       await query.refetch({ throwOnError: true });
       setNotice(
-        selected.state === "enabled"
-          ? "模型已停用。"
-          : "模型已启用，可在 Key 权限中选择。",
+        scopeOnly
+          ? "模型路由已更新。"
+          : selected.state === "enabled"
+            ? "模型已停用。"
+            : "模型已启用，可在 Key 权限中选择。",
       );
     } catch (error) {
       setSelected(null);
       setFailure(
         error instanceof ManagementError && error.status === 409
-          ? "模型目录或账号已变化。请刷新账号候选并核对后重试。"
+          ? approvedCandidateRevision
+            ? selected.state === "retired"
+              ? "候选已过期或账号、目录已变化。请刷新候选，或使用已保存资料重新启用。"
+              : "候选已过期或账号、目录已变化。请刷新候选并重新核对。"
+            : "模型目录已变化。已重新读取，请核对账号范围后重试。"
           : "无法确认保存结果。请核对最新目录。",
       );
       await query.refetch();
@@ -433,6 +465,41 @@ export function ModelDirectory() {
     </>
   );
 
+  function openModel(original: Model, only = false, update = false) {
+    if (!data) return;
+    const item =
+      update && original.profileUpdate
+        ? { ...original, ...original.profileUpdate }
+        : original;
+    const ids = scopeOf(original);
+    setScopeOnly(only);
+    setScope({ automatic: ids.length === 0, ids });
+    setSelected(item);
+    setApprovedRevision(data.revision);
+    setActivationReasoning(
+      !only &&
+        (item.state === "candidate" || item.state === "retired") &&
+        supportedEfforts(item).length > 0
+        ? {
+            allowed: item.resetReasoningRequired
+              ? supportedEfforts(item)
+              : item.reasoningEfforts,
+            preferred: item.resetReasoningRequired
+              ? null
+              : (item.configuredDefaultReasoningEffort ?? null),
+          }
+        : null,
+    );
+    setResetReasoning(false);
+    setApprovedCandidateRevision(
+      update || item.state === "candidate"
+        ? (data.candidateRevision ?? null)
+        : null,
+    );
+    const [input, output] = referenceRates.get(item.id) ?? [0, 0];
+    setInput(input.toFixed(2));
+    setOutput(output.toFixed(2));
+  }
   function row(item: Model) {
     const inputRate = item.inputMicrosPerMillion;
     const outputRate = item.outputMicrosPerMillion;
@@ -454,6 +521,25 @@ export function ModelDirectory() {
           <Text size="sm" fw={650} className={styles.modelID}>
             {item.id}
           </Text>
+          {(item.state === "enabled" || item.state === "retired") && (
+            <ScopeSummary
+              ids={scopeOf(item)}
+              model={item.id}
+              accounts={accounts.data}
+              now={now}
+            />
+          )}
+          {item.state === "retired" && !masked && (
+            <Button
+              component={Link}
+              variant="subtle"
+              size="compact-xs"
+              to="/models"
+              state={{ diagnose: { model: item.id } }}
+            >
+              诊断模型
+            </Button>
+          )}
           {editable && (
             <Group gap="xs">
               {item.visionInput && <Badge variant="light">视觉输入</Badge>}
@@ -466,6 +552,17 @@ export function ModelDirectory() {
                 <Text size="xs" c="dimmed">
                   可选档位 {item.reasoningEfforts.join(" · ")}
                 </Text>
+              )}
+              {!masked && (
+                <Button
+                  component={Link}
+                  variant="subtle"
+                  size="compact-xs"
+                  to="/models"
+                  state={{ diagnose: { model: item.id } }}
+                >
+                  诊断模型
+                </Button>
               )}
               <Button
                 component={Link}
@@ -507,24 +604,48 @@ export function ModelDirectory() {
           </Group>
         </Stack>
         <Group gap="xs">
-          {item.profileUpdate && data?.candidateRevision && (
+          {(item.state === "enabled" || item.state === "retired") && (
             <Button
               variant="subtle"
               size="compact-sm"
-              disabled={working !== null}
-              onClick={() => {
-                if (!data?.candidateRevision) return;
-                setConfirmProfileReset(false);
-                setProfileReview({
-                  model: item,
-                  revision: data.revision,
-                  candidateRevision: data.candidateRevision,
-                });
-              }}
+              disabled={!!working}
+              onClick={() => openModel(item, true)}
             >
-              资料更新
+              编辑路由
             </Button>
           )}
+          {item.state === "retired" &&
+            item.profileUpdate &&
+            data?.candidateRevision && (
+              <Button
+                variant="subtle"
+                size="compact-sm"
+                disabled={!!working}
+                onClick={() => openModel(item, false, true)}
+              >
+                更新资料并启用
+              </Button>
+            )}
+          {item.state === "enabled" &&
+            item.profileUpdate &&
+            data?.candidateRevision && (
+              <Button
+                variant="subtle"
+                size="compact-sm"
+                disabled={working !== null}
+                onClick={() => {
+                  if (!data?.candidateRevision) return;
+                  setConfirmProfileReset(false);
+                  setProfileReview({
+                    model: item,
+                    revision: data.revision,
+                    candidateRevision: data.candidateRevision,
+                  });
+                }}
+              >
+                资料更新
+              </Button>
+            )}
           <Badge color={state.color} variant="light">
             {state.label}
           </Badge>
@@ -571,22 +692,7 @@ export function ModelDirectory() {
             disabled={working !== null}
             onClick={() => {
               if (!data) return;
-              setSelected(item);
-              setApprovedRevision(data.revision);
-              setActivationReasoning(
-                (item.state === "candidate" || item.state === "retired") &&
-                  supportedEfforts(item).length > 0
-                  ? {
-                      allowed: item.reasoningEfforts,
-                      preferred: item.configuredDefaultReasoningEffort ?? null,
-                    }
-                  : null,
-              );
-              setResetReasoning(false);
-              setApprovedCandidateRevision(data?.candidateRevision ?? null);
-              const [input, output] = referenceRates.get(item.id) ?? [0, 0];
-              setInput(input.toFixed(2));
-              setOutput(output.toFixed(2));
+              openModel(item);
             }}
           >
             {state.action}
@@ -632,11 +738,49 @@ export function ModelDirectory() {
               {notice}
             </Alert>
           )}
+          {data.historyCount === null && (
+            <Alert color="orange">
+              配置历史不可用。本次运行仍可修改模型，但不会保存历史快照。请检查历史表并在维护后重新加载。
+            </Alert>
+          )}
+          {data.observationsDegraded && (
+            <Alert color="orange">
+              发现记录无法持久化。本次运行仍会使用新观测，重启后需要重新获取。
+            </Alert>
+          )}
+          {query.isRefetchError && (
+            <Alert color="orange">
+              目录刷新失败，当前显示上次读取的快照。
+              <Button variant="subtle" onClick={() => void query.refetch()}>
+                重试
+              </Button>
+            </Alert>
+          )}
           <CatalogCompatibility
+            key={location.key}
+            focus={focus}
             directory={data}
             accounts={accounts.data ?? []}
             csrf={owner.session.csrf}
           />
+          {!masked && accounts.data && (
+            <ModelMaintenance
+              onFailure={(message) => {
+                setNotice("");
+                setFailure(message);
+              }}
+              onSaved={(message) => {
+                setFailure("");
+                setNotice(message);
+              }}
+              key={[data.revision, data.candidateRevision].join("/")}
+              directory={data}
+              accounts={accounts.data}
+              csrf={owner.session.csrf}
+              now={now}
+              busy={!!working}
+            />
+          )}
           {accounts.data && accounts.data.length > 0 && (
             <AvailabilityMatrix directory={data} accounts={accounts.data} />
           )}
@@ -866,67 +1010,95 @@ export function ModelDirectory() {
         opened={selected !== null}
         onClose={() => !working && setSelected(null)}
         title={
-          selected?.state === "incomplete"
-            ? "待补齐模型资料"
-            : selected?.state === "enabled"
-              ? "停用模型"
-              : "启用模型"
+          scopeOnly
+            ? "编辑模型路由"
+            : selected?.state === "incomplete"
+              ? "待补齐模型资料"
+              : selected?.state === "enabled"
+                ? "停用模型"
+                : "启用模型"
         }
       >
         {selected && (
           <Stack>
             <Text fw={650}>{selected.id}</Text>
-            <Text size="sm">
-              视觉输入：{selected.visionInput ? "支持" : "未启用"}
-            </Text>
-            {selected.state === "retired" &&
-              selected.previousVisionInput != null &&
-              selected.previousVisionInput !== selected.visionInput && (
-                <Alert color="yellow">
-                  {selected.visionInput
-                    ? "此模型新增视觉输入能力。已选择此模型且获视觉输入权限的 Key 将可以处理图片。"
-                    : "此模型不再提供视觉输入，相关 Key 将不能通过此模型处理图片。"}
-                </Alert>
+            {(scopeOnly ||
+              selected.state === "retired" ||
+              selected.state === "candidate") &&
+              data && (
+                <>
+                  {!scopeOnly && selected.state === "retired" && (
+                    <Text size="sm">
+                      {approvedCandidateRevision
+                        ? "使用本次发现的资料，保留原有费率。"
+                        : "使用已保存的模型资料和费率，无需刷新原账号。"}
+                    </Text>
+                  )}
+                  <ScopeFields
+                    value={scope}
+                    onChange={setScope}
+                    model={selected.id}
+                    directory={data}
+                    accounts={accounts.data}
+                    now={now}
+                  />
+                </>
               )}
-            {selected.state === "candidate" && selected.visionInput && (
-              <Text size="sm" c="dimmed">
-                已获视觉输入权限且跟随全部模型的 Key 可使用此模型处理图片。
-              </Text>
-            )}
-            {selected.resetReasoningRequired && (
-              <Checkbox
-                label="新模型资料与原推理设置不兼容，确认按新资料重置档位后启用"
-                checked={resetReasoning}
-                disabled={working !== null}
-                onChange={(event) =>
-                  setResetReasoning(event.currentTarget.checked)
-                }
-              />
-            )}
-            {activationReasoning && (
-              <ReasoningFields
-                model={selected}
-                value={activationReasoning}
-                onChange={setActivationReasoning}
-                disabled={working !== null}
-              />
-            )}
-            <Alert color="yellow">
-              {selected.state === "incomplete"
-                ? "缺少完整 Codex profile。补齐并审核后可启用。"
-                : selected.state === "enabled"
-                  ? "停用后，使用该模型的新请求会被拒绝。"
-                  : "启用后，选择「全部模型」的 Key 会自动获得此模型。"}
-            </Alert>
-            {selected.state === "candidate" && (
-              <Stack gap="xs">
-                <Text size="sm" c="dimmed">
-                  {referenceRates.has(selected.id)
-                    ? "已预填公开参考价，可修改。"
-                    : "暂无参考价，预填 0，可修改。"}
+            {!scopeOnly && (
+              <>
+                <Text size="sm">
+                  视觉输入：{selected.visionInput ? "支持" : "未启用"}
                 </Text>
-                {rateFields}
-              </Stack>
+                {selected.state === "retired" &&
+                  selected.previousVisionInput != null &&
+                  selected.previousVisionInput !== selected.visionInput && (
+                    <Alert color="yellow">
+                      {selected.visionInput
+                        ? "此模型新增视觉输入能力。已选择此模型且获视觉输入权限的 Key 将可以处理图片。"
+                        : "此模型不再提供视觉输入，相关 Key 将不能通过此模型处理图片。"}
+                    </Alert>
+                  )}
+                {selected.state === "candidate" && selected.visionInput && (
+                  <Text size="sm" c="dimmed">
+                    已获视觉输入权限且跟随全部模型的 Key 可使用此模型处理图片。
+                  </Text>
+                )}
+                {selected.resetReasoningRequired && (
+                  <Checkbox
+                    label="新模型资料与原推理设置不兼容，确认按新资料重置档位后启用"
+                    checked={resetReasoning}
+                    disabled={working !== null}
+                    onChange={(event) =>
+                      setResetReasoning(event.currentTarget.checked)
+                    }
+                  />
+                )}
+                {activationReasoning && (
+                  <ReasoningFields
+                    model={selected}
+                    value={activationReasoning}
+                    onChange={setActivationReasoning}
+                    disabled={working !== null}
+                  />
+                )}
+                <Alert color="yellow">
+                  {selected.state === "incomplete"
+                    ? "缺少完整 Codex profile。补齐并审核后可启用。"
+                    : selected.state === "enabled"
+                      ? "停用后，使用该模型的新请求会被拒绝。"
+                      : "启用后，选择「全部模型」的 Key 会自动获得此模型。"}
+                </Alert>
+                {selected.state === "candidate" && (
+                  <Stack gap="xs">
+                    <Text size="sm" c="dimmed">
+                      {referenceRates.has(selected.id)
+                        ? "已预填公开参考价，可修改。"
+                        : "暂无参考价，预填 0，可修改。"}
+                    </Text>
+                    {rateFields}
+                  </Stack>
+                )}
+              </>
             )}
             <Group justify="flex-end">
               <Button
@@ -941,12 +1113,19 @@ export function ModelDirectory() {
                   loading={working === "save"}
                   onClick={() => void apply()}
                   disabled={
+                    ((scopeOnly || selected.state !== "enabled") &&
+                      !scope.automatic &&
+                      !scope.ids.length) ||
                     activationReasoning?.allowed.length === 0 ||
                     (selected.resetReasoningRequired && !resetReasoning) ||
                     (selected.state === "candidate" && !ratesValid)
                   }
                 >
-                  {selected.state === "enabled" ? "确认停用" : "确认启用"}
+                  {scopeOnly
+                    ? "保存路由"
+                    : selected.state === "enabled"
+                      ? "确认停用"
+                      : "确认启用"}
                 </Button>
               )}
             </Group>

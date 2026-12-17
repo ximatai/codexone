@@ -27,6 +27,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { IconCopy, IconCheck } from "@tabler/icons-react";
+import { Link, useInRouterContext } from "react-router";
 import { useState } from "react";
 import type { Metrics, UsageReport } from "./api";
 import {
@@ -62,6 +63,7 @@ const routingReasons: Readonly<Record<string, string>> = {
   only_ready: "仅此账号可用",
   least_active: "在途请求最少",
   balanced: "同等条件下均衡分配",
+  model_evidence: "同负载下优先选择模型支持证据更充分的账号",
   quota_fallback: "额度信息不足，按负载均衡分配",
   available_quota: "优先选择仍有额度的账号",
   soonest_reset: "负载相同，优先选择额度最早重置的账号",
@@ -69,6 +71,9 @@ const routingReasons: Readonly<Record<string, string>> = {
 
 const routingEvidence: Readonly<Record<string, string>> = {
   account_cooldown: "当时选路受冷却限制。该记录没有保存每个候选账号的状态。",
+  model_account_disabled:
+    "记录拒绝时，模型固定的账号已停用。请检查模型路由或重新启用该账号。",
+  account_authorization_required: "固定账号需要重新授权，请检查订阅账号状态。",
   account_dispatch_unavailable:
     "当时没有可派发的账号。该记录没有保存各候选账号的排除原因。",
   continuation_owner_unavailable:
@@ -85,6 +90,7 @@ export function UsageDetail({
   accounts?: readonly AccountName[];
 }) {
   const masked = usePrivacyMask();
+  const routed = useInRouterContext();
   const principal = detail?.principal;
   const keyLabel =
     detail?.displayName ||
@@ -245,6 +251,27 @@ export function UsageDetail({
               <Text size="sm" my="xs">
                 {suggestion(detail.fault ?? detail.failure)}
               </Text>
+            )}
+            {!masked && routed && detail.keyID && detail.model && (
+              <Button
+                component={Link}
+                to="/models"
+                state={{
+                  diagnose: {
+                    keyId: detail.keyID,
+                    model: detail.model,
+                    past: detail.rejectionReason
+                      ? rejectionReason(detail.rejectionReason)
+                      : detail.fault
+                        ? faults[detail.fault]
+                        : stage(detail),
+                  },
+                }}
+                variant="light"
+                size="xs"
+              >
+                诊断当前路由
+              </Button>
             )}
             {!masked && <CopyDiagnostic row={detail} key={detail.id} />}
             {!masked && (

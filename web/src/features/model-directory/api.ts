@@ -17,13 +17,39 @@ const profile = z.object({
 });
 const model = profile.extend({
   account: z.string().max(64).nullish(),
+  routeAccounts: z.array(z.string().max(64)).max(64).optional(),
   profileUpdate: profile.optional(),
   inputMicrosPerMillion: z.number().int().min(0).max(500_000_000).optional(),
   outputMicrosPerMillion: z.number().int().min(0).max(500_000_000).optional(),
 });
+const historySchema = z.object({
+  revision: z.number().int().nonnegative(),
+  history: z
+    .array(
+      z.object({
+        revision: z.number().int().nonnegative(),
+        saved: z.number().int(),
+        models: z.array(model).max(32),
+      }),
+    )
+    .max(5),
+});
+export async function fetchHistory(revision: number, signal: AbortSignal) {
+  const result = historySchema.safeParse(
+    await request("/api/models/history", { signal }),
+  );
+  if (!result.success) throw new ManagementError(0, "invalid_response");
+  if (result.data.revision !== revision)
+    throw new ManagementError(409, "conflict");
+  return result.data.history;
+}
+
 const strategy = z.enum(["balanced", "soonest_reset", "priority"]);
 export type Strategy = z.infer<typeof strategy> | "inherit";
 const directory = z.object({
+  autoDiscovery: z.boolean().optional(),
+  historyCount: z.number().int().min(0).max(5).nullish(),
+  observationsDegraded: z.boolean().optional(),
   revision: z.number().int().nonnegative(),
   routing: z
     .object({
@@ -49,6 +75,8 @@ const directory = z.object({
   candidates: z.array(model).max(128),
   imageModels: z.array(z.string().max(128)).max(16),
   account: z.string().nullable(),
+  candidateModels: z.array(z.string().max(128)).max(128).nullish(),
+  candidateAccountRevision: z.number().int().nullish(),
   candidateRevision: z.string().uuid().nullable().optional(),
   fetchedAt: z.number().nullable(),
 });
@@ -188,6 +216,15 @@ const modelEvidence = z
         z.object({
           id: z.string().min(1).max(64),
           successAt: at.nullable(),
+          performance: z
+            .object({
+              requests: z.number().int().nonnegative(),
+              succeeded: z.number().int().nonnegative(),
+              rateLimited: z.number().int().nonnegative(),
+              tokenP95: z.number().nonnegative().nullable(),
+              rateMedian: z.number().nonnegative().nullable(),
+            })
+            .optional(),
           failure: z
             .object({
               at,

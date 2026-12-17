@@ -30,6 +30,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useManagementSession } from "../../shared/session";
 import { ManagementError } from "../../shared/management";
 import { fetchAccounts } from "../account-management/api";
+import { ModelAlerts } from "../model-directory/ModelAlerts";
 import { OverviewQuotaWindow } from "./OverviewQuotaWindow";
 import { RuntimeResources } from "./RuntimeResources";
 
@@ -179,6 +180,12 @@ export function AdminOverview() {
           ]}
           sidebar={
             <>
+              {owner.session && accounts.data && !accounts.isError && (
+                <ModelAlerts
+                  accounts={accounts.data}
+                  active={baseRefresh.active}
+                />
+              )}
               <AdministratorReminders
                 storage={storage.data}
                 storageError={storage.isError}

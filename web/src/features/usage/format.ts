@@ -17,12 +17,16 @@ export function utc(value: number) {
     .replace(".000Z", " UTC");
 }
 
-const rejectionLabels: Record<string, string> = {
+export const rejectionLabels: Record<string, string> = {
   invalid_request: "请求结构无效",
   conversation_too_large: "会话或输入过大",
   invalid_turn_state: "会话状态无效",
   conflicting_turn_state: "会话状态冲突",
   invalid_client_metadata: "客户端元数据无效",
+  model_retired: "模型已停用，请在模型目录重新启用",
+  model_key_denied: "Key 未获准使用该模型",
+  model_not_in_directory: "模型不在网关目录中",
+  model_account_disabled: "模型固定的账号已停用，请在模型目录编辑路由",
   model_not_allowed: "请求模型不可用",
   reasoning_effort_not_allowed: "推理档位未获允许",
   reasoning_effort_context_unavailable: "无法确认续接上下文的推理档位",

@@ -25,6 +25,26 @@ test("account drawer saves a display name and the card owns the stop and force-s
       return route.fulfill({
         json: { authenticated: true, csrf: "ac1_" + "a".repeat(43) },
       });
+    if (path === "/api/models")
+      return route.fulfill({
+        json: {
+          revision: 1,
+          active: [
+            {
+              id: "demo-pinned",
+              state: "enabled",
+              account: account.id,
+              reasoningEfforts: [],
+              defaultReasoningEffort: null,
+            },
+          ],
+          retired: [],
+          candidates: [],
+          imageModels: [],
+          account: null,
+          fetchedAt: null,
+        },
+      });
     if (path === "/api/accounts")
       return route.fulfill({ json: { accounts: [account], nextCursor: null } });
     if (path === "/api/accounts/synthetic-account/force-stop") {
@@ -78,6 +98,9 @@ test("account drawer saves a display name and the card owns the stop and force-s
   expect(writes).toBe(1);
   await drawer.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(drawer).not.toBeVisible();
+  await expect(
+    page.getByText(/停用后以下模型将没有可选账号.*demo-pinned/),
+  ).toBeVisible();
   const toggle = page.getByRole("switch");
   await toggle.click();
   const remaining = page.getByText("正在等待 2 个请求结束");

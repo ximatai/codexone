@@ -4,10 +4,22 @@ import { accountName } from "../../shared/account-presentation";
 import { PrivateName } from "../../shared/privacy-mask";
 import { localTime } from "../../shared/presentation";
 import type { Account } from "../account-management/api";
-import type { Directory } from "./api";
+import type { ManagedKey } from "../key-management/api";
+import type { Directory, Model } from "./api";
 import { accountBlock } from "../account-management/pool";
 
 type Props = { directory: Directory; accounts: Account[] };
+export function keyBlock(key: ManagedKey, model: Model, now: number) {
+  if (key.models != null && !key.models.includes(model.id)) return "范围外";
+  if (!key.enabled || key.archivedAtUnixSeconds) return "已停用";
+  if (key.expiresAtUnixSeconds != null && key.expiresAtUnixSeconds <= now)
+    return "已过期";
+  const levels = key.reasoningEfforts?.[model.id];
+  if (levels && !levels.some((level) => model.reasoningEfforts.includes(level)))
+    return "档位不匹配";
+  if (model.state === "retired") return "模型已停用";
+  return null;
+}
 export function discovery(
   directory: Directory,
   account: Account,
@@ -29,14 +41,45 @@ export function discovery(
   return null;
 }
 
+export function scopeOf(model: Model) {
+  return model.routeAccounts ?? (model.account ? [model.account] : []);
+}
+
+export function routeStatus(
+  ids: string[],
+  accounts: Account[],
+  model: string,
+  now: number,
+) {
+  const pool = accounts.filter((a) => !ids.length || ids.includes(a.id));
+  const reasons = pool.map(
+    (a) =>
+      accountBlock(a) ||
+      (a.observability?.health.cooldowns?.some(
+        (c) => c.model === model && c.untilUnixSeconds > now,
+      )
+        ? "冷却中"
+        : null),
+  );
+  const count = reasons.filter((reason) => !reason).length;
+  return {
+    count,
+    total: ids.length || pool.length,
+    reason: [...new Set(reasons.filter(Boolean))].join("、") || "没有匹配账号",
+  };
+}
+
 export function availability(
   directory: Directory,
   account: Account,
   model: string,
   now: number,
 ) {
-  const pin = directory.active.find((entry) => entry.id === model)?.account;
-  if (pin && pin !== account.id) return ["固定至其他账号", "gray"] as const;
+  const item = directory.active.find((entry) => entry.id === model);
+  const ids = item ? scopeOf(item) : [];
+  const pin = ids.length === 1;
+  if (ids.length && !ids.includes(account.id))
+    return [pin ? "固定至其他账号" : "不在指定范围", "gray"] as const;
   const block = accountBlock(account);
   if (block) return [block, "gray"] as const;
   const cooldown = account.observability?.health.cooldowns?.find(

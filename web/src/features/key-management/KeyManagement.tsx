@@ -447,6 +447,15 @@ export function KeyManagement() {
                   >
                     查看用量与诊断
                   </Button>
+                  <Button
+                    component={Link}
+                    to="/models"
+                    state={{ diagnose: { keyId: detail.id } }}
+                    variant="subtle"
+                    size="xs"
+                  >
+                    诊断模型
+                  </Button>
                 </Group>
                 {detail.limits.tokens != null &&
                   !usage.isError &&
