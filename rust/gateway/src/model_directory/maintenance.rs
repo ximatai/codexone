@@ -5,7 +5,7 @@ use std::time::Duration;
 pub(super) type Saved = Vec<(i64, Arc<Snapshot>)>;
 type Observations = HashMap<String, ObservedModels>;
 
-fn exists(db: &Connection, name: &str, columns: &[&str]) -> Result<bool> {
+fn exists(db: &Connection, name: &str, columns: &[(&str, &str)]) -> Result<bool> {
     if !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
         [name],
@@ -13,11 +13,16 @@ fn exists(db: &Connection, name: &str, columns: &[&str]) -> Result<bool> {
     )? {
         return Ok(false);
     }
-    let mut stmt = db.prepare("SELECT name,pk FROM pragma_table_info(?1) ORDER BY cid")?;
+    let mut stmt =
+        db.prepare("SELECT name,pk,type,[notnull] FROM pragma_table_info(?1) ORDER BY cid")?;
     let mut rows = stmt.query([name])?;
-    for (i, expected) in columns.iter().enumerate() {
+    for (i, &(expected, kind)) in columns.iter().enumerate() {
         let row = rows.next()?.ok_or(Error::Unavailable)?;
-        if row.get::<_, String>(0)? != *expected || row.get::<_, i64>(1)? != i64::from(i == 0) {
+        if row.get::<_, String>(0)? != expected
+            || row.get::<_, i64>(1)? != i64::from(i == 0)
+            || !row.get::<_, String>(2)?.eq_ignore_ascii_case(kind)
+            || (i != 0 && !row.get::<_, bool>(3)?)
+        {
             return Err(Error::Unavailable);
         }
     }
@@ -29,7 +34,15 @@ fn exists(db: &Connection, name: &str, columns: &[&str]) -> Result<bool> {
 
 fn load_history(db: &Connection) -> Result<Saved> {
     let mut history = Vec::new();
-    if exists(db, "model_history", &["revision", "saved", "document"])? {
+    if exists(
+        db,
+        "model_history",
+        &[
+            ("revision", "INTEGER"),
+            ("saved", "INTEGER"),
+            ("document", "TEXT"),
+        ],
+    )? {
         let mut stmt = db.prepare(
             "SELECT saved,CASE WHEN length(CAST(document AS BLOB))<=?1 THEN document END,revision
              FROM model_history ORDER BY revision DESC LIMIT 5",
@@ -53,7 +66,12 @@ fn load_observations(db: &Connection) -> Result<Observations> {
     if exists(
         db,
         "model_observations",
-        &["account", "revision", "observed", "models"],
+        &[
+            ("account", "TEXT"),
+            ("revision", "INTEGER"),
+            ("observed", "INTEGER"),
+            ("models", "TEXT"),
+        ],
     )? {
         let now = crate::unix_time();
         let mut stmt=db.prepare("SELECT account,revision,observed,CASE WHEN length(CAST(models AS BLOB))<=20000 THEN models END
@@ -340,4 +358,30 @@ pub(super) fn check_target(tx: &Transaction<'_>, id: &str, models: &[String]) ->
         }
     }
     Ok(())
+}
+
+#[test]
+fn replacement_rechecks_the_latest_listing_without_discarding_manual_profile_review() {
+    let manual = Discovery {
+        account: "account".into(),
+        account_revision: 1,
+        revision: "candidate".into(),
+        fetched_at: 100,
+        entries: vec![json!({"slug":"text"})],
+    };
+    let latest = ObservedModels {
+        revision: 1,
+        observed_at: 820,
+        models: vec![],
+    };
+    assert!(manual.fresh(821));
+    assert!(!manual.replacement_listed(Some(&latest), "text"));
+    assert!(manual.entry("text").is_some());
+    assert!(manual.replacement_listed(
+        Some(&ObservedModels {
+            models: vec!["text".into()],
+            ..latest
+        }),
+        "text"
+    ));
 }

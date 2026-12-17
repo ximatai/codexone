@@ -90,6 +90,13 @@ impl Health {
         at: i64,
         supported: bool,
     ) {
+        let key = (identity, model);
+        if let Some(entry) = self.outcomes.get_mut(&key) {
+            if (revision, at) >= (entry.0, entry.1) {
+                *entry = (revision, at, supported);
+            }
+            return;
+        }
         if self.outcomes.len() >= 2048 {
             self.outcomes.retain(|_, (_, time, _)| *time > at - 900);
             if self.outcomes.len() >= 2048
@@ -102,13 +109,7 @@ impl Health {
                 self.outcomes.remove(&key);
             }
         }
-        let entry = self
-            .outcomes
-            .entry((identity, model))
-            .or_insert((revision, at, supported));
-        if entry.1 <= at {
-            *entry = (revision, at, supported);
-        }
+        self.outcomes.insert(key, (revision, at, supported));
     }
 
     pub(crate) fn model_rank(

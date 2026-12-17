@@ -186,7 +186,9 @@ export function ModelDirectory() {
   >(null);
   const [input, setInput] = useState<number | string>("");
   const [output, setOutput] = useState<number | string>("");
-  const [working, setWorking] = useState<"refresh" | "save" | null>(null);
+  const [working, setWorking] = useState<
+    "refresh" | "save" | "maintenance" | null
+  >(null);
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [profileReview, setProfileReview] = useState<{
@@ -765,6 +767,7 @@ export function ModelDirectory() {
           />
           {!masked && accounts.data && (
             <ModelMaintenance
+              onSaving={(active) => setWorking(active ? "maintenance" : null)}
               onFailure={(message) => {
                 setNotice("");
                 setFailure(message);

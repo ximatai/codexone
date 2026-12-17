@@ -251,10 +251,15 @@ def verify_accounts(probe, binary):
                 assert account['accessExpiresAtUnixSeconds'] == expires
             finally:
                 release(process)
-            for broken in ('model_history', 'model_observations'):
+            for broken, columns in (
+                ('model_history', 'unexpected INTEGER'),
+                ('model_observations', 'unexpected INTEGER'),
+                ('model_history', 'revision INTEGER PRIMARY KEY, saved INTEGER NOT NULL, document INTEGER NOT NULL'),
+                ('model_observations', 'account TEXT PRIMARY KEY, revision INTEGER NOT NULL, observed INTEGER NOT NULL, models INTEGER NOT NULL'),
+            ):
                 with sqlite3.connect(database) as db:
                     db.execute(f'ALTER TABLE {broken} RENAME TO saved_table')
-                    db.execute(f'CREATE TABLE {broken}(unexpected INTEGER)')
+                    db.execute(f'CREATE TABLE {broken}({columns}) STRICT')
                 process, port = start()
                 try:
                     state = document(request(port, 'GET', '/api/models', **auth))

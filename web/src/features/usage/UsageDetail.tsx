@@ -253,27 +253,31 @@ export function UsageDetail({
                 {suggestion(detail.fault ?? detail.failure)}
               </Text>
             )}
-            {!masked && routed && detail.keyID && detail.model && (
-              <Button
-                component={Link}
-                to="/models"
-                state={{
-                  diagnose: {
-                    keyId: detail.keyID,
-                    model: detail.model,
-                    past: detail.rejectionReason
-                      ? rejectionReason(detail.rejectionReason)
-                      : detail.fault
-                        ? faults[detail.fault]
-                        : stage(detail),
-                  },
-                }}
-                variant="light"
-                size="xs"
-              >
-                诊断当前路由
-              </Button>
-            )}
+            {!masked &&
+              routed &&
+              detail.keyID &&
+              detail.model &&
+              detail.transport !== "images" && (
+                <Button
+                  component={Link}
+                  to="/models"
+                  state={{
+                    diagnose: {
+                      keyId: detail.keyID,
+                      model: detail.model,
+                      past: detail.rejectionReason
+                        ? rejectionReason(detail.rejectionReason)
+                        : detail.fault
+                          ? faults[detail.fault]
+                          : stage(detail),
+                    },
+                  }}
+                  variant="light"
+                  size="xs"
+                >
+                  诊断当前路由
+                </Button>
+              )}
             {!masked && <CopyDiagnostic row={detail} key={detail.id} />}
             {!masked && (
               <details className={styles.keyIdentifiers} key={detail.keyID}>

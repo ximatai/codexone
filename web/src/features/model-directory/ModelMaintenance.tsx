@@ -40,6 +40,7 @@ export function ModelMaintenance({
   csrf,
   now,
   busy,
+  onSaving,
   onSaved,
   onFailure,
 }: {
@@ -48,6 +49,7 @@ export function ModelMaintenance({
   csrf: string;
   now: number;
   busy: boolean;
+  onSaving: (active: boolean) => void;
   onSaved: (message: string) => void;
   onFailure: (message: string) => void;
 }) {
@@ -57,7 +59,7 @@ export function ModelMaintenance({
   const [selected, setSelected] = useState<string[]>([]);
   const [version, setVersion] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+
   const history = useQuery({
     queryKey: ["model-history", d.revision],
     queryFn: ({ signal }) => fetchHistory(d.revision, signal),
@@ -78,6 +80,7 @@ export function ModelMaintenance({
     !!target &&
     !!d.candidateRevision &&
     d.fetchedAt != null &&
+    now >= d.fetchedAt &&
     now - d.fetchedAt < 900 &&
     target.mode === "enabled" &&
     target.authorization === "ready" &&
@@ -86,6 +89,12 @@ export function ModelMaintenance({
   const listed = (m: Model) =>
     d.candidateModels?.includes(m.id) ??
     (target && discovery(d, target, m.id, now)?.[0] === "已发现");
+  const latest = target && d.observations?.[target.id];
+  const superseded = (m: Model) =>
+    latest &&
+    d.fetchedAt != null &&
+    latest.observedAt >= d.fetchedAt &&
+    (latest.revision !== target?.revision || !latest.models.includes(m.id));
   const old = accounts.filter(
     (a) => a.id !== target?.id && all.some((m) => scopeOf(m).includes(a.id)),
   );
@@ -97,6 +106,7 @@ export function ModelMaintenance({
     fresh &&
     (panel === "replace"
       ? !!listed(m) &&
+        !superseded(m) &&
         !!target &&
         routeStatus([target.id], accounts, m.id, now).count === 1
       : !m.profileUpdate?.resetReasoningRequired);
@@ -116,6 +126,10 @@ export function ModelMaintenance({
   const saved = history.data?.find((h) => String(h.revision) === version);
   const before = all.find((m) => m.id === model);
   const after = saved?.models.find((m) => m.id === model);
+  const removesLast =
+    before?.state === "enabled" &&
+    after?.state === "retired" &&
+    d.active.length === 1;
   const names = (ids: string[]) =>
     ids.map((id) => accountName(id, accounts)).join("、") ||
     "自动（含以后新增账号）";
@@ -130,8 +144,8 @@ export function ModelMaintenance({
           .join(" / "),
     ].join(" · ");
   async function save(path: string, fields: object) {
-    if (saving || busy) return;
-    setSaving(true);
+    if (busy) return;
+    onSaving(true);
     onFailure("");
     try {
       await client.cancelQueries({
@@ -145,6 +159,10 @@ export function ModelMaintenance({
           body: { revision: d.revision, ...fields },
         }),
       );
+      await client.cancelQueries({
+        queryKey: ["model-directory"],
+        exact: true,
+      });
       client.setQueryData(["model-directory"], next);
       onSaved(
         path === "restore"
@@ -161,7 +179,7 @@ export function ModelMaintenance({
       );
       await client.invalidateQueries({ queryKey: ["model-directory"] });
     } finally {
-      setSaving(false);
+      onSaving(false);
     }
   }
   return (
@@ -185,7 +203,7 @@ export function ModelMaintenance({
               </Text>
               <Button
                 variant="default"
-                disabled={busy || saving}
+                disabled={busy}
                 onClick={() =>
                   void save("discovery", { enabled: !d.autoDiscovery })
                 }
@@ -270,15 +288,17 @@ export function ModelMaintenance({
                                 kind === "replace"
                                   ? names(scopeOf(m)) +
                                     " → " +
-                                    (listed(m)
-                                      ? names([
-                                          ...new Set(
-                                            scopeOf(m).map((id) =>
-                                              id === source ? target.id : id,
+                                    (superseded(m)
+                                      ? "最新列表未确认，请重新刷新候选"
+                                      : listed(m)
+                                        ? names([
+                                            ...new Set(
+                                              scopeOf(m).map((id) =>
+                                                id === source ? target.id : id,
+                                              ),
                                             ),
-                                          ),
-                                        ])
-                                      : "未列出")
+                                          ])
+                                        : "未列出")
                                   : profile(m) +
                                     " → " +
                                     profile(m.profileUpdate!) +
@@ -325,7 +345,6 @@ export function ModelMaintenance({
                       )}
                       <Button
                         disabled={
-                          saving ||
                           busy ||
                           !selected.length ||
                           selected.some(
@@ -407,8 +426,13 @@ export function ModelMaintenance({
                     {routeStatus(scopeOf(after), accounts, after.id, now).count}{" "}
                     个。
                   </Alert>
+                  {removesLast && (
+                    <Alert color="orange">
+                      至少保留一个启用的对话模型，请先启用其他模型。
+                    </Alert>
+                  )}
                   <Button
-                    disabled={busy || saving || !history.isSuccess}
+                    disabled={busy || removesLast || !history.isSuccess}
                     onClick={() =>
                       void save("restore", {
                         model,

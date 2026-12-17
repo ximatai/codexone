@@ -138,3 +138,21 @@ it("explains a recorded routing rejection without naming an unrecorded account",
   expect(screen.queryByText("当时的选路证据")).toBeNull();
   expect(screen.getByText("子原因未记录")).toBeVisible();
 });
+
+it("does not diagnose an image model against the text catalog", () => {
+  const detail = {
+    ...parseUsage(reportFixture()).rows[0],
+    keyID: "demo",
+    model: "example",
+    transport: "http",
+  };
+  const view = render(<UsageDetail detail={detail} onClose={() => {}} />);
+  expect(screen.getByRole("link", { name: "诊断当前路由" })).toBeVisible();
+  view.rerender(
+    <UsageDetail
+      detail={{ ...detail, transport: "images" }}
+      onClose={() => {}}
+    />,
+  );
+  expect(screen.queryByRole("link", { name: "诊断当前路由" })).toBeNull();
+});

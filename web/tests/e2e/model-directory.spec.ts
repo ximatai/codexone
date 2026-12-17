@@ -779,9 +779,12 @@ test("replaces only reviewed models and previews single-model recovery", async (
     revision,
     account: target.id,
     candidateAccountRevision: 1,
-    candidateModels: [previous.id],
+    candidateModels: [previous.id, "missing"],
+    observations: {
+      [target.id]: { revision: 1, observedAt: now, models: [previous.id] },
+    },
     candidateRevision,
-    fetchedAt: now,
+    fetchedAt: now - 720,
     active: [
       { ...previous, routeAccounts: [revision === 6 ? target.id : old.id] },
       { ...previous, id: "missing" },
@@ -829,6 +832,7 @@ test("replaces only reviewed models and previews single-model recovery", async (
   };
   await select("待替换账号", /原账号/);
   await expect(page.getByRole("checkbox", { name: "missing" })).toBeDisabled();
+  await expect(page.getByText(/最新列表未确认/)).toBeVisible();
   await page.getByRole("checkbox", { name: "demo-sol" }).check();
   for (const [i, reason] of [
     "当前匹配",
@@ -954,4 +958,85 @@ test("keeps conflict feedback across directory refresh and syncs background disc
   await expect(page.getByText(/配置、账号或候选已变化/)).toBeVisible();
   await page.clock.fastForward(61000);
   await expect(page.getByText(/发现记录无法持久化/)).toBeVisible();
+});
+
+test("pauses polling during maintenance and blocks retiring the last model via restore", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2028-02-29T12:00:00Z") });
+  await reviewFixture(page);
+  const model = {
+    id: "only",
+    state: "enabled",
+    reasoningEfforts: ["high"],
+    defaultReasoningEffort: "high",
+  };
+  const directory = {
+    revision: 2,
+    autoDiscovery: true,
+    historyCount: 1,
+    active: [model],
+    retired: [],
+    candidates: [],
+    imageModels: [],
+    account: null,
+    fetchedAt: null,
+  };
+  let reads = 0;
+  await page.route("**/api/models", (route) => {
+    reads++;
+    return route.fulfill({ json: directory });
+  });
+  await page.route("**/api/models/history", (route) =>
+    route.fulfill({
+      json: {
+        revision: 2,
+        history: [
+          { revision: 1, saved: 100, models: [{ ...model, state: "retired" }] },
+        ],
+      },
+    }),
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/models/discovery", async (route) => {
+    await pending;
+    await route.fulfill({
+      json: { ...directory, revision: 3, autoDiscovery: false },
+    });
+  });
+  await page.goto("/#/models");
+  await expect(page.getByRole("button", { name: /配置历史/ })).toBeVisible();
+  const ready = await page.evaluate(() => Date.now());
+  await page.getByRole("button", { name: /配置历史/ }).click();
+  await page.getByRole("combobox", { name: "变更前版本" }).click();
+  await page.getByRole("option", { name: /版本 1/ }).click();
+  await page.getByRole("combobox", { name: "要恢复的模型" }).click();
+  await page.getByRole("option", { name: "only" }).click();
+  await expect(page.getByText(/至少保留一个启用/)).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "确认恢复此模型" }),
+  ).toBeDisabled();
+  await page.getByRole("button", { name: /后台发现 · 已开启/ }).click();
+  // Cross the polling deadline inside the 10-second write timeout.
+  await page.clock.fastForward(
+    ready + 55000 - (await page.evaluate(() => Date.now())),
+  );
+  const sent = page.waitForRequest("**/api/models/discovery");
+  await page.getByRole("button", { name: "关闭后台发现" }).click();
+  await sent;
+  try {
+    await expect(
+      page.getByRole("button", { name: "关闭后台发现" }),
+    ).toBeDisabled();
+    await page.clock.fastForward(6000);
+    expect(reads).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(
+    page.getByRole("button", { name: /后台发现 · 已关闭/ }),
+  ).toBeVisible();
 });

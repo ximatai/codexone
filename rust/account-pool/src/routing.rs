@@ -608,4 +608,7 @@ fn model_hints_break_only_current_balanced_ties() {
     assert_eq!(pick(&health, 102, 0, &[]), (0, "model_evidence"));
     assert_eq!(pick(&health, 1002, 0, &[]).1, "balanced");
     assert_eq!(health.model_rank(&b, "sol", 1, 103, &listings), -1);
+    health.observe_model(b.clone(), "sol".into(), 2, 104, false);
+    health.observe_model(b.clone(), "sol".into(), 1, 105, true);
+    assert_eq!(health.model_rank(&b, "sol", 2, 106, &listings), -1);
 }

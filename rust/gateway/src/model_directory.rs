@@ -136,6 +136,15 @@ impl Discovery {
         (0..DISCOVERY_TTL).contains(&(now - self.fetched_at))
     }
 
+    fn replacement_listed(&self, latest: Option<&ObservedModels>, id: &str) -> bool {
+        self.entry(id).is_some()
+            && latest.is_none_or(|entry| {
+                entry.revision == self.account_revision
+                    && (entry.observed_at < self.fetched_at
+                        || entry.models.iter().any(|model| model == id))
+            })
+    }
+
     fn entry(&self, id: &str) -> Option<&Value> {
         self.entries
             .iter()
@@ -759,7 +768,8 @@ impl Directory {
             // response cannot leave the running directory behind durable state.
             let mut current = state.lock().unwrap();
             if let Some(candidate)=candidate && !current.discovery.as_ref().is_some_and(|d|
-                d.revision==candidate && d.fresh(crate::unix_time())) {
+                d.revision==candidate && d.fresh(crate::unix_time()) &&
+                replacements.iter().all(|model| d.replacement_listed(current.capabilities.get(&d.account),model))) {
                 return Err(Error::Conflict);
             }
             tx.commit()?;
