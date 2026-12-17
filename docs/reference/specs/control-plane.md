@@ -205,7 +205,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 创建/更新必须显式提供 models：null 表示跟随全部当前配置对话模型，数组最多32个，[] 保持无对话授权（仅图片 Key）的语义。imageGeneration=true 时 imageModels 可为 null 表示全部配置图片模型；关闭时 null 与 [] 等价，缺失能力字段的关闭语义不变。管理与导入原样返回数组/null，策略版本包含 null。目录、准入、Responses 图片工具及 Images 共用当前配置与权限交集；配置生效后的新增/移除立即影响 null 范围 Key。列表与详情显示“全部模型”。不新增配置热重载。旧二进制不能解码 null 模型范围，回退前须转为显式清单，见[Key治理](../../guide/key-governance.md#兼容回退前提)。
 
-订阅账号池通过 `GET /api/models` 读取生效目录和最近一次发现，`POST /api/accounts/:id/model-candidates` 只读刷新账号候选，`PUT /api/models` 用目录 revision 审核启用或停用模型。候选发现最多等待上游 15 秒，包含连接与响应读取，失败保留最近成功候选；启用发现模型时同时核对所审阅的候选版本，须有完整 profile 和显式费率。启用表单以美元／百万 Token 显示和编辑费率，保存时换算为整数微美元。已知模型预填公开参考费率，其他模型预填 0。预填值来自 [OpenAI Codex 公开费率表](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing) 的标准输入和输出费率，供本地估算。首次或重新启用可随同一次写入提交 `allowedReasoningEfforts` 与 `defaultReasoningEffort`，两项同时提供才生效。重新启用省略两项时沿用兼容的已存设置。生效目录随核心库备份和重启保留。Key options 返回生效对话模型、其支持的档位及目录 revision。Key 创建和更新可附 `catalogRevision`，写入在事务内核对。更新省略 `reasoningEfforts` 保留原限制，显式空对象清除限制。
+订阅账号池通过 `GET /api/models` 读取生效目录和最近一次发现，`POST /api/accounts/:id/model-candidates` 获取账号候选并保存列表观测，`PUT /api/models` 用目录 revision 审核启用或停用模型。候选发现最多等待上游 15 秒，包含连接与响应读取，失败保留最近成功候选；启用发现模型时同时核对所审阅的候选版本，须有完整 profile 和显式费率。启用表单以美元／百万 Token 显示和编辑费率，保存时换算为整数微美元。已知模型预填公开参考费率，其他模型预填 0。预填值来自 [OpenAI Codex 公开费率表](https://help.openai.com/en/articles/20001415-chatgpt-rate-card-enterprise-token-based-pricing) 的标准输入和输出费率，供本地估算。首次或重新启用可随同一次写入提交 `allowedReasoningEfforts` 与 `defaultReasoningEffort`，两项同时提供才生效。重新启用省略两项时沿用兼容的已存设置。生效目录随核心库备份和重启保留。Key options 返回生效对话模型、其支持的档位及目录 revision。Key 创建和更新可附 `catalogRevision`，写入在事务内核对。更新省略 `reasoningEfforts` 保留原限制，显式空对象清除限制。
 
 模型页的兼容性诊断通过 `POST /api/models/compatibility` 提交目录 revision 和 Key ID，需要现有管理认证与请求保护。读取当前 Key 的实际档位、模型和视觉权限；不可用的 Key 无测量结果。报告只含序列化大小、目录版本和模型能力元数据，不含 Key 秘密、指令或原始 profile。Fast 启用表示 Key 请求该档位。Fast、档位更新、API 与选择器可见性来自目录声明，字段缺失时显示未知。实际可用性结合账号发现和模拟路由查看。
 
@@ -214,7 +214,11 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.178.0，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
 
-刷新候选后，已启用模型如有完整且不同的上游 profile，管理 DTO 的 active 项附可选 profileUpdate 预览。仅原发现账号可更新已绑定来源的模型；配置模型可由管理员选定的有效账号提供资料，更新沿用原有路由归属。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整、来源不匹配或失效的资料不能提交。沿用目录持久化和备份，无 schema 变更。
+模型目录 active 和 retired 项返回 `routeAccounts`。空数组表示按账号池策略自动调度，单选时兼容字段 `account` 返回固定账号，多选时仅在指定集合内调度，不按数组顺序排序。`PUT /api/models/scope` 接受 model、revision、routeAccounts，已停用模型也可编辑。数组最多 64 个互异的已有账号，允许保留不可用账号。事务检查目录修订和账号存在性，保存目录、路由与档位后发布内存快照。自动范围没有发现记录门槛，不保证上游可调用。账号页按当前账号状态、并发、认证和模型冷却提示停用影响，不代替模拟与实际准入。
+
+`PUT /api/models` 启用时也可提交 routeAccounts，省略则新模型自动、已有模型保留原范围。重新启用不携带 candidateRevision 时复用已保存资料；携带时核验当前候选和账号，保留原费率和图片工具开关。停用不删除范围。使用多账号后回退前须先改回单选或自动，见[回退说明](../../guide/backup-upgrade.md)。
+
+刷新候选后，已启用或已停用模型如有完整且不同的上游 profile，管理 DTO 的 active 或 retired 项附可选 profileUpdate 预览。管理员可选任一有效账号提供资料，单独更新资料不改变路由。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整或失效的资料不能通过资料更新接口提交。沿用目录持久化和备份，无 schema 变更。
 
 已启用的对话模型可通过 `PUT /api/models/reasoning` 保存推理设置，请求包含 `model`、`revision`、`allowedReasoningEfforts` 和 `defaultReasoningEffort`。范围用非空、无重复的受支持档位数组，`null` 跟随模型支持的全部档位。默认值可选范围内的档位，`null` 优先沿用模型资料的默认值。若默认值不在收窄后的范围内，取模型资料顺序中的首个允许档位。模型重新启用时保留设置，如新资料不兼容，须明确确认重置。
 
@@ -247,13 +251,20 @@ lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结�
 
 ## A21：账号池与诊断
 
-沿用同源管理员会话、写入防跨站请求检查和 no-store。路由操作只接受已配置的账号池。`GET /api/models` 返回 `routing` 的 strategy、priority、inherited 与 effective。账号发现同时更新进程内 `observations`，最多 64 个账号，`observationTtlSeconds` 为 900 秒。矩阵按账号修订、时效和模型的固定归属分别显示，缺测不推断为支持或禁用。
+沿用同源管理员会话、写入防跨站请求检查和 no-store。路由操作只接受已配置的账号池。`GET /api/models` 返回 `routing` 的 strategy、priority、inherited 与 effective。账号发现同时更新可跨重启读取的 `observations`，最多 64 个账号，`observationTtlSeconds` 为 900 秒。矩阵按账号修订、时效和模型的固定归属分别显示，缺测不推断为支持或禁用。
 
 - `PUT /api/models/routing` 提交 revision、strategy 及 priority。可选策略为 `inherit`、`balanced`、`soonest_reset` 和 `priority`，最后一项要求非空、不重复的账号 ID 顺序，其他策略使用空数组。版本冲突返回 409。首次保存沿用目录接管规则，见[路由顺序](identity.md)。
 - `POST /api/models/preview` 提交 revision、key（仅 ID）、model、kind（text、vision 或 images），对话可选 effort。返回 selected、reason 和 candidates，候选包含 id、reason、active 与 until。被拒绝时没有选中项。仅模拟新请求，运行时负载、亲和和实际凭证准备均可能改变最终结果。
-- `GET /api/usage/model-evidence?key=...&model=...` 要求管理员会话、Key ID 与模型 ID。仅返回近 24 小时内同一 Key 和模型在各账号的最近成功和最近失败证据，见[计量范围](usage.md)。查询失败时保留独立的本次选路结果，禁止沿用上次历史。
+- `GET /api/usage/model-evidence?key=...&model=...` 要求管理员会话、Key ID 与模型 ID。返回近 24 小时内同一 Key 和模型在各账号的最近成功、最近失败和性能统计，见[计量范围](usage.md)。查询失败时保留独立的本次选路结果，禁止沿用上次历史。
 
-模型页从 Key 实际可见目录判断模型和档位交集，手动模拟指定档位的新文本请求。按账号分别呈现发现快照、选路原因、限流或退避截止时间与历史结果。未发现、证据缺失或短暂故障不会导致移除模型。隐私模式隐藏调用诊断，切换对象或关闭面板释放上次结果，不轮询、不探测上游。
+- `PUT /api/models/discovery` 接受 revision、enabled。后台发现默认关闭。开启后每 10 秒最多启动一次列表读取，按账号轮转，修订变化或距成功至少 12 分钟的启用且授权就绪账号可参与，同一账号尝试间隔至少 5 分钟。和手动刷新共用一个并发槽，失败保留旧观测，关停时取消。仅手动刷新生成 15 分钟审核候选，返回 candidateModels、candidateAccountRevision 和 candidateRevision，重启即失效。后台不生成、不更新模型资料和启用状态。
+- `PUT /api/models/batch` 接受 revision、candidateRevision、models（1 至 32 个互异模型）。默认只更新可保留原推理设置的已启用模型资料。提供 replaceAccount 时，改为在选定模型的指定范围内将旧账号替换为候选来源账号，合并重复项。目标须列出所选模型并通过授权、冷却和并发复核。两种操作均在事务内复核来源账号和目录修订，任一冲突整批放弃。不会改写 Key、优先级、归属或预热设置。
+- `PUT /api/models/restore` 接受 revision、model、sourceRevision。只对仍存在的模型恢复启停、档位、费率、资料与范围，检查模型约束和账号存在性，生成新版本。
+- 管理员打开配置历史时按需请求 `GET /api/models/history`，返回当前 revision 和最近五次模型配置写入前的 history 元数据，不含原始资料。页面仅展示与当前目录版本一致的历史。`GET /api/models` 返回 historyCount 与 observationsDegraded。启动校验发现历史表异常时 historyCount 为 null，暂停快照和恢复。观测表异常时 observationsDegraded 为 true，新观测仅保存在内存。两项独立降级，页面分别提示，核心目录校验不变。v19 附加表 model_history 和 model_observations 在首次相关写入时创建，随库备份。观测仅存账号 ID、修订、时间和最多 128 个模型 ID，下次成功刷新时清理过期行。
+
+开启后台发现后，可见的模型页每分钟刷新目录。批量操作遇到版本冲突时，刷新后保留提示。替换账号前按模型区分有效匹配、过期、停用、档位不匹配和模型停用，排除未授权该模型的 Key。使用新资料重新启用且原档位不兼容时，预览采用新资料的全部支持档位和自动默认值，保存须明确确认重置。
+
+模型页从 Key 实际可见目录判断模型和档位交集，支持手动模拟和从请求详情、Key 或模型进入当前文本请求诊断。历史拒绝单独展示。按账号分别呈现发现快照、选路原因、限流或退避截止时间与历史结果。未发现、证据缺失或短暂故障不会导致移除模型。隐私模式隐藏调用诊断，切换对象或关闭面板释放上次结果，不轮询、不探测上游。
 
 明细增加可空客户端、传输、分段耗时、连接及故障字段。`pageOnly=true` 仅返回 rows 和 nextCursor，供逐页导出。分布和性能拒绝游标、`rejectedOnly=true` 与 `pageOnly=true`，分页大小不影响样本。日统计增加最后一日的 `lastDayFirstToken`。见[计量范围](usage.md)。
 

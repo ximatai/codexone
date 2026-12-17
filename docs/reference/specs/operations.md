@@ -99,6 +99,8 @@ DB 执行使用专用串行队列，普通命令最多 16 个、最终化命令�
 
 ## O16：核心快照维护闭环
 
+发行镜像在 release.json 中以 `modelGroups: true` 声明能读取多账号范围。目标未声明时，新版维护工具在排空前只读检查 model_directory 中所有范围及 model_directory_routes，遇到数组或无法核对时拒绝切换。停机后在原镜像内只读复核，冲突时重新启动原版本。自动回退同样核对目标能力，无法确认时保留未完成标记。历史快照和发现观测是可选附加表，旧版不读取它们。
+
 当前 schema 为 v19。v15 增加独立的额外使用积分历史表。v14 增加可空的准入拒绝子原因，v13 增加请求输出速率与结算秒。历史从升级后开始采样。普通启动接收 v19，并允许已有增量回收模式且无未完成凭证重加密的 v12—v18 自动迁移。自动迁移先检查空间，再在同一实例锁下生成并同步私有一致性备份（备份名包含来源版本加一、最低 13；例如 v14 来源为 `.pre-v15-<id>.sqlite`，v13 来源为 `.pre-v14-<id>.sqlite`，更旧来源沿用 `.pre-v13-<id>.sqlite`），事务内执行 DDL 并校验。v1—v11 或需启用增量回收的 v12 使用离线迁移。尚未启用 incremental auto_vacuum 时先 VACUUM。失败保留原 schema、备份及可能已完成的增量回收设置。不支持 v19 的旧二进制拒绝升级后的数据库；回退须独立恢复升级前 bundle 并核对升级后的执行责任。详见[快照维护](../../operations/snapshot-maintenance.md)。
 
 独立核心备份通过 SQLite Backup API 生成私有完成 bundle，manifest 记备份 ID/快照时间/来源 generation/schema/摘要/主密钥依赖，最后发布并同步；恢复先校验完整性和密文解密依赖，只接受全新空目标。持久 restore-pending 屏障先于页面复制，不完整目标拒绝启动；完整目标必须 `restored_unreconciled`，不能由 SQLite 完整性正确推导 ready。快照内 intent 保守转 unknown，旧对象绑定失效；恢复 Key 的旧验证材料失效、订阅账号需重新授权，防止复活已撤销权限或自动重用旧旋转凭证。

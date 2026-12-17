@@ -26,4 +26,4 @@
 
 ## 相关文档
 
-[提案](proposal.md)
+[提案](proposal.md) · [模型目录合成截图](model-directory.png)
