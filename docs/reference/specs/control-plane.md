@@ -258,11 +258,11 @@ lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结�
 - `GET /api/usage/model-evidence?key=...&model=...` 要求管理员会话、Key ID 与模型 ID。返回近 24 小时内同一 Key 和模型在各账号的最近成功、最近失败和性能统计，见[计量范围](usage.md)。查询失败时保留独立的本次选路结果，禁止沿用上次历史。
 
 - `PUT /api/models/discovery` 接受 revision、enabled。后台发现默认关闭。开启后每 10 秒最多启动一次列表读取，按账号轮转，修订变化或距成功至少 12 分钟的启用且授权就绪账号可参与，同一账号尝试间隔至少 5 分钟。和手动刷新共用一个并发槽，失败保留旧观测，关停时取消。仅手动刷新生成 15 分钟审核候选，返回 candidateModels、candidateAccountRevision 和 candidateRevision，重启即失效。后台不生成、不更新模型资料和启用状态。
-- `PUT /api/models/batch` 接受 revision、candidateRevision、models（1 至 32 个互异模型）。默认只更新可保留原推理设置的已启用模型资料。提供 replaceAccount 时，改为在选定模型的指定范围内将旧账号替换为候选来源账号，合并重复项。目标须列出所选模型并通过授权、冷却和并发复核。两种操作均在事务内复核来源账号和目录修订，任一冲突整批放弃。不会改写 Key、优先级、归属或预热设置。
+- `PUT /api/models/batch` 接受 revision、candidateRevision、models（1 至 32 个互异模型）。默认只更新可保留原推理设置的已启用模型资料。提供 replaceAccount 时，改为在选定模型的指定范围内将旧账号替换为候选来源账号，合并重复项。目标须列出所选模型并通过授权、冷却和并发复核。提交前如果同账号更新的观测不再列出目标模型，整批拒绝并要求重新发现，不影响原候选的资料审核。两种操作均在事务内复核来源账号和目录修订，任一冲突整批放弃。不会改写 Key、优先级、归属或预热设置。
 - `PUT /api/models/restore` 接受 revision、model、sourceRevision。只对仍存在的模型恢复启停、档位、费率、资料与范围，检查模型约束和账号存在性，生成新版本。
-- 管理员打开配置历史时按需请求 `GET /api/models/history`，返回当前 revision 和最近五次模型配置写入前的 history 元数据，不含原始资料。页面仅展示与当前目录版本一致的历史。`GET /api/models` 返回 historyCount 与 observationsDegraded。启动校验发现历史表异常时 historyCount 为 null，暂停快照和恢复。观测表异常时 observationsDegraded 为 true，新观测仅保存在内存。两项独立降级，页面分别提示，核心目录校验不变。v19 附加表 model_history 和 model_observations 在首次相关写入时创建，随库备份。观测仅存账号 ID、修订、时间和最多 128 个模型 ID，下次成功刷新时清理过期行。
+- 管理员打开配置历史时按需请求 `GET /api/models/history`，返回当前 revision 和最近五次模型配置写入前的 history 元数据，不含原始资料。页面仅展示与当前目录版本一致的历史。`GET /api/models` 返回 historyCount 与 observationsDegraded。启动校验核对列顺序、名称、主键、声明类型和非主键列的非空约束。发现历史表异常时 historyCount 为 null，暂停快照和恢复。观测表异常时 observationsDegraded 为 true，新观测仅保存在内存。两项独立降级，页面分别提示，核心目录校验不变。v19 附加表 model_history 和 model_observations 在首次相关写入时创建，随库备份。观测仅存账号 ID、修订、时间和最多 128 个模型 ID，下次成功刷新时清理过期行。
 
-开启后台发现后，可见的模型页每分钟刷新目录。批量操作遇到版本冲突时，刷新后保留提示。替换账号前按模型区分有效匹配、过期、停用、档位不匹配和模型停用，排除未授权该模型的 Key。使用新资料重新启用且原档位不兼容时，预览采用新资料的全部支持档位和自动默认值，保存须明确确认重置。
+开启后台发现后，可见的模型页每分钟刷新目录。保存期间暂停轮询，发布新版本前取消未完成的读取。历史恢复不能停用最后一个启用的对话模型。原生图片请求不提供文本模拟入口。批量操作遇到版本冲突时，刷新后保留提示。替换账号前按模型区分有效匹配、过期、停用、档位不匹配和模型停用，排除未授权该模型的 Key。使用新资料重新启用且原档位不兼容时，预览采用新资料的全部支持档位和自动默认值，保存须明确确认重置。
 
 模型页从 Key 实际可见目录判断模型和档位交集，支持手动模拟和从请求详情、Key 或模型进入当前文本请求诊断。历史拒绝单独展示。按账号分别呈现发现快照、选路原因、限流或退避截止时间与历史结果。未发现、证据缺失或短暂故障不会导致移除模型。隐私模式隐藏调用诊断，切换对象或关闭面板释放上次结果，不轮询、不探测上游。
 
@@ -288,7 +288,7 @@ lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结�
 
 今日 Key 汇总的可选 `tokenBreakdown` 含 `input`、`output` 两个可空十进制字符串。两项是既有 `tokens` 的方向拆分，沿用业务日、原生图片和 SVG 作者量的计量；沿用 `tokenUsageIncomplete` 标注已观测下界。缺失方向显示「—」，较早服务端未返回拆分时显示合计。缓存命中率继续使用 `inputTokens` 和 `cachedTokens`。
 
-今日 Key 摘要的 `estimatedMicros` 是同一业务日内账本已观测的估算费用，以可空的微美元十进制字符串返回。HTTP 与实时快照共用可选的 `priceUsageIncomplete`；有费用但至少一笔准入请求缺少完整费用时为 true，所有请求费用完整时为 false，无观测费用时为 null。首页与 Key 详情使用同一快照中的 `apiPicos` 和 `apiPriced` 展示 API 等值费用与覆盖数。业务日准入超过 10 万时，Key 摘要省略这两项并保留活动数据。缺失或旧快照显示「—」，不以账本金额代替。按配置费率计算的金额保留在请求详情和导出，见[用量规范](usage.md)。
+今日 Key 摘要的 `estimatedMicros` 是同一业务日内账本已观测的估算费用，以可空的微美元十进制字符串返回。HTTP 与实时快照共用可选的 `priceUsageIncomplete`；有费用但至少一笔准入请求缺少完整费用时为 true，所有请求费用完整时为 false，无观测费用时为 null。Key 管理页按服务端业务日结束时间使旧的用量快照失效，跨日及从休眠恢复后重新核对。首页与 Key 详情使用同一快照中的 `apiPicos` 和 `apiPriced` 展示 API 等值费用与覆盖数。业务日准入超过 10 万时，Key 摘要省略这两项并保留活动数据。缺失或旧快照显示「—」，不以账本金额代替。按配置费率计算的金额保留在请求详情和导出，见[用量规范](usage.md)。
 
 失败率为 failed / (admitted − cancelled)，执行中和未明不计入失败数。扣除取消后至少有 20 条已准入请求、失败至少 5 条且失败率达到 20% 时，强调单元格。失败链接携 Key、摘要起止业务日期及 outcome=failed，点击时不重算今日。outcome 精确筛选只包含已准入且 kind=failed 的执行，排除准入前诊断；与 failedOnly/state/failure 按 AND，failedOnly 原有较宽语义不变。
 

@@ -23,7 +23,7 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     let admitted = Predicate::usage(query, false, true, now);
     let rejected = Predicate::usage(query, true, true, now);
     if query.page_only {
-        let (records, next_cursor) = page(db, query, &admitted, &rejected)?;
+        let (records, next_cursor) = page(db, query, &admitted, &rejected, now)?;
         return Ok(json!({"rows":records,"nextCursor":next_cursor}));
     }
     let historical = Predicate::usage(query, false, false, now);
@@ -77,7 +77,7 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     ))?;
     let mut cursor = statement.query(params_from_iter(&admitted.values))?;
     while let Some(row) = cursor.next()? {
-        let sample = Sample::priced(row, 7)?;
+        let sample = Sample::priced(row, 7, now)?;
         let at: i64 = row.get(2)?;
         let state = row.get_ref(4)?.as_str().map_err(|_| Error::Unavailable)?;
         let settled = state == "settled";
@@ -150,7 +150,7 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
         })
         .collect();
 
-    let (records, next_cursor) = page(db, query, &admitted, &rejected)?;
+    let (records, next_cursor) = page(db, query, &admitted, &rejected, now)?;
     let rejection_counts = if query.rejected_only {
         rows(
             db,
@@ -246,6 +246,7 @@ fn page(
     query: &Query,
     admitted: &Predicate,
     rejected: &Predicate,
+    now: i64,
 ) -> Result<(Vec<Value>, Option<String>)> {
     // Bound both sources before extracting dozens of JSON fields or joining Key labels.
     // The prefixed cursor preserves deterministic ordering across sources sharing a second.
@@ -301,7 +302,7 @@ fn page(
     }
     sql.push_str(" ORDER BY at_epoch DESC,cursor_id DESC LIMIT ?");
     values.push((query.limit as i64 + 1).into());
-    let mut records = rows(db, &sql, &values, record)?;
+    let mut records = rows(db, &sql, &values, |row| record(row, now))?;
     let more = records.len() > query.limit;
     if more {
         records.pop();
@@ -317,7 +318,7 @@ fn page(
     ))
 }
 
-fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
+fn record(row: &Row<'_>, now: i64) -> rusqlite::Result<(Value, Cursor)> {
     let text = |index| row.get::<_, Option<String>>(index);
     let count = |index| row.get::<_, Option<i64>>(index);
     let reason = text(35)?.filter(|value| rejection_stage(value).is_some());
@@ -340,7 +341,7 @@ fn record(row: &Row<'_>) -> rusqlite::Result<(Value, Cursor)> {
         return Err(rusqlite::Error::InvalidQuery);
     }
     let mut details = metrics(Some(row), 13)?;
-    crate::cost::Equivalent::read(row, cursor.at, 51)?.publish(&mut details);
+    crate::cost::Equivalent::read(row, cursor.at, 51, now)?.publish(&mut details);
     let value = json!({
         "kind": row.get::<_, String>(0)?, "id": row.get::<_, String>(2)?,
         "atUnixSeconds": cursor.at, "keyID": row.get::<_, String>(4)?, "model": text(5)?,

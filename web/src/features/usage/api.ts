@@ -713,7 +713,7 @@ export interface KeyUsage {
   estimatedMicros: string | null;
   lastUsedAtUnixSeconds: number | null;
 }
-export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
+export async function fetchKeyUsage(signal?: AbortSignal) {
   const value = object(await request("/api/usage/keys", { signal }));
   const start = integer(value.startUnixSeconds),
     end = integer(value.endUnixSeconds);
@@ -725,7 +725,7 @@ export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
     value.keys.length > 256
   )
     throw invalid();
-  return value.keys.map((raw) => {
+  const keys: KeyUsage[] = value.keys.map((raw) => {
     const item = object(raw);
     return {
       keyID: text(item.keyID),
@@ -747,6 +747,7 @@ export async function fetchKeyUsage(signal?: AbortSignal): Promise<KeyUsage[]> {
           : integer(item.lastUsedAtUnixSeconds),
     };
   });
+  return { keys, end };
 }
 
 function metadataValue(raw: unknown): string | null {
@@ -944,8 +945,11 @@ export async function fetchForecastWeek(
   signal: AbortSignal,
 ) {
   const value = object(
-    await request("/api/usage/daily?days=7&end=" + end, { signal }),
+    await request("/api/usage/daily?days=7&end=" + end + "&forecast=true", {
+      signal,
+    }),
   );
+  if (value.forecastOverLimit === true) return "over_limit" as const;
   if (
     readBusinessDay(value).offsetMinutes !== offset ||
     !Array.isArray(value.buckets) ||

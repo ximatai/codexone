@@ -109,7 +109,7 @@ pub(crate) fn daily(
         let at = day.start(row.get(2)?);
         let bucket = daily.entry(at).or_default();
         let sample = if price_days {
-            Sample::priced(row, 5)?
+            Sample::priced(row, 5, now)?
         } else {
             Sample::read(row)?
         };
@@ -323,7 +323,7 @@ pub(crate) fn keys(
     if let Some(prices) = crate::cost::key_prices(
         db,
         start,
-        end,
+        end.min(now),
         usage
             .iter()
             .filter_map(|(id, _, _)| Some((id.clone()?, Default::default())))

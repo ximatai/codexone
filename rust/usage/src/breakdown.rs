@@ -52,7 +52,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64, by: &str) -> Resu
             .as_str_or_null()
             .map_err(|_| Error::Unavailable)?;
         let Some(name) = name else {
-            missing.record(row.get(2)?, &Sample::priced(row, 4)?)?;
+            missing.record(row.get(2)?, &Sample::priced(row, 4, now)?)?;
             continue;
         };
         // Usually all labels fit in the bounded map. If a new label would
@@ -87,7 +87,7 @@ pub(crate) fn report(db: &Connection, query: &Query, now: i64, by: &str) -> Resu
         } else {
             known.entry(name.to_owned()).or_default()
         };
-        group.record(row.get(2)?, &Sample::priced(row, 4)?)?;
+        group.record(row.get(2)?, &Sample::priced(row, 4, now)?)?;
     }
     let mut groups: Vec<_> = known.into_iter().map(|(name, g)| (Some(name), g)).collect();
     groups.sort_by_key(|(_, g)| std::cmp::Reverse(g.requests));

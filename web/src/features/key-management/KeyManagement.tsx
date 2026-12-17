@@ -132,15 +132,41 @@ export function KeyManagement() {
   const [expiring, setExpiring] = useState<api.ManagedKey | null>(null);
   const [archiving, setArchiving] = useState<api.ManagedKey | null>(null);
   const [disabling, setDisabling] = useState<api.ManagedKey | null>(null);
-  const usage = useQuery({
-    queryKey: [...queryKeys.usage.keys(), state.keys, refresh],
+  const [expiredWindow, setExpiredWindow] = useState(0);
+  const summary = useQuery({
+    queryKey: [...queryKeys.usage.keys(), state.keys, refresh, expiredWindow],
     queryFn: ({ signal }) => fetchKeyUsage(signal),
     enabled: !state.checking && !state.busy && !state.loading,
   });
+  const end = summary.data?.end;
   useEffect(() => {
-    if (usage.error instanceof ManagementError && usage.error.status === 401)
+    if (!end) return;
+    const sync = () => {
+      if (Date.now() >= end * 1000) setExpiredWindow(end);
+    };
+    const timer = setTimeout(sync, Math.max(0, end * 1000 - Date.now()));
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    window.addEventListener("pageshow", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("pageshow", sync);
+    };
+  }, [end, detailID]);
+  const usage = {
+    data: end && end * 1000 > Date.now() ? summary.data?.keys : undefined,
+    isError: summary.isError,
+    isPending: summary.isPending,
+  };
+  useEffect(() => {
+    if (
+      summary.error instanceof ManagementError &&
+      summary.error.status === 401
+    )
       owner.invalidate();
-  }, [usage.error, owner]);
+  }, [summary.error, owner]);
   const keys = state.keys
     .filter(
       (key) =>

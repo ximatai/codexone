@@ -10,6 +10,7 @@ import {
   comparisonDefaults,
   monthlyCycle,
 } from "./subscription";
+import { coverageRate } from "./CostVisuals";
 import { SubscriptionComparison } from "./SubscriptionComparison";
 
 vi.mock("../../shared/management", async (original) => ({
@@ -217,4 +218,11 @@ it("queries the actual current calendar cycle at business midnight", async () =>
   expect(
     cycleFraction(prefs, 480, cycleStart - 86400, cycleStart + 86400),
   ).toBeCloseTo(1 / 29 + 1 / 31);
+});
+
+it("keeps near-complete and tiny price coverage distinct from the endpoints", () => {
+  expect(coverageRate(9999, 10000)).toBe(">99.9%");
+  expect(coverageRate(1, 10000)).toBe("<0.1%");
+  expect(coverageRate(10000, 10000)).toBe("100.0%");
+  expect(coverageRate(0, 10000)).toBe("0.0%");
 });

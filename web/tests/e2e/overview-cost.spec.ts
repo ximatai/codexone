@@ -26,6 +26,9 @@ for (const width of [390, 1440]) {
         });
       });
       await page.route("**/api/usage/daily?days=7&end=*", (route) => {
+        expect(
+          new URL(route.request().url()).searchParams.get("forecast"),
+        ).toBe("true");
         const end = Number(
           new URL(route.request().url()).searchParams.get("end"),
         );

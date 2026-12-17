@@ -27,6 +27,12 @@ type Figures = {
   week: Awaited<ReturnType<typeof fetchForecastWeek>> | undefined;
   forecastError: boolean;
 };
+export function coverageRate(priced: number, admitted: number) {
+  const percent = (priced / admitted) * 100;
+  if (priced > 0 && percent < 0.1) return "<0.1%";
+  if (priced < admitted && percent > 99.9) return ">99.9%";
+  return percent.toFixed(1) + "%";
+}
 export function CostVisuals({
   totals,
   plan,
@@ -144,7 +150,11 @@ export function CostVisuals({
         <div>
           <Metric
             label={cycleDays ? `预计 ${cycleDays} 天 API 费用` : "周期预测"}
-            value={week && cycleDays ? usd.format(week.daily * cycleDays) : "—"}
+            value={
+              week && week !== "over_limit" && cycleDays
+                ? usd.format(week.daily * cycleDays)
+                : "—"
+            }
           />
           <Text size="xs" c="dimmed">
             {!cycleDays
@@ -153,9 +163,11 @@ export function CostVisuals({
                 ? "预测读取失败"
                 : week === undefined
                   ? "读取完整业务日…"
-                  : week
-                    ? `前 7 个完整业务日平均每天 ${usd.format(week.daily)} × ${cycleDays} 天，已计价 ${week.priced}/${week.admitted}，线性预测`
-                    : "缺少可用的 7 天历史或正金额，暂不预测"}
+                  : week === "over_limit"
+                    ? "前 7 个完整业务日超过 10 万条准入，暂不预测"
+                    : week
+                      ? `前 7 个完整业务日平均每天 ${usd.format(week.daily)} × ${cycleDays} 天，已计价 ${week.priced}/${week.admitted}，线性预测`
+                      : "缺少可用的 7 天历史或正金额，暂不预测"}
           </Text>
         </div>
         <Metric
@@ -171,7 +183,7 @@ export function CostVisuals({
         <Metric
           label={
             totals.admitted
-              ? `计价覆盖率 ${((totals.priced / totals.admitted) * 100).toFixed(1)}% · 已计价 / 准入`
+              ? `计价覆盖率 ${coverageRate(totals.priced, totals.admitted)} · 已计价 / 准入`
               : "已计价 / 准入请求"
           }
           value={

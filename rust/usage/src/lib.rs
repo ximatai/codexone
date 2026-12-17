@@ -283,7 +283,8 @@ impl Usage {
                     .await
             }
             Endpoint::Daily => {
-                let mut values = parameters(raw, &["days", "end", "key", "model"])?;
+                let mut values = parameters(raw, &["days", "end", "key", "model", "forecast"])?;
+                let forecast = boolean(&values, "forecast", false)?;
                 let query = daily_query(
                     day,
                     now,
@@ -292,8 +293,23 @@ impl Usage {
                     values.remove("key"),
                     values.remove("model"),
                 )?;
+                if forecast
+                    && (query.end != day.start(now)
+                        || query.end - query.start != 7 * DAY
+                        || query.key.is_some()
+                        || query.model.is_some())
+                {
+                    return Err(Error::Invalid);
+                }
                 self.reader
-                    .read(move |db| summary::daily(db, &query, day, now, true))
+                    .read(move |db| {
+                        let over_limit =
+                            cost::exceeds_price_limit(db, query.start, query.end.min(now))?;
+                        if forecast && over_limit {
+                            return Ok(json!({"forecastHistory":false,"forecastOverLimit":true}));
+                        }
+                        summary::daily(db, &query, day, now, !over_limit)
+                    })
                     .await
             }
             Endpoint::InFlight => {

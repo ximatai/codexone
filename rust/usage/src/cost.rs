@@ -325,7 +325,11 @@ pub(crate) struct Equivalent {
 }
 
 impl Equivalent {
-    pub fn read(row: &Row<'_>, at: i64, base: usize) -> rusqlite::Result<Self> {
+    pub fn read(row: &Row<'_>, at: i64, base: usize, now: i64) -> rusqlite::Result<Self> {
+        // Match the cost report's exclusive cutoff without hiding active requests.
+        if at >= now {
+            return Ok(Self::default());
+        }
         let mut totals = Totals::default();
         totals.add(&read_attempt(row, at, base)?);
         Ok(Self {
@@ -345,6 +349,15 @@ impl Equivalent {
     }
 }
 
+pub(crate) fn exceeds_price_limit(db: &Connection, start: i64, end: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts INDEXED BY attempts_created
+        WHERE created_at_epoch>=?1 AND created_at_epoch<?2 LIMIT 1 OFFSET ?3)",
+        (start, end, MAX_ATTEMPTS),
+        |row| row.get::<_, bool>(0),
+    )?)
+}
+
 pub(crate) fn key_prices(
     db: &Connection,
     start: i64,
@@ -356,12 +369,7 @@ pub(crate) fn key_prices(
     if keys.is_empty() {
         return Ok(Some(keys));
     }
-    if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts INDEXED BY attempts_created
-        WHERE created_at_epoch>=?1 AND created_at_epoch<?2 LIMIT 1 OFFSET ?3)",
-        (start, end, MAX_ATTEMPTS),
-        |row| row.get::<_, bool>(0),
-    )? {
+    if exceeds_price_limit(db, start, end)? {
         return Ok(None);
     }
     let mut statement = db.prepare(&format!("SELECT key_id,created_at_epoch,{PRICE_COLUMNS}
@@ -374,7 +382,7 @@ pub(crate) fn key_prices(
             return Err(Error::Capacity);
         }
         if let Some(price) = keys.get_mut(key) {
-            price.add(Equivalent::read(row, row.get(1)?, 2)?);
+            price.add(Equivalent::read(row, row.get(1)?, 2, end)?);
         }
     }
     Ok(Some(keys))

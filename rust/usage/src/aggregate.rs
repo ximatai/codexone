@@ -57,9 +57,9 @@ fn decode<'a, T: Deserialize<'a> + Default>(value: ValueRef<'a>) -> Result<T> {
 }
 
 impl<'a> Sample<'a> {
-    pub fn priced(row: &'a Row<'_>, base: usize) -> Result<Self> {
+    pub fn priced(row: &'a Row<'_>, base: usize, now: i64) -> Result<Self> {
         let mut sample = Self::read(row)?;
-        sample.api = Equivalent::read(row, row.get(2)?, base)?;
+        sample.api = Equivalent::read(row, row.get(2)?, base, now)?;
         Ok(sample)
     }
 

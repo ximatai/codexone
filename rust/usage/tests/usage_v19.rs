@@ -294,6 +294,22 @@ async fn api_prices_match_across_views_without_rewriting_ledger_estimates() {
     assert_eq!(keys["keys"][0]["estimatedMicros"], "16");
     assert_eq!(detail["metrics"]["estimatedMicros"], "11");
     assert_eq!(keys["keys"][0]["admitted"], cost["totals"]["admitted"]);
+    fixture
+        .db
+        .connection()
+        .execute(
+            "UPDATE attempts SET created_at_epoch=?1 WHERE id='complete'",
+            [NOW],
+        )
+        .unwrap();
+    let live = get(&usage, "/api/usage/keys?includeArchived=false").await;
+    let current = get(&usage, &format!("/api/usage?{span}")).await;
+    let cost = get(&usage, &format!("/api/usage/cost?{span}")).await;
+    assert_eq!(live["keys"][0]["admitted"], keys["keys"][0]["admitted"]);
+    assert_eq!(cost["totals"]["priced"], 0);
+    assert_eq!(live["keys"][0]["apiPriced"], 0);
+    assert_eq!(current["totals"]["metrics"]["apiPriced"], 0);
+    assert!(current["rows"][0]["metrics"]["apiPicos"].is_null());
 }
 
 #[tokio::test]
@@ -301,7 +317,7 @@ async fn forecast_needs_prior_history_and_excludes_today_even_at_the_business_da
     let fixture = Fixture::new();
     fixture.seed();
     let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
-    let path = format!("/api/usage/daily?days=7&end={START}");
+    let path = format!("/api/usage/daily?days=7&end={START}&forecast=true");
     let db = fixture.db.connection();
     db.execute("UPDATE usage_daily SET day_epoch=?1", [UTC - 10 * DAY])
         .unwrap();
@@ -1080,6 +1096,15 @@ async fn cost_report_scans_complete_month_and_rejects_an_over_limit_window() {
         )
         .unwrap();
     assert_eq!(unchanged, 100_001 * 987_654);
+    db.execute("UPDATE attempts SET created_at_epoch=?1", [UTC - 2 * DAY])
+        .unwrap();
+    let forecast = get(
+        &usage,
+        &format!("/api/usage/daily?days=7&end={}&forecast=true", UTC - DAY),
+    )
+    .await;
+    assert_eq!(forecast["forecastOverLimit"], true);
+    assert!(forecast.get("buckets").is_none());
 }
 
 #[tokio::test]
