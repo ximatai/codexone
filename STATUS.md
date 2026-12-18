@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.72](https://github.com/ximatai/codexone/releases/tag/v1.26.72)**（2026-12-17），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.73](https://github.com/ximatai/codexone/releases/tag/v1.26.73)**（2026-12-18），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.73 将内置兼容版本更新到 Codex CLI 0.179.0，并统一桌面侧栏底部两个按钮的悬停区域。已在 macOS arm64 和 Linux amd64 用官方 CLI 检查合成工具轮、压缩续接、连接复用及月度费用。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.73)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50257170391)和[接入指南](docs/guide/client-setup.md)。
 
 v1.26.72 支持用已存资料重新启用模型、调整账号范围和诊断路由。首页、Key 详情与用量页统一显示 API 等值费用及计价覆盖，费用分析默认按订阅周期展示。回退到旧版前，所有模型（含停用项）须改为自动或单账号。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.72)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50044495399)和[升级指南](docs/guide/backup-upgrade.md)。
 
