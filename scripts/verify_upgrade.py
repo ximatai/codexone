@@ -40,6 +40,11 @@ class Docker:
         self.steps = []
         self.schema = 19
         self.restart = False
+        self.handoff = False
+        self.save_handoff = True
+        self.failed_handoff_image = None
+        self.handoff_images = []
+        self.handoff_on_start = []
 
     def manifests(self, pin):
         return json.dumps(dict(version='1.26.64' if pin == OLD else '1.26.65-rc.1',
@@ -77,6 +82,8 @@ class Docker:
             if args[0] == 'up':
                 assert self.state == 'exited' and args[-1] == 'gateway'
                 self.steps.append('new' if pin == NEW else 'old')
+                self.handoff_on_start.append(self.handoff)
+                self.handoff = False
                 self.state = 'running'
                 self.active = pin
                 self.status['hostPaused'] = False
@@ -87,6 +94,22 @@ class Docker:
             return ''
         if argv[1] == 'image':
             return 'linux/amd64'
+        if argv[1] == 'run' and 'turn_state_handoff' in argv[-1]:
+            assert self.state == 'exited'
+            assert argv[argv.index('--user') + 1] == '12001:12002'
+            tool_image = argv[argv.index('--entrypoint=/usr/bin/sqlite3') + 1]
+            self.handoff_images.append(tool_image)
+            if tool_image == self.failed_handoff_image:
+                raise ctl.Failed('synthetic broken SQLite helper')
+            mount = argv[argv.index('--mount') + 1]
+            if '-readonly' in argv:
+                assert mount.endswith(',readonly')
+                return str(int(self.handoff))
+            assert not mount.endswith(',readonly')
+            assert argv[-1] == 'DROP TABLE IF EXISTS turn_state_handoff;'
+            self.steps.append('clear-turn-state-handoff')
+            self.handoff = False
+            return ''
         if '-readonly' in argv:
             assert 'accountForModel' in argv[-1] and 'model_directory_routes' in argv[-1]
             if argv[1] == 'run':
@@ -146,6 +169,7 @@ class Docker:
             if self.fail == 'stop':
                 raise ctl.Failed('stop was not acknowledged')
             self.state = 'exited'
+            self.handoff = self.save_handoff
             return ''
         raise AssertionError(argv)
 
@@ -195,6 +219,10 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.docker.active, OLD)
         self.assertEqual((self.root / '.env').read_bytes(), self.raw)
         self.assertEqual(self.docker.steps.count('--verify-backup'), 2)
+        self.assertEqual(self.docker.steps.count('clear-turn-state-handoff'), 1)
+        self.assertLess(max(i for i, step in enumerate(self.docker.steps) if step == '--verify-backup'),
+                        self.docker.steps.index('clear-turn-state-handoff'))
+        self.assertLess(self.docker.steps.index('clear-turn-state-handoff'), self.docker.steps.index('old'))
         self.assertNotIn('synthetic-private', self.out.getvalue() + (self.root / ctl.LAST).read_text())
         self.assertFalse((self.root / ctl.PENDING).exists())
 
@@ -208,8 +236,36 @@ class Flow(unittest.TestCase):
                 self.assertEqual(self.docker.steps[-1], 'old')
                 self.assertEqual(self.docker.steps.count('new'), int(operation == 'ready'))
                 self.assertEqual(self.docker.steps.count('stop'), 1 + int(operation == 'ready'))
+                self.assertEqual(self.docker.steps.count('clear-turn-state-handoff'),
+                                 int(operation in ('--check-config', 'ready')))
                 self.assertEqual((self.root / '.env').read_bytes(), self.raw)
                 self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_automatic_recovery_uses_verified_image_and_skips_absent_handoff(self):
+        for present in (False, True):
+            with self.subTest(handoff_present=present):
+                self.docker = Docker(self.root)
+                self.docker.save_handoff = present
+                self.docker.fail = '--check-config'
+                self.docker.failed_handoff_image = NEW
+                with self.assertRaisesRegex(ctl.Refused, '已切回原镜像并确认就绪'):
+                    self.apply()
+                self.assertEqual(self.docker.active, OLD)
+                self.assertEqual(self.docker.state, 'running')
+                self.assertEqual(self.docker.handoff_images, [OLD] * (1 + int(present)))
+                self.assertEqual(self.docker.steps.count('clear-turn-state-handoff'), int(present))
+                self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_failed_rollback_backup_preserves_handoff_for_current_image(self):
+        self.apply()
+        self.docker.steps.clear()
+        self.docker.fail = '--verify-backup'
+        with self.assertRaisesRegex(ctl.Refused, '原镜像已重新就绪'):
+            self.apply(action='rollback', image=None)
+        self.assertEqual(self.docker.active, NEW)
+        self.assertEqual(self.docker.state, 'running')
+        self.assertEqual(self.docker.handoff_images, [])
+        self.assertTrue(self.docker.handoff_on_start[-1])
 
     def test_automatic_pulls_refused_before_touching_the_running_gateway(self):
         self.docker.fail = 'auto-pull'

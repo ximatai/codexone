@@ -10,7 +10,9 @@ pub use routing::{
     Candidate, Preview, PreviewCandidate, ResetRank, RoutingPolicy, Selection, admit, preview,
     resolve_affinity, resolve_hint,
 };
-pub use session::{SessionAffinity, SessionLabel, TurnStateOwners};
+pub use session::{
+    SessionAffinity, SessionLabel, TurnStateHandoff, TurnStateOwners, TurnStateProblem,
+};
 pub use waiters::PacingWaiters;
 
 use std::{fmt, time::Duration};
@@ -29,7 +31,6 @@ pub enum Error {
     Cooldown { retry_after_seconds: u64 },
     Capacity,
     Closed,
-    ContinuationOwnerUnavailable,
 }
 
 impl fmt::Display for Error {

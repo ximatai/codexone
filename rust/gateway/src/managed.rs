@@ -10,7 +10,7 @@ use codexone_execution::{
     AccountCredentialRecord, AccountDispatch, AccountDispatchSnapshot, AccountIdentity,
     AuthenticatedKey, Execution, ExecutionError, ExecutionService, GovernanceWork,
     ManagedAdmissionRequest, ObjectBinding, PoolRouting, PreparedPool, SessionAffinity,
-    SessionLabel, StaticAdmissionRequest, TurnStateOwners,
+    SessionLabel, StaticAdmissionRequest, TurnStateOwners, TurnStateProblem,
 };
 use codexone_governance::{
     self as governance, AccountRuntime, Authorizations, Governance, GovernanceApi, KeyOptions,
@@ -28,6 +28,9 @@ use crate::{
     headers,
     quota::{Jobs, ResponsesPriming, Worker},
 };
+
+mod turn_handoff;
+pub(crate) use turn_handoff::take_turn_handoff;
 
 const SUBSCRIPTION_BASE: &str = "https://chatgpt.com/backend-api/codex";
 
@@ -518,8 +521,9 @@ impl Pool {
         let required = affinity
             .as_ref()
             .and_then(|affinity| affinity.turn_state)
-            .map(|token| self.turn_states.owner(key_id, token, Monotonic::now()))
+            .map(|token| self.turn_owner(key_id, token))
             .transpose()?;
+        let has_required_owner = required.is_some();
         let operation = async {
             let preferred = if let Some(affinity) = &affinity
                 && !affinity.hints.is_empty()
@@ -552,7 +556,13 @@ impl Pool {
                 .admit_pool(request.clone(), || async {
                     self.prepare(execution, &request, &routing).await
                 })
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    ExecutionError::AccountUnavailable if has_required_owner => {
+                        ExecutionError::ContinuationAccountUnavailable
+                    }
+                    other => other,
+                })?;
             let owner = &result.0.admission().owner;
             self.sessions.observe(
                 key_id,
@@ -639,7 +649,7 @@ impl Pool {
         let required = headers
             .get("x-codex-turn-state")
             .and_then(|value| value.to_str().ok())
-            .map(|token| self.turn_states.owner(key.id(), token, Monotonic::now()))
+            .map(|token| self.turn_owner(key.id(), token))
             .transpose()?;
         let preferred =
             self.sessions
@@ -665,7 +675,13 @@ impl Pool {
                 required.is_some(),
                 move |identity| health.remaining(route, identity),
             )
-            .await?;
+            .await
+            .map_err(|error| match error {
+                ExecutionError::AccountUnavailable if required.is_some() => {
+                    ExecutionError::ContinuationAccountUnavailable
+                }
+                other => other,
+            })?;
         Ok((account, headers.swap_remove(index)))
     }
 
@@ -682,6 +698,15 @@ impl Pool {
     pub fn observe_turn_token(&self, key: &str, owner: &AccountIdentity, token: &str) {
         self.turn_states
             .observe(key, token, owner, Monotonic::now());
+    }
+
+    fn turn_owner(&self, key: &str, token: &str) -> codexone_execution::Result<AccountIdentity> {
+        self.turn_states
+            .owner(key, token, Monotonic::now())
+            .map_err(|problem| match problem {
+                TurnStateProblem::Invalid => ExecutionError::InvalidCommand,
+                other => ExecutionError::ContinuationState(other),
+            })
     }
 }
 

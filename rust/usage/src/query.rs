@@ -70,6 +70,10 @@ pub fn rejection_stage(reason: &str) -> Option<&'static str> {
         | "account_refresh_capacity"
         | "account_state_changed"
         | "account_refresh_unavailable"
+        | "continuation_state_unknown"
+        | "continuation_state_expired"
+        | "continuation_state_conflict"
+        | "continuation_account_unavailable"
         | "continuation_owner_unavailable" => "routing",
         "backend_parameter_max_output_tokens"
         | "backend_parameter_temperature"

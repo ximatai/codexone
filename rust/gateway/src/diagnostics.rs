@@ -299,7 +299,7 @@ impl Rejection {
             "account_unavailable" => ("account_unavailable", Some("account_dispatch_unavailable")),
             "continuation_owner_unavailable" => (
                 "account_unavailable",
-                Some("continuation_owner_unavailable"),
+                error.detail.or(Some("continuation_owner_unavailable")),
             ),
             "maintenance_required" => ("account_unavailable", None),
             "storage_pressure" => ("storage_unavailable", None),

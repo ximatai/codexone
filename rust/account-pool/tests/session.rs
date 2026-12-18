@@ -6,6 +6,7 @@ use std::{
 
 use codexone_account_pool::{
     Error, Identity, PacingWaiters, SessionAffinity, SessionLabel, TurnStateOwners,
+    TurnStateProblem,
 };
 
 fn account(id: &str) -> Identity {
@@ -45,14 +46,14 @@ fn turn_state_ownership_is_bounded_key_scoped_and_fails_closed_on_collision() {
     states.observe("key-a", "shared", &a, now);
     assert_eq!(
         states.owner("key-b", "shared", now),
-        Err(Error::ContinuationOwnerUnavailable)
+        Err(TurnStateProblem::Unknown)
     );
     assert_eq!(states.owner("key-a", "shared", now), Ok(a.clone()));
     states.observe("key-a", "shared", &b, now);
     states.observe("key-a", "shared", &a, now);
     assert_eq!(
         states.owner("key-a", "shared", now),
-        Err(Error::ContinuationOwnerUnavailable)
+        Err(TurnStateProblem::Conflict)
     );
     for label in 0..1024 {
         states.observe(
@@ -70,6 +71,41 @@ fn turn_state_ownership_is_bounded_key_scoped_and_fails_closed_on_collision() {
     assert_eq!(
         states.owner("key-a", "shared", now + Duration::from_secs(1)),
         Ok(b)
+    );
+}
+
+#[test]
+fn turn_state_handoff_preserves_long_idle_turns_and_conflicts() {
+    let states = TurnStateOwners::default();
+    let now = Instant::now();
+    let a = account("a");
+    states.observe("key-a", "active", &a, now);
+    states.observe("key-a", "idle", &a, now);
+    states.observe("key-a", "conflict", &a, now);
+    states.observe("key-a", "conflict", &account("b"), now);
+    let new = TurnStateOwners::default();
+    let restarted = now + Duration::from_secs(30);
+    new.restore(states.handoff(now), 30, restarted);
+
+    assert_eq!(
+        new.owner("key-b", "active", restarted),
+        Err(TurnStateProblem::Unknown)
+    );
+    assert_eq!(
+        new.owner("key-a", "active", now + Duration::from_secs(7200)),
+        Ok(a.clone())
+    );
+    assert_eq!(
+        new.owner("key-a", "conflict", restarted),
+        Err(TurnStateProblem::Conflict)
+    );
+    assert_eq!(
+        new.owner("key-a", "idle", now + Duration::from_secs(14400)),
+        Err(TurnStateProblem::Expired)
+    );
+    assert_eq!(
+        new.owner("key-a", "active", now + Duration::from_secs(14400)),
+        Ok(a)
     );
 }
 

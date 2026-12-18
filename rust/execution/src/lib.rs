@@ -12,7 +12,8 @@ mod static_identity;
 mod worker;
 
 pub use codexone_account_pool::{
-    Identity as AccountIdentity, ModelListings, SessionAffinity, SessionLabel, TurnStateOwners,
+    Identity as AccountIdentity, ModelListings, SessionAffinity, SessionLabel, TurnStateHandoff,
+    TurnStateOwners, TurnStateProblem,
 };
 pub use model::*;
 pub use static_identity::{
@@ -20,8 +21,8 @@ pub use static_identity::{
     StaticIdentityConfig,
 };
 pub use worker::{
-    AccountConnection, ControlAccount, DrainOwner, DrainStatus, Execution, ExecutionService,
-    ExecutionStatus, FirstEventObserver, GovernanceWork, Options,
+    AccountConnection, ControlAccount, DrainOwner, DrainStatus, DrainedDatabase, Execution,
+    ExecutionService, ExecutionStatus, FirstEventObserver, GovernanceWork, Options,
 };
 
 use std::{error::Error, fmt};
@@ -38,6 +39,8 @@ pub enum ExecutionError {
     AccountConcurrency,
     AccountCooldown { retry_after_seconds: u64 },
     ContinuationOwnerUnavailable,
+    ContinuationAccountUnavailable,
+    ContinuationState(TurnStateProblem),
     KeyLimit,
     UnknownObject,
     AmbiguousObject,
@@ -106,7 +109,6 @@ impl From<codexone_account_pool::Error> for ExecutionError {
             },
             Error::Capacity => Self::Capacity,
             Error::Closed => Self::Closed,
-            Error::ContinuationOwnerUnavailable => Self::ContinuationOwnerUnavailable,
         }
     }
 }
