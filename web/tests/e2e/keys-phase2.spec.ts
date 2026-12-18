@@ -133,7 +133,24 @@ test("desktop sidebar collapses across pages and reloads without hiding mobile d
   const keys = sidebar.getByRole("link", { name: "访问密钥", exact: true });
   const collapse = sidebar.getByRole("button", { name: "收起侧栏" });
   const expand = sidebar.getByRole("button", { name: "展开侧栏" });
+  const github = sidebar.getByRole("link", {
+    name: "在新标签页打开 CodexOne 的 GitHub 仓库",
+  });
+  await github.hover();
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  const hoverStyle = await github.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      "background-color": style.backgroundColor,
+      width: style.width,
+      height: style.height,
+    };
+  });
+  expect(hoverStyle["background-color"]).not.toBe("rgba(0, 0, 0, 0)");
+  await collapse.hover();
+  for (const [property, value] of Object.entries(hoverStyle)) {
+    await expect(collapse).toHaveCSS(property, value);
+  }
   await collapse.focus();
   await collapse.press("Enter");
   await expect(expand).toHaveAttribute("aria-expanded", "false");
