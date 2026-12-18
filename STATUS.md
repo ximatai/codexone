@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.73](https://github.com/ximatai/codexone/releases/tag/v1.26.73)**（2026-12-18），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.74](https://github.com/ximatai/codexone/releases/tag/v1.26.74)**（2026-12-18），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.74 可在正常停机后交接近期已验证的续接来源，将空闲期限延长到四小时，并细分续接拒绝原因。首次从旧版升级仍无法交接旧进程中的续接状态。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.74)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50301326821)和[升级指南](docs/guide/backup-upgrade.md)。
 
 v1.26.73 将内置兼容版本更新到 Codex CLI 0.179.0，并统一桌面侧栏底部两个按钮的悬停区域。已在 macOS arm64 和 Linux amd64 用官方 CLI 检查合成工具轮、压缩续接、连接复用及月度费用。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.73)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50257170391)和[接入指南](docs/guide/client-setup.md)。
 
