@@ -5,16 +5,16 @@ from contextlib import nullcontext
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import sqlite3
-import subprocess
 import tempfile
 import threading
 
 from client_ws_edge import observe_edge
 from trial_provider import TEXT, response_events
-from verify_default_client import MODEL, ObservedTrial, TrialServer, app_server, declarations, finished_turn, start_turn
+from verify_default_client import MODEL, ObservedTrial, TrialServer, app_server, client_version, declarations, finished_turn, start_turn
 from verify_protocol import TOKEN, start, stop
 
 
@@ -197,7 +197,7 @@ enabled = false
 [feedback]
 enabled = false
 ''')
-                    environment = dict(PATH=os.defpath, CODEX_HOME=str(home),
+                    environment = dict(PATH=os.defpath, HOME=str(home), CODEX_HOME=str(home),
                                        SYNTHETIC_CLIENT_KEY=TOKEN, OTEL_SDK_DISABLED='true')
                     if args.scenario == 'prewarm-drop':
                         expected = prewarm_recovery(args.codex, work, environment, provider)
@@ -238,7 +238,10 @@ def main():
     parser.add_argument('--expected-version', required=True)
     parser.add_argument('--scenario', choices=['prewarm-drop', 'late-interrupt', *INCOMPLETE_SCENARIOS], required=True)
     args = parser.parse_args()
-    version = subprocess.check_output([args.codex, '--version'], text=True, timeout=10).strip().split()[-1]
+    codex = shutil.which(args.codex)
+    assert codex, 'An explicit fixed-version client is required; never silently skip'
+    args.codex = str(Path(codex).resolve())
+    version = client_version(args.codex)
     assert version == args.expected_version, 'Client version differs from the acceptance version'
     run(args)
 

@@ -18,6 +18,12 @@
 
 - GIF 工具参数受客户端门控。使用启用 GIF 的客户端分别验收原生生成和参考图编辑，检查实际格式。客户端附件存储可能返回文件引用，出现兼容问题时再核对文件归属和访问范围。 [GIF 请求源码](https://github.com/openai/codex/blob/1f1f6ebb6c156d5ab1d4745155f340b897b24f02/codex-rs/codex-api/src/images.rs) · [稳定版图片工具](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/ext/image-generation/src/tool.rs#L266)
 
+## CLI 0.179.0 验收
+
+2026-12-18 在 macOS arm64 使用[官方 CLI](https://github.com/openai/codex/releases/tag/rust-v0.179.0)和回环合成上游完成 31 项检查。内置目录和显式目录均覆盖 HTTP、HTTP→WebSocket 桥接、原生 WebSocket 的文本三轮、工具往返和流式压缩后续接。握手失败后的工具往返和同一会话文本续轮均回退 HTTP。合成 Astra 在 HTTP 与原生 WebSocket 上使用 Persistent 时发送 `disabled`，使用 Ultra 时发送 `max`。月费接口验证有、无参考预算，并核对未新建准入或调用上游。连续性检查覆盖预热后断线、迟到的中断，以及带和不带用量的不完整终态。
+
+0.179.0 [按轮复用 HTTP 连接池](https://github.com/openai/codex/pull/68026)，并在 [SSE 完成后短暂读取分块终止符](https://github.com/openai/codex/pull/68027)。默认目录的合成工具轮中，直连 HTTP 和 HTTP→WebSocket 桥接均观察到两次请求使用同一个 HTTP/1.1 socket，两次响应都带 `[DONE]` 和零长度终止块。复验命令、制品 SHA-256 和覆盖范围见[验收记录](../changes/cli-179/tasks.md)。
+
 ## CLI 0.178.0 验收
 
 2026-12-16 使用[官方 CLI](https://github.com/openai/codex/releases/tag/rust-v0.178.0) 和合成回环上游。macOS arm64 覆盖内置目录与显式目录的三种传输、文本续轮、工具、压缩、握手回退、Persistent 与 Ultra，以及预热后断线、迟到的中断和不完整响应。核对客户端实际发送的预热与网关派发顺序，单独验证需要预热的场景。Linux arm64 容器也验证了内置目录、显式文本、回退和连续性。容器不允许为 `exec_command` 创建用户命名空间，显式目录的该项工具和压缩链路在 macOS 验证。

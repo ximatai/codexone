@@ -21,6 +21,10 @@ from verify_websocket import dial, receive, send
 
 MODEL = 'synthetic-codex'
 PRIVATE_ORG = 'org-SyntheticPrivateOrg42'
+SEARCH_RESULT_TOOL = dict(
+    type='namespace', name='mcp__synthetic', description='synthetic server',
+    tools=[dict(type='function', name='read', description='y' * 50000, parameters=dict(type='object'),
+                defer_loading=True)])
 TOOLS = [
     dict(type='function', name='exec_command', description='x' * 40000, strict=False,
          parameters=dict(type='object', properties=dict(cmd=dict(type='string')), required=['cmd'])),
@@ -28,9 +32,7 @@ TOOLS = [
          format=dict(type='grammar', syntax='lark', definition='start: /.+/')),
     dict(type='web_search', external_web_access=False),
     dict(type='tool_search', execution='client', description='synthetic', parameters=dict(type='object')),
-    dict(type='namespace', name='mcp__synthetic', description='synthetic server',
-         tools=[dict(type='function', name='read', description='y' * 50000, parameters=dict(type='object'),
-                     defer_loading=True)]),
+    SEARCH_RESULT_TOOL,
 ]
 
 
@@ -51,9 +53,10 @@ def history():
              action=dict(type='search', query='synthetic')),
         dict(type='local_shell_call', id='lsh_history', call_id='call_shell', status='completed',
              action=dict(type='exec', command=['true'])),
-        dict(type='tool_search_call', id='ts_history', call_id='call_search', execution='client',
-             arguments=dict(query='synthetic')),
-        dict(type='tool_search_output', call_id='call_search', status='completed', execution='client', tools=[]),
+        dict(type='tool_search_call', id='ts_history', call_id='call_search', status='completed',
+             execution='client', arguments=dict(query='synthetic')),
+        dict(type='tool_search_output', id='tso_history', call_id='call_search', status='completed',
+             execution='client', tools=[SEARCH_RESULT_TOOL]),
         dict(type='message', role='assistant', phase='commentary', encrypted_content='synthetic-message-cipher',
              content=[dict(type='output_text', text='synthetic', annotations=[
                  dict(type='url_citation', url='https://example.invalid', title='t', start_index=0, end_index=1)])]),
@@ -178,6 +181,9 @@ def check_forwarded(provider, sent):
     assert received['tools'] == sent['tools']
     assert len(received['input']) == len(sent['input'])
     assert [i.get('type') for i in received['input']] == [i.get('type') for i in sent['input']]
+    for item_type in ('tool_search_call', 'tool_search_output'):
+        assert [i for i in received['input'] if i['type'] == item_type] == [
+            i for i in sent['input'] if i['type'] == item_type]
     for key in ['include', 'prompt_cache_key', 'text', 'reasoning', 'service_tier', 'tool_choice']:
         assert received[key] == sent[key], key
 
@@ -235,12 +241,14 @@ def main():
                                      output='synthetic result')]
                             status, body = connect(ports['data'], 'POST', '/v1/responses', follow)
                             assert status == 200 and len([e for e in sse(body) if e.get('type') == 'response.completed']) == 1
+                            check_forwarded(provider, follow)
                             status, body = connect(ports['data'], 'POST', '/v1/responses', request(stream=False))
                             assert status == 200 and json.loads(body)['output'][1]['type'] == 'web_search_call', body[:400]
                             count = 3
                             if transport == 'websocket':
                                 with dial(ports['data']) as client:
-                                    first = native_turn(client, request())
+                                    first = native_turn(client, sent)
+                                    check_forwarded(provider, sent)
                                     assert first[0]['type'] == 'response.metadata'
                                     response = expect_success(first)
                                     second = native_turn(client, dict(model=MODEL, previous_response_id=response['id'],

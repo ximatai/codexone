@@ -2,6 +2,10 @@
 
 记录公开版本中对使用者有影响的变化。
 
+## 未发布
+
+- 模型发现和普通请求的内置兼容版本更新到 Codex CLI 0.179.0。已用官方 macOS arm64 CLI 验证目录、工具和压缩续接、HTTP SSE 轮内连接复用、WebSocket 和月度费用。见[客户端协议跟踪](docs/development/client-protocol-watch.md)。
+
 ## 1.26.72（2026-12-17）
 
 ### 升级注意

@@ -54,7 +54,9 @@ Rust 按 Cargo crate 运行单元和集成测试，网关还包含托管进程�
 
 默认客户端候选出口通过verify.sh的显式--client入口提供固定客户端路径及版本，缺少客户端或版本不符必须失败；不能以普通后端CI通过代替。脚本新建私有CODEX_HOME/空工作区、loopback合成身份及实际trial_provider序列化，分别验证默认内置目录/显式受信目录、文本三轮/工具往返/压缩续接与三种传输；断言客户端完成、实际传输无回退、上游次数与持久账本。普通文本三轮还检查持久化的 `exec` 分类、点分数字版本和 HTTP、桥接、原生 WS 入口是否与实际客户端一致。默认路径通过--require-lite要求实际覆盖Lite工具包（可在WS预热中出现）。仅未支持web_search显式关闭，压缩场景显式降低阈值；不读取个人登录或修改个人配置。这是固定CLI合成兼容证据，不能替代Desktop UI或真实提供者。
 
-在固定版本的 `--client` 命令后单独加 `--scenario spend`，用真实 CLI 的 `account/rateLimits/read` 验证托管 Key 通过 `usage_url` 读取当月估算。分别设置参考预算、取消预算，两次都核对美元、金额、剩余比例和触顶状态。断言未开启对话、合成提供者调用数和准入记录均为零。该项需要支持此接口的客户端，已验证 0.178.0。
+在固定版本的 `--client` 命令后单独加 `--scenario spend`，用真实 CLI 的 `account/rateLimits/read` 验证托管 Key 通过 `usage_url` 读取当月估算。分别设置参考预算、取消预算，两次都核对美元、金额、剩余比例和触顶状态。断言未开启对话、合成提供者调用数和准入记录均为零。该项需要支持此接口的客户端，已验证 0.178.0 与 0.179.0。
+
+用 CLI 0.179.0 或支持轮内 HTTP 连接池复用的固定客户端，运行 `verify_default_client.py` 时加 `--scenario tools --catalog default --check-http-reuse`，分别指定 `--transport http` 和 `--transport bridge`。回环观察端逐字节转发网关响应，并核对同一个 HTTP/1.1 socket 承载两次生成请求，每次响应都有 `[DONE]` 和零长度终止块。
 
 原生 WebSocket 执行通过回环观察端逐轮记录 `response.create` 是否预热，逐项对照合成上游实际收到的次序和数量。[CLI 0.178.0 的预热](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/client.rs#L17-L27) 按启动时机尽力完成。每个独立 exec 进程可以不预热，或在第一条实际请求前发送一次 `generate=false`。普通生成、工具往返和压缩仍分别要求一、二和三条非预热请求。缺失、额外或错序预热均失败。需要预热的四项连续性测试会等待合成上游完成预热再提交首轮，10 秒未观察到即失败。
 

@@ -212,7 +212,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 管理目录的 `active` 项返回 `inputMicrosPerMillion` 和 `outputMicrosPerMillion`。管理员可通过 `PUT /api/models/rates` 提交 `model`、`revision` 和这两项费率。两项均为 0 到 500,000,000 的整数微美元／百万 Token。界面以美元／百万 Token 展示和编辑，最多六位小数。提交复用目录 revision 和事务内的并发检查，冲突返回 409，管理员重新核对后可提交。写入即时生效，模型保持启用，路由、权限、推理设置及模型资料保留。目录随核心库持久化，无 schema 变更。
 
-账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.178.0，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
+账号模型候选发现的 client_version 与 User-Agent 使用网关编译内置的发现兼容版本 0.179.0，显式 clientFingerprint.version 优先。省略时独立于已加载模型 profile 的来源版本，避免旧快照缩小上游返回的候选集合。发现请求不在线查询或自动推断新版本。启用新模型仍通过目录审核流程完成。
 
 模型目录 active 和 retired 项返回 `routeAccounts`。空数组表示按账号池策略自动调度，单选时兼容字段 `account` 返回固定账号，多选时仅在指定集合内调度，不按数组顺序排序。`PUT /api/models/scope` 接受 model、revision、routeAccounts，已停用模型也可编辑。数组最多 64 个互异的已有账号，允许保留不可用账号。事务检查目录修订和账号存在性，保存目录、路由与档位后发布内存快照。自动范围没有发现记录门槛，不保证上游可调用。账号页按当前账号状态、并发、认证和模型冷却提示停用影响，不代替模拟与实际准入。
 
