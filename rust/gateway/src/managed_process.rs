@@ -392,18 +392,67 @@ fn durable_pool_and_governance() {
             .contains("\r\nx-codex-turn-state: state-first"),
         "{headers}"
     );
-    let (status, second) = request(
-        data,
-        "POST",
-        "/v1/responses",
-        Some(key),
-        Some(json!({
-            "model": "synth-text",
-            "input": "metadata-continuation",
-            "client_metadata": {"x-codex-turn-state": "state-later"}
-        })),
-    );
+    let continuation = json!({
+        "model": "synth-text",
+        "input": "metadata-continuation",
+        "client_metadata": {"x-codex-turn-state": "state-later"}
+    });
+    let submit = |port, body| {
+        request(
+            port,
+            "POST",
+            "/backend-api/codex/responses",
+            Some(key),
+            Some(body),
+        )
+    };
+    let (status, second) = submit(data, continuation.clone());
     assert_eq!(status, 200, "{second}");
+
+    // Preserve the known owner across an orderly stop of the gateway.
+    process.terminate();
+    let (mut process, data, admin) = launch(root, port);
+    let (status, continued) = submit(data, continuation.clone());
+    assert_eq!(status, 200, "{continued}");
+    let mut unknown = continuation.clone();
+    unknown["client_metadata"]["x-codex-turn-state"] = json!("never-observed");
+    let (status, refused) = submit(data, unknown);
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["error"]["code"], "continuation_owner_unavailable");
+    {
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let id = refused["error"]["request_id"].as_str().unwrap();
+        let (reason, dispatched): (String, bool) = db
+            .query_row(
+                "SELECT reason, EXISTS(SELECT 1 FROM attempts WHERE request_id=?1)
+                 FROM request_diagnostics WHERE request_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(reason, "continuation_state_unknown");
+        assert!(!dispatched);
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='turn_state_handoff'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    mode(admin, "disabled", revision);
+    let (status, refused) = submit(data, continuation);
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["error"]["code"], "continuation_owner_unavailable");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("once the account is available")
+    );
 
     let (status, revoked) = request(
         admin,
@@ -426,6 +475,7 @@ fn durable_pool_and_governance() {
         [
             "account-a",
             "account-a",
+            "account-b",
             "account-b",
             "account-b",
             "account-b",
@@ -483,13 +533,14 @@ fn durable_pool_and_governance() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
     for (index, (account, ledger_key, state, usage, outcome)) in rows.iter().enumerate() {
         assert_eq!(
             account,
             [
                 "account-a",
                 "account-a",
+                "account-b",
                 "account-b",
                 "account-b",
                 "account-b",
@@ -1070,6 +1121,30 @@ fn websocket_pool_keeps_connection_owner_and_force_stops_active_and_idle_work() 
     assert!(event.get("headers").is_none(), "{event}");
     drop(unavailable);
 
+    process.terminate();
+    let (mut process, data, _) = launch(root, port);
+    for state in ["state-late-ws", "state-account-b"] {
+        let (status, refused) = request(
+            data,
+            "POST",
+            "/backend-api/codex/responses",
+            Some(key),
+            Some(json!({
+                "model": "synth-text",
+                "input": "synthetic-restart",
+                "client_metadata": {"x-codex-turn-state": state}
+            })),
+        );
+        assert_eq!(status, 503, "{refused}");
+        assert_eq!(refused["error"]["code"], "continuation_owner_unavailable");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("once the account is available"),
+            "{refused}"
+        );
+    }
     process.terminate();
     stop.send(()).unwrap();
     worker.join().unwrap();

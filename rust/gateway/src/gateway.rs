@@ -264,12 +264,15 @@ async fn run_configured(
         .transpose()
         .map_err(|_| Service)?
         .flatten();
-    let (execution, mut usage, backup) = match runtime.data_directory {
+    let (execution, mut usage, backup, turn_handoff) = match runtime.data_directory {
         Some(directory) => {
-            let database =
-                tokio::task::spawn_blocking(move || initialize_store(&directory, static_identity))
-                    .await
-                    .map_err(|_| Service)??;
+            let (database, turn_handoff) = tokio::task::spawn_blocking(move || {
+                let mut database = initialize_store(&directory, static_identity)?;
+                let handoff = managed::take_turn_handoff(&mut database).map_err(|_| Service)?;
+                Ok::<_, StartupError>((database, handoff))
+            })
+            .await
+            .map_err(|_| Service)??;
             let path = database.path().to_owned();
             let backup = runtime
                 .backup_directory
@@ -316,9 +319,9 @@ async fn run_configured(
             } else {
                 None
             };
-            (Some(service), usage, backup)
+            (Some(service), usage, backup, turn_handoff)
         }
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
     if let Some((usage, backup)) = usage.as_mut().zip(backup.as_ref()) {
         usage.attach_backup(backup.status.clone());
@@ -343,6 +346,9 @@ async fn run_configured(
     let pool = if let Some(pool_config) = pool_config {
         let execution = execution.as_ref().ok_or(Service)?;
         let pool = pool.ok_or(Service)?;
+        if let Some((records, saved)) = turn_handoff {
+            pool.restore_turn_handoff(records, saved);
+        }
         pool.open_directory(execution, &pool_config)
             .await
             .map_err(|_| Service)?;
@@ -527,20 +533,29 @@ async fn run_configured(
         failed |= usage.usage.close().await.is_err();
     }
     if let Some(execution) = &app.execution {
-        let drained = match time::timeout(Duration::from_secs(3), async {
+        let handoff_pool = app.pool.as_ref().filter(|_| !failed);
+        match time::timeout(Duration::from_secs(3), async {
             let checkpoint = execution.maintain_storage().await;
-            let stopped = execution.shutdown().await;
+            let stopped = if checkpoint.is_ok() && handoff_pool.is_some() {
+                execution.shutdown_for_handoff().await
+            } else {
+                execution.shutdown().await.map(|()| None)
+            };
             checkpoint.and(stopped)
         })
         .await
         {
-            Ok(result) => result.is_ok(),
+            Ok(Ok(database)) => {
+                if let Some((pool, database)) = handoff_pool.zip(database) {
+                    pool.save_turn_handoff(database).await;
+                }
+            }
+            Ok(Err(_)) => failed = true,
             Err(_) => {
                 let _ = time::timeout(Duration::from_secs(1), execution.force_shutdown()).await;
-                false
+                failed = true;
             }
-        };
-        failed |= !drained;
+        }
     }
     if failed { Err(Service) } else { Ok(()) }
 }

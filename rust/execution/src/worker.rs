@@ -146,6 +146,7 @@ struct Gate {
     admin_paused: bool,
     host_paused: bool,
     sender: Option<SyncSender<Job>>,
+    shutdown_database: Option<oneshot::Sender<DrainedDatabase>>,
     status: watch::Sender<ExecutionStatus>,
 }
 
@@ -293,6 +294,19 @@ struct Writer {
     health: Health,
 }
 
+/// The writer has drained its queue and transferred the database and its lock.
+pub struct DrainedDatabase {
+    db: Database,
+    reserve: StorageReserve,
+}
+
+impl DrainedDatabase {
+    pub fn optional_writer(&mut self) -> Result<&mut Database> {
+        self.reserve.check_optional()?;
+        Ok(&mut self.db)
+    }
+}
+
 impl Writer {
     fn open(db: Database, options: Options) -> Result<Self> {
         let reserve = StorageReserve::open(db.path())?;
@@ -407,6 +421,7 @@ impl ExecutionService {
                 admin_paused: false,
                 host_paused: false,
                 sender: Some(sender),
+                shutdown_database: None,
                 status: watch::Sender::new(ExecutionStatus::Accepting),
             }),
             regular: Arc::new(Semaphore::new(REGULAR_CAPACITY)),
@@ -426,12 +441,22 @@ impl ExecutionService {
         thread::Builder::new()
             .name("codexone-execution".into())
             .spawn(move || {
-                let _exit = exit;
+                let worker_exit = exit;
                 match open().and_then(|db| Writer::open(db, options)) {
                     Ok(mut writer) => {
                         if ready_tx.send(Ok(writer.reserve.monitor())).is_ok() {
                             for job in receiver {
                                 job(&mut writer);
+                            }
+                            let recipient = worker_exit
+                                .inner
+                                .upgrade()
+                                .and_then(|inner| inner.gate().shutdown_database.take());
+                            if let Some(recipient) = recipient {
+                                let _ = recipient.send(DrainedDatabase {
+                                    db: writer.db,
+                                    reserve: writer.reserve,
+                                });
                             }
                         }
                     }
@@ -602,6 +627,21 @@ impl ExecutionService {
     /// Stop admission, wait for leases to hand off and drain queued writes. Apply the runtime's
     /// shutdown deadline to this future, then call force_shutdown if the deadline elapses.
     pub async fn shutdown(&self) -> Result<()> {
+        self.drain_and_close(None).await
+    }
+
+    /// Finish critical execution writes and transfer the locked database for
+    /// independent optional work only after the writer has stopped.
+    pub async fn shutdown_for_handoff(&self) -> Result<Option<DrainedDatabase>> {
+        let (send, receive) = oneshot::channel();
+        self.drain_and_close(Some(send)).await?;
+        Ok(receive.await.ok())
+    }
+
+    async fn drain_and_close(
+        &self,
+        database: Option<oneshot::Sender<DrainedDatabase>>,
+    ) -> Result<()> {
         self.stop_admission();
         self.inner.pacing.close().await;
         let _all = self
@@ -611,20 +651,30 @@ impl ExecutionService {
             .acquire_many_owned(self.inner.capacity)
             .await
             .map_err(|_| Error::Closed)?;
-        self.force_shutdown().await
+        self.close_sender(database);
+        self.wait_for_writer().await
     }
 
     /// Stop accepting work and wait only for already queued writes. Unhanded intents are recovered
     /// on the next open. It is safe for the runtime to bound its wait for this future as well.
     pub async fn force_shutdown(&self) -> Result<()> {
-        {
-            let mut gate = self.inner.gate();
-            if gate.status() != ExecutionStatus::Failed {
-                gate.status.send_replace(ExecutionStatus::Closed);
-            }
-            gate.sender.take();
-        }
+        self.close_sender(None);
         self.inner.pacing.close().await;
+        self.wait_for_writer().await
+    }
+
+    fn close_sender(&self, database: Option<oneshot::Sender<DrainedDatabase>>) {
+        let mut gate = self.inner.gate();
+        if gate.status() != ExecutionStatus::Failed {
+            gate.status.send_replace(ExecutionStatus::Closed);
+            if gate.sender.is_some() {
+                gate.shutdown_database = database;
+            }
+        }
+        gate.sender.take();
+    }
+
+    async fn wait_for_writer(&self) -> Result<()> {
         let mut done = self.inner.done.clone();
         done.wait_for(|done| *done)
             .await

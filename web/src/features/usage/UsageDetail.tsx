@@ -79,6 +79,14 @@ const routingEvidence: Readonly<Record<string, string>> = {
     "当时没有可派发的账号。该记录没有保存各候选账号的排除原因。",
   continuation_owner_unavailable:
     "当时无法确认该续接状态所属的账号，未派发请求。",
+  continuation_state_unknown:
+    "网关找不到已验证的续接来源，未派发请求。请在新对话中继续。",
+  continuation_state_expired:
+    "续接状态已超过空闲期限，未派发请求。请在新对话中继续。",
+  continuation_state_conflict:
+    "续接状态与已知来源或请求的强绑定冲突，未派发请求。请在新对话中继续。",
+  continuation_account_unavailable:
+    "已确认续接所属账号，但当时无法使用该账号。账号恢复后可重试。",
   account_state_changed: "账号状态在准备派发期间发生变化。",
 };
 export function UsageDetail({

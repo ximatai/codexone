@@ -435,9 +435,20 @@ fn error_fields(
             "account_force_stopped" => {
                 "An administrator stopped this account while the request was in progress. The upstream execution result may be unknown."
             }
-            "continuation_owner_unavailable" => {
-                "Continuation source cannot be verified. The request was not dispatched."
-            }
+            "continuation_owner_unavailable" => match error.detail {
+                Some("continuation_account_unavailable") => {
+                    "The account required by this continuation is unavailable. The request was not dispatched. Try again once the account is available, or start a new conversation."
+                }
+                Some("continuation_state_expired") => {
+                    "The continuation state has expired. The request was not dispatched. Start a new conversation to continue."
+                }
+                Some("continuation_state_conflict") => {
+                    "The continuation conflicts with the required account. The request was not dispatched. Start a new conversation to continue."
+                }
+                _ => {
+                    "Continuation source cannot be verified. The request was not dispatched. Start a new conversation to continue."
+                }
+            },
             "unsupported_svg_model_selection" => {
                 "Choosing an SVG author model is not supported. Omit the svg object to use the image endpoint default. The request was not dispatched."
             }

@@ -307,10 +307,26 @@ class Installation:
                 self.stop(cid, new, started, args)
             else:
                 require(state in ('created', 'exited'), '目标容器状态不确定，停止回退。')
-        self.compatible_routes(old, new)
+        self.compatible_routes(old, old)
+        self.clear_turn_state_handoff(old)
         self.select(old.pin)
         self.start(old, args.timeout)
         self.finish()
+
+    def clear_turn_state_handoff(self, verified):
+        # The stopped installation may be handed to an older gateway which
+        # cannot consume snapshots. Do not let it leave one for a later upgrade.
+        tool = ('docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
+                '--cap-drop=ALL', '--security-opt=no-new-privileges', '--platform=linux/amd64',
+                '--user', self.gateway_user)
+        volume = 'type=volume,src=' + self.volumes['/var/lib/codexone'] + ',dst=/var/lib/codexone'
+        sqlite = ('--entrypoint=/usr/bin/sqlite3', verified.pin)
+        path = '/var/lib/codexone/core.sqlite'
+        exists = call(*tool, '--mount', volume + ',readonly', *sqlite, '-readonly', path,
+                      "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='turn_state_handoff');")
+        require(exists in ('0', '1'), '无法确认续接交接记录状态。')
+        if exists == '1':
+            call(*tool, '--mount', volume, *sqlite, path, 'DROP TABLE IF EXISTS turn_state_handoff;')
 
     def compatible_routes(self, target, current, cid=None):
         if target is None or target.groups:
@@ -353,9 +369,11 @@ class Installation:
             raise Refused('无法确认模型范围兼容，原镜像已重新就绪。') from None
         try:
             bundle = self.snapshot()
+            if args.action == 'rollback':
+                self.clear_turn_state_handoff(current)
         except Failed:
             self.start(current, args.timeout)
-            raise Refused('备份或校验失败，原镜像已重新就绪。') from None
+            raise Refused('维护准备、备份或校验失败，原镜像已重新就绪。') from None
         if target is None:
             self.start(current, args.timeout)
             print('原镜像已重新就绪。')

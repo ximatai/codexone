@@ -330,6 +330,7 @@ fn restore_with_barrier(
     )?;
     tx.execute_batch(
         "DELETE FROM bindings;
+         DROP TABLE IF EXISTS turn_state_handoff;
          UPDATE accounts SET authorization='requires_auth',refresh_intent=NULL;
          UPDATE account_reset_credits SET record_json=json_set(record_json,'$.settings.autoUseBeforeExpiry',json('false'));
          UPDATE account_quota_priming SET record_json=json_set(record_json,'$.settings.enabled',json('false'));",
@@ -497,6 +498,37 @@ mod tests {
     use codexone_storage::DatabaseError;
 
     #[test]
+    fn snapshot_restore_discards_the_one_shot_turn_state_handoff() {
+        let workspace = tempfile::tempdir().unwrap();
+        let source = workspace.path().join("core.sqlite");
+        let mut db = Database::open_or_create(&source).unwrap();
+        let tx = db.begin_immediate().unwrap();
+        Database::ensure_turn_state_handoff(&tx).unwrap();
+        tx.execute_batch(
+            "INSERT INTO turn_state_handoff VALUES(zeroblob(32), 'synthetic', 'synthetic', 3600, 1);",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        let bundle = workspace.path().join("bundle");
+        backup(&source, &bundle, None).unwrap();
+        let target = workspace.path().join("restored/core.sqlite");
+        restore(&bundle, &target, None, BusinessDay::new(0).unwrap()).unwrap();
+        let restored =
+            Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(
+            restored
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name='turn_state_handoff'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
     fn offline_backup_removes_its_bundle_when_snapshot_validation_fails() {
         let temporary = tempfile::tempdir().unwrap();
         let source = temporary.path().join("core.sqlite");
@@ -655,7 +687,15 @@ mod tests {
             restore(&bundle, &target, None, day),
             Err(Error::Conflict)
         ));
-        assert!(restore(&bundle, &scratch.path().join("clean/core.sqlite"), None, day).is_ok());
+        assert!(
+            restore(
+                &bundle,
+                &scratch.path().join("clean/core.sqlite"),
+                None,
+                day
+            )
+            .is_ok()
+        );
     }
 
     #[test]

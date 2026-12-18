@@ -43,6 +43,10 @@ export const rejectionLabels: Record<string, string> = {
   account_refresh_capacity: "刷新暂不可用",
   account_state_changed: "账号状态已变化",
   account_refresh_unavailable: "凭证刷新失败",
+  continuation_state_unknown: "找不到续接来源",
+  continuation_state_expired: "续接状态已过期",
+  continuation_state_conflict: "续接来源冲突",
+  continuation_account_unavailable: "续接所属账号不可用",
   continuation_owner_unavailable: "续接所属账号不可用",
 };
 

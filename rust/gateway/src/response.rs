@@ -157,7 +157,9 @@ impl From<execution::ExecutionError> for ResponseError {
             ExecutionError::AccountForceStopped => {
                 (503, "account_force_stopped", Failure::AccountUnavailable)
             }
-            ExecutionError::ContinuationOwnerUnavailable => (
+            ExecutionError::ContinuationOwnerUnavailable
+            | ExecutionError::ContinuationAccountUnavailable
+            | ExecutionError::ContinuationState(_) => (
                 503,
                 "continuation_owner_unavailable",
                 Failure::AccountUnavailable,
@@ -178,6 +180,18 @@ impl From<execution::ExecutionError> for ResponseError {
         };
         let protocol = ProtocolError::new(status, code);
         let protocol = match error {
+            ExecutionError::ContinuationState(problem) => protocol.with_detail(match problem {
+                execution::TurnStateProblem::Unknown => "continuation_state_unknown",
+                execution::TurnStateProblem::Expired => "continuation_state_expired",
+                execution::TurnStateProblem::Conflict => "continuation_state_conflict",
+                execution::TurnStateProblem::Invalid => "invalid_turn_state",
+            }),
+            ExecutionError::ContinuationOwnerUnavailable => {
+                protocol.with_detail("continuation_state_conflict")
+            }
+            ExecutionError::ContinuationAccountUnavailable => {
+                protocol.with_detail("continuation_account_unavailable")
+            }
             ExecutionError::AccountCooldown {
                 retry_after_seconds,
             } => protocol.with_retry_after_seconds(retry_after_seconds),

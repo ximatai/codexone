@@ -6,9 +6,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Identity, Result, valid_field};
+use crate::{Identity, valid_field};
 
 const TTL: Duration = Duration::from_secs(3600);
+const TURN_STATE_TTL: Duration = Duration::from_secs(4 * 3600);
 const CAPACITY: usize = 1024;
 type Hash = [u8; 32];
 
@@ -148,10 +149,32 @@ impl SessionAffinity {
 /// remains ambiguous until the entry expires. A token never grants object or draining access.
 #[derive(Default)]
 pub struct TurnStateOwners {
-    entries: Mutex<Entries<Option<Identity>>>,
+    entries: Mutex<HashMap<Hash, TurnStateEntry>>,
+}
+
+struct TurnStateEntry {
+    owner: Option<Identity>,
+    expires: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnStateProblem {
+    Invalid,
+    Unknown,
+    Expired,
+    Conflict,
+}
+
+/// One bounded digest and its owner, or a tombstone for a conflicting observation.
+pub struct TurnStateHandoff {
+    pub digest: Hash,
+    pub owner: Option<Identity>,
+    pub remaining_seconds: u64,
 }
 
 impl TurnStateOwners {
+    pub const CAPACITY: usize = CAPACITY;
+
     pub fn valid_token(token: &str) -> bool {
         !token.is_empty()
             && token.len() <= 8192
@@ -160,23 +183,27 @@ impl TurnStateOwners {
                 .all(|byte| byte == 9 || (byte >= 32 && byte != 127))
     }
 
-    pub fn owner(&self, key: &str, token: &str, now: Instant) -> Result<Identity> {
+    pub fn owner(
+        &self,
+        key: &str,
+        token: &str,
+        now: Instant,
+    ) -> std::result::Result<Identity, TurnStateProblem> {
         if !valid_field(key, 256) || !Self::valid_token(token) {
-            return Err(Error::InvalidCommand);
+            return Err(TurnStateProblem::Invalid);
         }
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        prune(&mut entries, now);
         let owner = entries
             .get_mut(&digest(key, None, token))
-            .ok_or(Error::ContinuationOwnerUnavailable)?;
-        let account = owner
-            .value
-            .clone()
-            .ok_or(Error::ContinuationOwnerUnavailable)?;
-        owner.observed = now;
+            .ok_or(TurnStateProblem::Unknown)?;
+        if owner.expires <= now {
+            return Err(TurnStateProblem::Expired);
+        }
+        let account = owner.owner.clone().ok_or(TurnStateProblem::Conflict)?;
+        owner.expires = now + TURN_STATE_TTL;
         Ok(account)
     }
 
@@ -188,15 +215,76 @@ impl TurnStateOwners {
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        prune(&mut entries, now);
         let hash = digest(key, None, token);
         if let Some(entry) = entries.get_mut(&hash) {
-            if entry.value.as_ref() != Some(account) {
-                entry.value = None;
+            if entry.expires <= now {
+                entry.owner = Some(account.clone());
+            } else if entry.owner.as_ref() != Some(account) {
+                entry.owner = None;
             }
-            entry.observed = now;
+            entry.expires = now + TURN_STATE_TTL;
         } else {
-            insert(&mut entries, hash, Some(account.clone()), now);
+            if entries.len() >= CAPACITY
+                && let Some(oldest) = entries
+                    .iter()
+                    .min_by_key(|(hash, entry)| (entry.expires, *hash))
+                    .map(|(&hash, _)| hash)
+            {
+                entries.remove(&oldest);
+            }
+            entries.insert(
+                hash,
+                TurnStateEntry {
+                    owner: Some(account.clone()),
+                    expires: now + TURN_STATE_TTL,
+                },
+            );
+        }
+    }
+
+    pub fn handoff(&self, now: Instant) -> Vec<TurnStateHandoff> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter_map(|(&digest, entry)| {
+                let remaining_seconds = entry.expires.checked_duration_since(now)?.as_secs();
+                (remaining_seconds != 0).then(|| TurnStateHandoff {
+                    digest,
+                    owner: entry.owner.clone(),
+                    remaining_seconds,
+                })
+            })
+            .collect()
+    }
+
+    pub fn restore(&self, records: Vec<TurnStateHandoff>, elapsed_seconds: u64, now: Instant) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !entries.is_empty() || records.len() > CAPACITY {
+            return;
+        }
+        for record in records {
+            if record.remaining_seconds > TURN_STATE_TTL.as_secs()
+                || record
+                    .owner
+                    .as_ref()
+                    .is_some_and(|identity| !identity.valid())
+            {
+                continue;
+            }
+            let remaining = record.remaining_seconds.saturating_sub(elapsed_seconds);
+            if remaining != 0 {
+                entries.insert(
+                    record.digest,
+                    TurnStateEntry {
+                        owner: record.owner,
+                        expires: now + Duration::from_secs(remaining),
+                    },
+                );
+            }
         }
     }
 }
