@@ -17,6 +17,14 @@
 ## 待验证的客户端变化
 
 - GIF 工具参数受客户端门控。使用启用 GIF 的客户端分别验收原生生成和参考图编辑，检查实际格式。客户端附件存储可能返回文件引用，出现兼容问题时再核对文件归属和访问范围。 [GIF 请求源码](https://github.com/openai/codex/blob/1f1f6ebb6c156d5ab1d4745155f340b897b24f02/codex-rs/codex-api/src/images.rs) · [稳定版图片工具](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/ext/image-generation/src/tool.rs#L266)
+- CLI 0.180 预发布版区分了 ChatGPT 账号分析与网关费用的命令入口。稳定版发布后复核 `/usage` 和 `/status`，再更新 Key 配置说明。 [上游变更](https://github.com/openai/codex/pull/69005)
+- CLIProxyAPI 与 Sub2API 已加入可选视频上传和 `video_read` 桥接。若后续需要接入，先确认文件访问归属、暂存容量、清理时机和按轮结算。 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/pull/9106) · [Sub2API](https://github.com/Wei-Shaw/sub2api/releases/tag/v0.2.30)
+
+## CLI 0.179.0 验收
+
+2026-12-18 在 macOS arm64 使用[官方 CLI](https://github.com/openai/codex/releases/tag/rust-v0.179.0)和回环合成上游完成 31 项检查。内置目录和显式目录均覆盖 HTTP、HTTP→WebSocket 桥接、原生 WebSocket 的文本三轮、工具往返和流式压缩后续接。握手失败后的工具往返和同一会话文本续轮均回退 HTTP。合成 Astra 在 HTTP 与原生 WebSocket 上使用 Persistent 时发送 `disabled`，使用 Ultra 时发送 `max`。月费接口验证有、无参考预算，并核对未新建准入或调用上游。连续性检查覆盖预热后断线、迟到的中断，以及带和不带用量的不完整终态。
+
+0.179.0 [按轮复用 HTTP 连接池](https://github.com/openai/codex/pull/68026)，并在 [SSE 完成后短暂读取分块终止符](https://github.com/openai/codex/pull/68027)。默认目录的合成工具轮中，直连 HTTP 和 HTTP→WebSocket 桥接均观察到两次请求使用同一个 HTTP/1.1 socket，两次响应都带 `[DONE]` 和零长度终止块。复验命令、制品 SHA-256 和覆盖范围见[验收记录](../changes/cli-179/tasks.md)。
 
 ## CLI 0.178.0 验收
 

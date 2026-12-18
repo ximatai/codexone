@@ -121,7 +121,7 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
               className={styles.sidebarToggle}
               variant="subtle"
               color="gray"
-              size="lg"
+              size={44}
               aria-label={toggleLabel}
               aria-controls="workspace-sidebar"
               aria-expanded={!collapsed}

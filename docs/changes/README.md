@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [CLI 0.179.0 兼容性](cli-179/proposal.md) · [验收](cli-179/tasks.md)
+
 - [模型重新启用与账号范围](model-routing/proposal.md) · [验收](model-routing/tasks.md)
 
 - [CLI 费用查询与运行诊断](cli-spend/proposal.md) · [验收](cli-spend/tasks.md)

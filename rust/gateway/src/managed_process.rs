@@ -2391,6 +2391,22 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     assert_eq!(scope(8, json!(["account-b", "account-b"])).0, 400);
     assert_eq!(scope(8, json!(["account-b"])).0, 200);
     assert_eq!(scope(8, json!([])).0, 409);
+    let (status, catalog) = request(
+        data,
+        "GET",
+        "/backend-api/codex/models?client_version=0.179.0",
+        Some(key),
+        None,
+    );
+    assert_eq!(status, 200, "{catalog}");
+    assert!(
+        catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["slug"] == "synth-text"),
+        "{catalog}"
+    );
     let check = |revision| {
         request(
             admin,
@@ -2405,6 +2421,20 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let denied = check(9);
     assert_eq!(denied.0, 200);
     assert_eq!(denied.1["selected"], Value::Null);
+    assert_eq!(denied.1["reason"], "unavailable");
+    let candidates = denied.1["candidates"].as_array().unwrap();
+    assert!(
+        candidates
+            .iter()
+            .any(|row| row["id"] == "account-b" && row["reason"] == "disabled"),
+        "{denied:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|row| row["id"] == "account-a" && row["reason"] == "catalog"),
+        "{denied:?}"
+    );
     let verify_denial = |status, reason: &str| {
         let (actual, body) = request(
             data,
@@ -2559,8 +2589,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.178.0 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.178.0"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.179.0 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.179.0"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(

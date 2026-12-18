@@ -15,7 +15,7 @@ from verify_websocket import dial, turn, send, receive
 MODEL='synthetic-text'
 LITE_KEY='ws_request_header_x_openai_internal_codex_responses_lite'
 TOOL=dict(type='function',name='synthetic_echo',description='é'*32769,parameters=dict(type='object'))
-PACKAGE=dict(type='additional_tools',role='developer',id='at_synthetic_local',tools=[TOOL])
+PACKAGE=dict(type='additional_tools',role='developer',id='00000000-0000-4000-8000-000000000179',tools=[TOOL])
 INPUT=[dict(role='developer',content='synthetic-before'),PACKAGE,dict(role='user',content='synthetic-after')]
 MIXED_PACKAGE = {**PACKAGE, 'tools': [{**TOOL, 'description': 'Synthetic incremental tool'}]}
 HOSTED_TOOLS = [dict(type='web_search')]
@@ -184,7 +184,7 @@ def main():
                     invalid=[dict(model=MODEL,input=[{**PACKAGE,'tools':[dict(type='image_generation')]}]),
                         dict(model=MODEL,input=[{**PACKAGE,'tools':[dict(type='namespace',name='synthetic_ns',tools=[dict(type='image_generation')])]}]),
                         dict(model=MODEL,input=[PACKAGE],previous_response_id=PACKAGE['id']),
-                        dict(model=MODEL,input=[PACKAGE,dict(type='item_reference',id='synthetic-unowned-item')])]
+                        dict(model=MODEL,input=[PACKAGE,dict(type='item_reference',id=PACKAGE['id'])])]
                     oversized=dict(model=MODEL,input='x'*(64*1024*1024+1))
                     try:
                         status,body=connect(ports['data'],'POST','/v1/responses',oversized);assert status==413

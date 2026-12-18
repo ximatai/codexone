@@ -8,9 +8,12 @@ import hashlib
 import json
 import os
 import re
+import select
 from queue import Empty, Queue
 from pathlib import Path
 import shutil
+import socket
+from socketserver import BaseRequestHandler, ThreadingTCPServer
 import sqlite3
 import subprocess
 import tempfile
@@ -22,6 +25,13 @@ from verify_protocol import LoopbackHTTPServer, TOKEN, start, stop
 
 MODEL='gpt-6.1-sol'
 LITE_KEY='ws_request_header_x_openai_internal_codex_responses_lite'
+
+
+def client_version(codex):
+    with tempfile.TemporaryDirectory(prefix='codexone-version-') as home:
+        env = dict(PATH=os.defpath, HOME=home, CODEX_HOME=home, OTEL_SDK_DISABLED='true')
+        return subprocess.check_output([codex, '--version'],
+                                       env=env, text=True, timeout=10).strip().split()[-1]
 
 
 def declarations(document):
@@ -141,6 +151,45 @@ class ScriptedTrial(ObservedTrial):
             assert self.server.observed[-1]['result'] or self.server.observed[-1]['context'] or document.get('previous_response_id'), 'Tool/context continuation missing'
         # Uses the exact trial fixture terminal and event serializer, not verify_client.Provider.
         return response_events(response)
+
+
+@contextmanager
+def observe_http_reuse(gateway_port, prefix):
+    """Byte-transparent loopback relay, scoped to the two synthetic tool requests."""
+    trace = []
+    request_line = f'POST {prefix}/responses HTTP/1.1\r\n'.encode()
+
+    class Edge(BaseRequestHandler):
+        def handle(self):
+            self.request.settimeout(10)
+            with closing(socket.create_connection(('127.0.0.1', gateway_port), timeout=10)) as gateway:
+                client_bytes = bytearray()
+                gateway_bytes = bytearray()
+                while True:
+                    ready, _, _ = select.select([self.request, gateway], [], [], 10)
+                    assert ready, 'HTTP fixture relay timed out'
+                    for source in ready:
+                        chunk = source.recv(64 * 1024)
+                        if not chunk:
+                            trace.append((client_bytes.count(request_line),
+                                          gateway_bytes.count(b'\r\n0\r\n\r\n'),
+                                          gateway_bytes.count(b'data: [DONE]')))
+                            return
+                        from_client = source is self.request
+                        observed = client_bytes if from_client else gateway_bytes
+                        assert len(observed) + len(chunk) <= 2 * 1024 * 1024, 'HTTP fixture exceeded its limit'
+                        observed.extend(chunk)
+                        target = gateway if from_client else self.request
+                        target.sendall(chunk)
+
+    with ThreadingTCPServer(('127.0.0.1', 0), Edge) as edge:
+        worker = threading.Thread(target=edge.serve_forever)
+        worker.start()
+        try:
+            yield edge.server_address[1], trace
+        finally:
+            edge.shutdown()
+            worker.join(5)
 
 
 @contextmanager
@@ -352,9 +401,14 @@ def run(args,codex,transport,catalog,scenario,prefix):
             config.chmod(0o600)
             process,ports=start(str(args.binary.resolve()),config,root)
             try:
-                native = (observe_edge(ports['data'], prefix=prefix) if transport == 'native'
-                          else nullcontext((ports['data'], None)))
-                with native as (port, creates), fallback_edge(port, prefix, transport=='session-fallback') as (client_port, wire):
+                if transport == 'native':
+                    observation = observe_edge(ports['data'], prefix=prefix)
+                elif args.check_http_reuse:
+                    observation = observe_http_reuse(ports['data'], prefix)
+                else:
+                    observation = nullcontext((ports['data'], None))
+                with observation as (port, trace), fallback_edge(port, prefix, transport=='session-fallback') as (client_port, wire):
+                    creates = trace if transport == 'native' else None
                     settings='[features]\napi_key_model_discovery = true\n' if catalog else ''
                     if args.effort:
                         settings = f'model_reasoning_effort = "{args.effort}"\n' + settings
@@ -380,7 +434,7 @@ enabled = false
 [feedback]
 enabled = false
 ''')
-                    env={'PATH':os.defpath,'CODEX_HOME':str(home),'SYNTHETIC_CLIENT_KEY':TOKEN,'OTEL_SDK_DISABLED':'true'}
+                    env={'PATH':os.defpath,'HOME':str(home),'CODEX_HOME':str(home),'SYNTHETIC_CLIENT_KEY':TOKEN,'OTEL_SDK_DISABLED':'true'}
                     if wire is not None:
                         run_same_thread(codex, work, env)
                         assert wire[:-3] in (['WS 426'], ['WS 426', 'WS 426']), wire
@@ -429,6 +483,12 @@ enabled = false
                         assert all(r['effort']==expected_effort for r in generated), 'Unexpected wire effort for synthetic catalog'
                     if scenario!='text':assert server.tool_sent and server.tool_success_seen, 'Client did not return a successful synthetic tool result'
                     if scenario=='compact':assert server.compactions==1 and any(r['context'] for r in generated), 'Compaction/follow-up not consumed'
+                if args.check_http_reuse:
+                    responses = [counts for counts in trace if counts[0]]
+                    assert responses == [(2, 2, 2)], (
+                        'Expected two tool requests, two chunked terminators and two DONE markers on one socket',
+                        responses)
+                    print('PASS: both tool requests used one HTTP/1.1 connection and both SSE bodies carried complete framing')
             finally:stop(process)
             with sqlite3.connect(root/'state/core.sqlite') as db:
                 rows=db.execute('SELECT state,usage_json,admission_json FROM attempts ORDER BY rowid').fetchall()
@@ -456,14 +516,19 @@ def main():
     parser.add_argument('--codex',required=True);parser.add_argument('--expected-version',required=True)
     parser.add_argument('--effort',choices=['persistent','ultra'],help='Check aliases with the explicit synthetic Astra catalog and text scenario')
     parser.add_argument('--require-lite',action='store_true')
+    parser.add_argument('--check-http-reuse', action='store_true',
+                        help='Check HTTP/1.1 SSE termination and connection reuse within the tool turn')
     parser.add_argument('--transport',choices=['http','bridge','native','fallback','session-fallback'])
     parser.add_argument('--scenario',choices=['text','tools','compact','spend'])
     parser.add_argument('--catalog',choices=['default','explicit'])
     args=parser.parse_args();codex=shutil.which(args.codex)
     assert codex, 'An explicit fixed-version client is required; never silently skip'
-    version=subprocess.check_output([codex,'--version'],text=True,timeout=10).strip().split()[-1]
+    codex=str(Path(codex).resolve())
+    version=client_version(codex)
     assert version==args.expected_version, 'Client version differs from the acceptance version'
     print(json.dumps(dict(clientVersion=version,syntheticOnly=True)),flush=True)
+    if args.check_http_reuse:
+        assert args.transport in ('http', 'bridge') and args.scenario == 'tools' and args.catalog == 'default'
     if args.scenario == 'spend':
         assert not (args.transport or args.catalog or args.effort or args.require_lite), 'Use --scenario spend alone'
         return verify_spend(str(args.binary.resolve()), codex)
