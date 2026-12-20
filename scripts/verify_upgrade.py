@@ -125,7 +125,7 @@ class Docker:
                 raise ctl.Failed('synthetic broken SQLite helper')
             mount = argv[argv.index('--mount') + 1]
             if '-readonly' in argv:
-                assert mount.endswith(',readonly')
+                assert not mount.endswith(',readonly')
                 return str(int(self.handoff))
             assert not mount.endswith(',readonly')
             assert argv[-1] == 'DROP TABLE IF EXISTS turn_state_handoff;'
@@ -136,6 +136,7 @@ class Docker:
             assert 'accountForModel' in argv[-1] and 'model_directory_routes' in argv[-1]
             if argv[1] == 'run':
                 assert argv[argv.index('--user') + 1] == '12001:12002'
+                assert 'readonly' not in argv[argv.index('--mount') + 1]
             grouped = self.fail == 'groups' or (self.fail == 'late-groups' and argv[1] == 'run')
             doc = dict(active=[], retired=[dict(id='retired')],
                        accountForModel={'retired': ['a', 'b'] if grouped else 'a'})
