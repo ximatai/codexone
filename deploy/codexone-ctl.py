@@ -567,7 +567,10 @@ class Installation:
         volume = 'type=volume,src=' + self.volumes['/var/lib/codexone'] + ',dst=/var/lib/codexone'
         sqlite = ('--entrypoint=/usr/bin/sqlite3', verified.pin)
         path = '/var/lib/codexone/core.sqlite'
-        exists = call(*tool, '--mount', volume + ',readonly', *sqlite, '-readonly', path,
+        self.verify_data_volume_idle()
+        # SQLite may need to initialize WAL shared memory even for a read-only
+        # connection. Keep the database itself read-only for the probe.
+        exists = call(*tool, '--mount', volume, *sqlite, '-readonly', path,
                       "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='turn_state_handoff');")
         require(exists in ('0', '1'), '无法确认续接交接记录状态。')
         if exists == '1':
@@ -583,9 +586,10 @@ class Installation:
         if cid:
             result = call('docker', 'exec', cid, '/usr/bin/sqlite3', *command)
         else:
+            self.verify_data_volume_idle()
             result = call('docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
                           '--cap-drop=ALL', '--security-opt=no-new-privileges', '--platform=linux/amd64',
-                          '--user', self.gateway_user, '--mount', 'type=volume,readonly,src=' + self.volumes['/var/lib/codexone']
+                          '--user', self.gateway_user, '--mount', 'type=volume,src=' + self.volumes['/var/lib/codexone']
                           + ',dst=/var/lib/codexone', '--entrypoint=/usr/bin/sqlite3', current.pin, *command)
         require(result == '0', '目标不支持多账号范围，请将所有模型（含停用项）改为自动或单选。')
 
