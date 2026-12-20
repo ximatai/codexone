@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 REPO = 'ximatai/codexone'
+REPO_ID = '1439502307'
 IMAGE = 'ghcr.io/' + REPO
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
 REVISION = re.compile(r'[0-9a-f]{40}')
@@ -161,12 +162,30 @@ class Release(NamedTuple):
         except OSError:
             raise Refused('请先安装 GitHub CLI 2.102.0 或更新版本。') from None
         try:
-            call('gh', 'attestation', 'verify', 'oci://' + pin, '--repo', REPO,
-                 '--cert-identity', f'https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}',
-                 '--source-ref', 'refs/tags/' + tag, '--source-digest', revision,
-                 '--deny-self-hosted-runners', timeout=120)
-        except (OSError, Refused):
-            raise Refused('镜像来源证明未通过，请检查宿主 gh、登录状态和发行来源。') from None
+            envelope = json.loads(public_file(
+                f'https://api.github.com/repos/{REPO}/attestations/{digest}', 2 * 1024 * 1024))
+            bundles = [entry['bundle'] for entry in envelope['attestations']]
+            require(bundles, '正式镜像没有公开来源证明。')
+            # The API supplies the bundle, not trust roots. Refresh the standard
+            # trust roots through GitHub CLI and verify signed certificate identity.
+            trusted_root = call('gh', 'attestation', 'trusted-root', timeout=90)
+            with tempfile.TemporaryDirectory(prefix='codexone-attestation-') as directory:
+                root_file = Path(directory) / 'trusted-root.jsonl'
+                bundle_file = Path(directory) / 'bundles.jsonl'
+                root_file.write_text(trusted_root + '\n', encoding='utf-8')
+                bundle_file.write_text(''.join(json.dumps(bundle) + '\n' for bundle in bundles),
+                                       encoding='utf-8')
+                verified = json.loads(call(
+                    'gh', 'attestation', 'verify', 'oci://' + pin, '--repo', REPO,
+                    '--bundle', str(bundle_file), '--custom-trusted-root', str(root_file),
+                    '--cert-identity', f'https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}',
+                    '--source-ref', 'refs/tags/' + tag, '--source-digest', revision,
+                    '--deny-self-hosted-runners', '--format', 'json', timeout=120))
+            require(any(entry['verificationResult']['signature']['certificate'].get(
+                'sourceRepositoryIdentifier') == REPO_ID for entry in verified),
+                '签名证书中的仓库 ID 与正式仓库不一致。')
+        except (OSError, Refused, KeyError, TypeError, ValueError):
+            raise Refused('镜像来源证明未通过，请检查宿主 gh、网络和发行来源。') from None
         return cls(pin, version, revision)
 
 

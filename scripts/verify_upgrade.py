@@ -239,15 +239,20 @@ class Docker:
 
 class Releases(unittest.TestCase):
     def resolve(self, *, current='1.26.64', tag='v1.26.65', prerelease=False, marker='1.26.64',
-                digest=NEW.split('@')[1], attestation_error=None, gh_version='2.106.0'):
+                digest=NEW.split('@')[1], attestation_error=None, gh_version='2.106.0',
+                repository_id=ctl.REPO_ID):
         public = [
             json.dumps(dict(tag_name=tag, draft=False, prerelease=prerelease)),
             digest + '\n',
             NEW[-40:] + '\n',
+            json.dumps({'attestations': [{'bundle': {'synthetic': True}}]}),
             f'## 1.26.65（2026-12-18）\n\n### 升级注意\n\n<!-- auto-upgrade-from: {marker} -->\n',
         ]
         self.fetch = unittest.mock.Mock(side_effect=public)
-        self.verify = unittest.mock.Mock(side_effect=[f'gh version {gh_version}', attestation_error])
+        certificate = {'sourceRepositoryIdentifier': repository_id}
+        signature = {'certificate': certificate}
+        proof = json.dumps([{'verificationResult': {'signature': signature}}])
+        self.verify = unittest.mock.Mock(side_effect=[f'gh version {gh_version}', '{}', attestation_error or proof])
         with patch.object(ctl, 'public_file', self.fetch), patch.object(ctl, 'call', self.verify):
             return ctl.Release.latest(ctl.Build(OLD, current, OLD[-40:], 19, True))
 
@@ -256,6 +261,9 @@ class Releases(unittest.TestCase):
             self.assertEqual(self.resolve(), ctl.Release(NEW, '1.26.65', NEW[-40:]))
             args = self.verify.call_args[0]
             self.assertIn('oci://' + NEW, args)
+            self.assertIn('--custom-trusted-root', args)
+            self.assertIn('--bundle', args)
+            self.assertEqual(self.verify.call_args_list[1][0], ('gh', 'attestation', 'trusted-root'))
             self.assertIn('refs/tags/v1.26.65', args)
             self.assertIn(NEW[-40:], args)
             self.assertIn('https://github.com/ximatai/codexone/.github/workflows/release.yml@refs/tags/v1.26.65', args)
@@ -271,7 +279,10 @@ class Releases(unittest.TestCase):
             self.verify.assert_not_called()
         with self.assertRaisesRegex(ctl.Refused, '来源证明'):
             self.resolve(attestation_error=ctl.Failed('synthetic verification failure'))
-        self.assertEqual(self.fetch.call_count, 3)
+        self.assertEqual(self.fetch.call_count, 4)
+        with self.assertRaisesRegex(ctl.Refused, '来源证明'):
+            self.resolve(repository_id='0')
+        self.assertEqual(self.fetch.call_count, 4)
         with self.assertRaisesRegex(ctl.Refused, '2.102.0'):
             self.resolve(gh_version='2.101.0')
         self.verify.assert_called_once_with('gh', '--version')

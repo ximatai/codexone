@@ -14,6 +14,8 @@
 
 2026-12-18 验证使用 macOS arm64、Rust 1.96、宿主合成 Docker 边界和 Linux amd64 临时目录。宿主的全量合成套件借助本地 SQLite JSON1 模拟容器内 SQL，旧宿主只跑与其系统 SQLite 无关的用例。未启用生产定时任务。
 
+2026-12-20 在 lamp 的空 GitHub 配置下核验 v1.26.74 的公开镜像证明。测试覆盖错误的证书仓库 ID。
+
 ## 相关文档
 
 [提案](proposal.md) · [运维规范](../../reference/specs/operations.md)
