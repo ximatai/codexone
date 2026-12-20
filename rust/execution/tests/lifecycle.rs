@@ -1657,6 +1657,8 @@ async fn maintenance_serializes_admission_and_preserves_existing_settlement_and_
     let (mut lease, _) = admit_pool(&service, &request, &cipher, PoolRouting::default())
         .await
         .unwrap();
+    assert!(!service.drain_idle([1; 32], 0).await.unwrap());
+    assert!(!service.drain_status().paused());
     let pending = operation("preparing", key.clone());
     let result = service
         .admit_pool(pending.clone(), || async {
@@ -1673,6 +1675,7 @@ async fn maintenance_serializes_admission_and_preserves_existing_settlement_and_
     );
     assert_eq!(service.drain_status().pending, 1);
     assert!(!service.admission_ready().await);
+    assert!(!service.drain_idle([1; 32], 0).await.unwrap());
     let state = service.set_drain(DrainOwner::Host, true).await.unwrap();
     assert!(state.host_paused && state.admin_paused);
     assert!(
@@ -1706,6 +1709,21 @@ async fn maintenance_serializes_admission_and_preserves_existing_settlement_and_
             .paused()
     );
     assert!(service.admission_ready().await);
+    let idle = service.idle_revision().unwrap();
+    let ingress = service.track_ingress().unwrap();
+    assert!(service.idle_revision().is_none());
+    drop(ingress);
+    assert!(!service.drain_idle([1; 32], idle).await.unwrap());
+    assert!(
+        service
+            .drain_idle([1; 32], service.idle_revision().unwrap())
+            .await
+            .unwrap()
+    );
+    assert!(service.track_ingress().is_err());
+    assert!(!service.release_idle_drain([2; 32]).await.unwrap());
+    assert!(service.owns_idle_drain([1; 32]));
+    assert!(service.release_idle_drain([1; 32]).await.unwrap());
     let (resumed, _) = admit_pool(
         &service,
         &operation("resumed", key),
@@ -1715,6 +1733,39 @@ async fn maintenance_serializes_admission_and_preserves_existing_settlement_and_
     .await
     .unwrap();
     drop(resumed);
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_idle_claim_cannot_pause_after_the_writer_recovers() {
+    let fixture = Fixture::new(Some(2), None);
+    let service = fixture.open_pool(4).await;
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let worker = service.clone();
+    let delayed = tokio::spawn(async move {
+        worker
+            .governance_command(codexone_execution::GovernanceWork::Read, move |_, _, _| {
+                entered.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+            .await
+            .unwrap();
+    });
+    entered_rx.await.unwrap();
+
+    let revision = service.idle_revision().unwrap();
+    let mut claim = Box::pin(service.drain_idle([1; 32], revision));
+    tokio::select! {
+        biased;
+        _ = &mut claim => panic!("the writer should still be busy"),
+        _ = tokio::task::yield_now() => {}
+    }
+    drop(claim);
+    release.send(()).unwrap();
+    delayed.await.unwrap();
+    assert!(service.drain_idle([2; 32], revision).await.unwrap());
+    assert!(service.release_idle_drain([2; 32]).await.unwrap());
     service.shutdown().await.unwrap();
 }
 

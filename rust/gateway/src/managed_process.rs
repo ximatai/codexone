@@ -2226,11 +2226,25 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let mut update = update;
     update["resetReasoningSettings"] = true.into();
     assert_eq!(manage("PUT", "/api/models/profile", Some(update)).0, 200);
-    let control = |op| crate::local_control::send(&root.join("control"), op).unwrap();
+    let socket = root.join("control");
+    let control =
+        |op| crate::local_control::send::<codexone_execution::DrainStatus>(&socket, &[op]).unwrap();
+    let revision = crate::local_control::send::<Option<u64>>(&socket, b"i")
+        .unwrap()
+        .unwrap();
+    let mut claim = b"!0123456789abcdef0123456789abcdef".to_vec();
+    claim.extend_from_slice(&revision.to_be_bytes());
+    let idle = || crate::local_control::send::<bool>(&socket, &claim).unwrap();
     assert!(!control(b'?').paused());
-    assert!(control(b'+').host_paused);
+    assert!(idle());
+    assert!(control(b'?').host_paused);
+    assert!(!idle());
     assert_eq!(request(data, "GET", "/health/ready", None, None).0, 503);
-    assert!(!control(b'-').paused());
+    assert!(control(b'-').paused());
+    assert!(
+        crate::local_control::send::<bool>(&socket, b"~0123456789abcdef0123456789abcdef").unwrap()
+    );
+    assert!(!control(b'?').paused());
     let maintenance = "/api/runtime/maintenance";
     assert_eq!(request(admin, "GET", maintenance, None, None).0, 401);
     assert_eq!(manage("GET", maintenance, None).1["schemaVersion"], 19);

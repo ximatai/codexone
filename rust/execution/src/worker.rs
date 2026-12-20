@@ -145,6 +145,9 @@ impl DrainStatus {
 struct Gate {
     admin_paused: bool,
     host_paused: bool,
+    idle_drain: Option<([u8; 32], Instant)>,
+    ingress: usize,
+    ingress_revision: u64,
     sender: Option<SyncSender<Job>>,
     shutdown_database: Option<oneshot::Sender<DrainedDatabase>>,
     status: watch::Sender<ExecutionStatus>,
@@ -152,11 +155,24 @@ struct Gate {
 
 impl Gate {
     fn paused(&self) -> bool {
-        self.admin_paused || self.host_paused
+        self.admin_paused || self.host_paused || self.idle_drain_active()
+    }
+
+    fn idle_drain_active(&self) -> bool {
+        self.idle_drain
+            .is_some_and(|(_, expires)| expires > Instant::now())
     }
 
     fn status(&self) -> ExecutionStatus {
         *self.status.borrow()
+    }
+}
+
+pub struct IngressWork(Arc<Inner>);
+
+impl Drop for IngressWork {
+    fn drop(&mut self) {
+        self.0.gate().ingress -= 1;
     }
 }
 
@@ -420,6 +436,9 @@ impl ExecutionService {
             gate: Mutex::new(Gate {
                 admin_paused: false,
                 host_paused: false,
+                idle_drain: None,
+                ingress: 0,
+                ingress_revision: 0,
                 sender: Some(sender),
                 shutdown_database: None,
                 status: watch::Sender::new(ExecutionStatus::Accepting),
@@ -483,7 +502,10 @@ impl ExecutionService {
     pub fn drain_status(&self) -> DrainStatus {
         let (admin_paused, host_paused) = {
             let gate = self.inner.gate();
-            (gate.admin_paused, gate.host_paused)
+            (
+                gate.admin_paused,
+                gate.host_paused || gate.idle_drain_active(),
+            )
         };
         let controls = self
             .inner
@@ -512,6 +534,77 @@ impl ExecutionService {
             }
             service.inner.notify_activity();
             Ok(service.drain_status())
+        })
+        .await
+    }
+
+    /// Track work that has reached the data plane, including uploads and ticketless pacing.
+    pub fn track_ingress(&self) -> Result<IngressWork> {
+        let mut gate = self.inner.gate();
+        if gate.idle_drain_active() {
+            return Err(Error::MaintenanceRequired);
+        }
+        gate.ingress += 1;
+        gate.ingress_revision = gate.ingress_revision.wrapping_add(1);
+        Ok(IngressWork(self.inner.clone()))
+    }
+
+    fn idle_revision_under(&self, gate: &Gate) -> Option<u64> {
+        (gate.status() == ExecutionStatus::Accepting
+            && !gate.paused()
+            && gate.ingress == 0
+            && self.outstanding() == 0
+            && !self
+                .inner
+                .active()
+                .values()
+                .any(|v| v.first_event.is_none()))
+        .then_some(gate.ingress_revision)
+    }
+
+    pub fn idle_revision(&self) -> Option<u64> {
+        self.idle_revision_under(&self.inner.gate())
+    }
+
+    /// Bind the quiet observation to the admission barrier. A lost reply can leave
+    /// only a bounded lease, and neither the manual hold nor a different owner can release it.
+    pub async fn drain_idle(&self, owner: [u8; 32], revision: u64) -> Result<bool> {
+        let service = self.clone();
+        self.regular_command(true, false, false, false, move |_| {
+            {
+                let mut gate = service.inner.gate();
+                if service.idle_revision_under(&gate) != Some(revision) {
+                    return Ok(false);
+                }
+                gate.idle_drain = Some((owner, Instant::now() + Duration::from_secs(240)));
+            }
+            service.inner.notify_activity();
+            Ok(true)
+        })
+        .await
+    }
+
+    pub fn owns_idle_drain(&self, owner: [u8; 32]) -> bool {
+        let gate = self.inner.gate();
+        gate.status() == ExecutionStatus::Accepting
+            && gate.idle_drain_active()
+            && gate.idle_drain.is_some_and(|(id, _)| id == owner)
+            && !gate.admin_paused
+            && !gate.host_paused
+    }
+
+    pub async fn release_idle_drain(&self, owner: [u8; 32]) -> Result<bool> {
+        let service = self.clone();
+        // Order the release with a claim whose response may have timed out.
+        self.regular_command(false, true, true, false, move |_| {
+            let mut gate = service.inner.gate();
+            if !gate.idle_drain.is_some_and(|(id, _)| id == owner) {
+                return Ok(false);
+            }
+            gate.idle_drain = None;
+            drop(gate);
+            service.inner.notify_activity();
+            Ok(true)
         })
         .await
     }

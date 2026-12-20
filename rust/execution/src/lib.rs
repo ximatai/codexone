@@ -22,7 +22,7 @@ pub use static_identity::{
 };
 pub use worker::{
     AccountConnection, ControlAccount, DrainOwner, DrainStatus, DrainedDatabase, Execution,
-    ExecutionService, ExecutionStatus, FirstEventObserver, GovernanceWork, Options,
+    ExecutionService, ExecutionStatus, FirstEventObserver, GovernanceWork, IngressWork, Options,
 };
 
 use std::{error::Error, fmt};

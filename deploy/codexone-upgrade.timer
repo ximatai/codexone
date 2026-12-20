@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for a compatible CodexOne release every half hour
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00
+Unit=codexone-upgrade.service
+
+[Install]
+WantedBy=timers.target

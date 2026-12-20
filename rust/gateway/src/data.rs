@@ -190,6 +190,10 @@ impl DataPlane {
         upgrades: &tokio::sync::mpsc::Sender<ws::Upgrade>,
     ) -> Reply {
         let request_id = Uuid::new_v4().hyphenated().to_string().to_ascii_uppercase();
+        let _work = match execution.track_ingress() {
+            Ok(work) => work,
+            Err(error) => return ResponseError::from(error).reply(&request_id, HeaderMap::new()),
+        };
         if let Some(route) =
             crate::control::Route::recognize(request.method(), request.uri().path())
         {

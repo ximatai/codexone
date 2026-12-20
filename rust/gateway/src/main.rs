@@ -58,7 +58,8 @@ fn main() -> ExitCode {
         [flag] if flag == "--help" => {
             println!(concat!(
                 "Usage: codexone [--check-config | --schema-version | --migrate",
-                " | --drain-status | --drain | --resume",
+                " | --drain-status | --drain | --resume | --idle-status | --drain-if-idle=OWNER:REVISION",
+                " | --check-idle-drain=OWNER | --release-idle-drain=OWNER",
                 " | --import-keys ABSOLUTE_MANIFEST",
                 " | --backup ABSOLUTE_NEW_BUNDLE | --verify-backup ABSOLUTE_BUNDLE",
                 " | --restore ABSOLUTE_BUNDLE | --maintenance-status",

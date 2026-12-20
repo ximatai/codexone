@@ -1,0 +1,13 @@
+[Unit]
+Description=Upgrade CodexOne when the gateway is idle
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@INSTALL_DIR@
+UMask=0077
+Environment=PYTHONIOENCODING=utf-8 GH_PROMPT_DISABLED=1
+ExecStart=/usr/bin/python3 -B @INSTALL_DIR@/codexone-ctl.py auto-upgrade
+# The maintenance tool bounds each step and checks uncertain results itself.
+TimeoutStartSec=infinity

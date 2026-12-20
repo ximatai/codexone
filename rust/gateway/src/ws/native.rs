@@ -167,6 +167,7 @@ pub struct TurnAttempt {
 }
 
 pub struct Input {
+    _work: execution::IngressWork,
     request: TurnRequest,
     protocol_request: protocol::Request,
     key: Option<execution::AuthenticatedKey>,
@@ -490,6 +491,10 @@ impl Session {
         document: JsonValue,
         rejection: &mut diagnostics::Rejection,
     ) -> Result<PreparedCreate<Input>, ProtocolError> {
+        let work = self
+            .execution
+            .track_ingress()
+            .map_err(|error| ResponseError::from(error).protocol)?;
         let began = Instant::now();
         let turn_states = if self.first_attempt.get().is_none() {
             headers::values(&self.forwarded, "x-codex-turn-state")
@@ -554,6 +559,7 @@ impl Session {
         }
         Ok(PreparedCreate {
             admission: Input {
+                _work: work,
                 request: turn,
                 protocol_request: request,
                 key,
