@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [空闲时升级](idle-upgrade/proposal.md) · [验收](idle-upgrade/tasks.md)
+
 - [续接来源在升级和长工具轮中的恢复](turn-state-recovery/proposal.md) · [验收](turn-state-recovery/tasks.md)
 
 - [CLI 0.179.0 兼容性](cli-179/proposal.md) · [验收](cli-179/tasks.md)

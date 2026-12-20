@@ -40,6 +40,32 @@ python3 codexone-ctl.py upgrade --image "$image"
 
 本地维护命令可通过 `python3 compose-install.py exec -T gateway /usr/local/bin/codexone --drain-status` 检查，`--drain` 暂停，`--resume` 仅解除宿主机暂停。避免在工具执行中并行运行这些写命令。重启会清除进程内暂停，不能替代反代停流。
 
+## 空闲时自动升级
+
+标准 Linux amd64 Compose 安装可主动启用定时升级。使用包含 `--drain-if-idle` 的网关和同版宿主维护工具，较早的网关先按显式镜像流程升级一次。宿主需安装 GitHub CLI 2.102.0 或更新版本，并为执行检查的账号配置可读取公开仓库来源证明的 GitHub CLI 登录。定时任务以 root 运行，登录和脚本权限按该账号检查。宿主的 GitHub 凭证留在宿主，不挂载到网关。
+
+```sh
+python3 codexone-ctl.py check-latest     # 验证当前正式镜像并检查更新，可提前拉取镜像
+python3 codexone-ctl.py upgrade-latest   # 立即尝试，排空后备份并切换
+```
+
+两个命令都要求最新版从当前精确版本明确声明同库升级和回退兼容。工具核对实际安装镜像与来源正式版身份，再验证目标的镜像摘要、带正式标签的完整发布工作流身份及源码提交，从该提交读取声明。官方镜像可使用发布 digest 或其本地镜像 ID。跳过多个版本或需要迁移时，请按升级说明用 `upgrade --image`。当前是候选版或发布者尚未标注兼容时，也走显式镜像流程。
+
+启用前以定时任务的运行身份执行 `check-latest`。即使当前已是最新版，该命令也会验证当前镜像的来源证明。使用 root 所有的私有安装目录及宿主脚本，确认路径各级均不可由其他用户写入。将 `deploy/codexone-upgrade.service` 中的 `@INSTALL_DIR@` 替换为安装目录绝对路径（只用字母、数字、斜线、点、下划线和短横线）。把替换后的服务文件及 `deploy/codexone-upgrade.timer` 安装到 `/etc/systemd/system/`。建议先手动启动一次 service 看日志，再启用 timer。
+
+```sh
+systemctl daemon-reload
+systemctl start --no-block codexone-upgrade.service
+journalctl -u codexone-upgrade.service -n 30
+systemctl enable codexone-upgrade.timer
+systemctl start codexone-upgrade.timer
+systemctl list-timers codexone-upgrade.timer
+```
+
+每半小时检查一次。切换前观察一分钟，比较网关活动序号，并检查上传、等待准入、已准入执行和控制请求。空闲检查和临时暂停在同一个准入屏障完成。期间有活动、已有暂停或竞争到达的请求时，本轮跳过。自动暂停只允许本次维护持有者解除。若应答丢失，工具尝试解除本次暂停，网关最迟四分钟后自动恢复准入。在备份和容器切换期间，随后抵达的请求可能暂时不可用。磁盘容量须能容纳候选镜像和每次切换的完整离线备份，可配合下文的备份保留任务。
+
+定时切换失败后，systemd 会将本轮记录为失败。查看 journal、含最后维护阶段的 `.codexone-auto-upgrade-attempt.json` 和可能存在的 `.codexone-pending.json`。备份命令超时后，只有确认对应的离线容器已停且无人使用数据卷时才会重启旧服务。候选反复崩溃时先停用该候选的重启策略，再按实际容器状态排空或确认已停止，条件满足后回退。当 Docker 操作结果仍不确定时保留现场供人工核对。确认现场后，可手动运行 `upgrade-latest`；成功后工具清除自动尝试记录。若改走人工流程，待核对容器、镜像、暂停状态和备份后再将自动尝试记录移出安装目录归档。停用时依次执行 `systemctl stop codexone-upgrade.timer` 和 `systemctl disable codexone-upgrade.timer`，等正在执行的维护自行结束。
+
 ## 宿主机备份保留
 
 适用于可信的 Linux 本机 Docker 卷和标准私有安装。以 root 在安装目录运行。已有安装先从匹配版本的源码复制 `deploy/backup-retention.py`，权限设为 0600。保留安装目录中的 `.codexone-retention.json`，迁移或替换安装目录时一并转移。

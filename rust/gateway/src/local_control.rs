@@ -113,38 +113,101 @@ async fn answer(socket: &mut UnixStream, service: &ExecutionService) -> io::Resu
         return Ok(());
     }
     let result = match socket.read_u8().await? {
-        b'?' => Ok(service.drain_status()),
-        b'+' => service.set_drain(DrainOwner::Host, true).await,
-        b'-' => service.set_drain(DrainOwner::Host, false).await,
+        b'?' => Ok(serde_json::to_vec(&service.drain_status())),
+        b'+' => service
+            .set_drain(DrainOwner::Host, true)
+            .await
+            .map(|s| serde_json::to_vec(&s)),
+        b'-' => service
+            .set_drain(DrainOwner::Host, false)
+            .await
+            .map(|s| serde_json::to_vec(&s)),
+        b'i' => Ok(serde_json::to_vec(&service.idle_revision())),
+        op @ (b'!' | b'=' | b'~') => {
+            let mut owner = [0; 32];
+            socket.read_exact(&mut owner).await?;
+            match op {
+                b'!' => {
+                    let revision = socket.read_u64().await?;
+                    service
+                        .drain_idle(owner, revision)
+                        .await
+                        .map(|acquired| serde_json::to_vec(&acquired))
+                }
+                b'=' => Ok(serde_json::to_vec(&service.owns_idle_drain(owner))),
+                _ => service
+                    .release_idle_drain(owner)
+                    .await
+                    .map(|released| serde_json::to_vec(&released)),
+            }
+        }
         _ => return Ok(()),
     };
-    if let Ok(status) = result {
-        socket.write_all(&serde_json::to_vec(&status)?).await?;
+    if let Ok(response) = result {
+        socket.write_all(&response?).await?;
     }
     Ok(())
 }
 
-pub(crate) fn send(root: &Path, op: u8) -> io::Result<DrainStatus> {
+pub(crate) fn send<T: serde::de::DeserializeOwned>(root: &Path, request: &[u8]) -> io::Result<T> {
     validate(root)?;
     let mut client = Client::connect(root.join(SOCKET))?;
     client.set_read_timeout(Some(Duration::from_secs(4)))?;
     client.set_write_timeout(Some(Duration::from_secs(1)))?;
-    client.write_all(&[op])?;
+    client.write_all(request)?;
     let mut bytes = Vec::new();
     client.take(256).read_to_end(&mut bytes)?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub fn command(flag: &str) -> Option<ExitCode> {
-    let op = match flag {
+fn request(flag: &str) -> Option<Vec<u8>> {
+    let (name, token) = flag.split_once('=').unwrap_or((flag, ""));
+    let op = match name {
         "--drain-status" => b'?',
         "--drain" => b'+',
         "--resume" => b'-',
+        "--idle-status" => b'i',
+        "--drain-if-idle" => b'!',
+        "--check-idle-drain" => b'=',
+        "--release-idle-drain" => b'~',
         _ => return None,
     };
-    let status = std::env::var_os(DIRECTORY).and_then(|root| send(Path::new(&root), op).ok());
+    let mut request = vec![op];
+    if matches!(op, b'!' | b'=' | b'~') {
+        let (owner, revision) = token.split_once(':').unwrap_or((token, ""));
+        if owner.len() != 32 || !owner.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        request.extend_from_slice(owner.as_bytes());
+        if op == b'!' {
+            request.extend_from_slice(&revision.parse::<u64>().ok()?.to_be_bytes());
+        } else if !revision.is_empty() {
+            return None;
+        }
+    } else if !token.is_empty() {
+        return None;
+    }
+    Some(request)
+}
+
+pub fn command(flag: &str) -> Option<ExitCode> {
+    let request = request(flag)?;
+    let status = std::env::var_os(DIRECTORY).and_then(|root| {
+        let root = Path::new(&root);
+        match request[0] {
+            b'i' => send::<Option<u64>>(root, &request)
+                .ok()
+                .map(|value| serde_json::json!(value)),
+            b'!' | b'=' | b'~' => send::<bool>(root, &request)
+                .ok()
+                .map(|value| serde_json::json!(value)),
+            _ => send::<DrainStatus>(root, &request)
+                .ok()
+                .map(|value| serde_json::json!(value)),
+        }
+    });
     Some(if let Some(status) = status {
-        println!("{}", serde_json::json!(status));
+        println!("{status}");
         ExitCode::SUCCESS
     } else {
         eprintln!(

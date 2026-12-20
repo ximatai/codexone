@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -15,15 +16,34 @@ import sys
 import tempfile
 import time
 from typing import NamedTuple
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
-PIN = re.compile(r'(?:ghcr\.io/ximatai/codexone@)?sha256:[0-9a-f]{64}')
+REPO = 'ximatai/codexone'
+IMAGE = 'ghcr.io/' + REPO
+DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
+REVISION = re.compile(r'[0-9a-f]{40}')
+PIN = re.compile(r'(?:' + re.escape(IMAGE) + r'@)?' + DIGEST.pattern)
 VERSION = re.compile(r'([01])\.([0-9]{2})\.([1-9][0-9]{0,8})(?:-rc\.([1-9][0-9]{0,8}))?')
 PENDING = '.codexone-pending.json'
 LAST = '.codexone-rollback.json'
+AUTO_ATTEMPT = '.codexone-auto-upgrade-attempt.json'
+
+# Keep a signal handler as PID 1 for these one-off commands. The offline
+# operation is a child and can receive SIGTERM even with the default handler.
+BACKUP_ENTRYPOINT = (
+    '/usr/local/bin/codexone "$@" & child=$!; '
+    """trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 143' TERM; """
+    'wait "$child"'
+)
 
 
 class Refused(Exception):
     """Only constant, operator-safe messages may reach the terminal."""
+
+
+class TimedOut(Refused):
+    """The Docker client stopped waiting; the daemon may still be acting."""
 
 
 class Failed(Refused):
@@ -41,7 +61,7 @@ def call(*args, timeout=45):
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise Refused('命令超时，结果未确认。请先核对容器及维护任务状态。') from None
+        raise TimedOut('命令超时，结果未确认。请先核对容器及维护任务状态。') from None
     if result.returncode:
         raise Failed('命令失败，请在本机核对 Docker 和安装配置。')
     return result.stdout.decode().strip()
@@ -77,6 +97,79 @@ def version_key(value):
     return tuple(int(part) for part in match.groups()[:3]) + (int(match.group(4) or 10**9),)
 
 
+def public_file(url, limit):
+    request = Request(url, headers={'User-Agent': 'CodexOne maintenance'})
+    try:
+        with urlopen(request, timeout=15) as response:
+            final = urlsplit(response.geturl())
+            require(final.scheme == 'https' and final.hostname in (
+                'github.com', 'api.github.com', 'raw.githubusercontent.com',
+                'objects.githubusercontent.com', 'release-assets.githubusercontent.com'),
+                '发布文件重定向到非预期地址。')
+            data = response.read(limit + 1)
+    except (OSError, HTTPException):
+        raise Refused('无法读取 GitHub 发布文件，请检查宿主网络或 GitHub API 限额。') from None
+    require(len(data) <= limit, '公开发布文件超过允许的大小。')
+    return data.decode()
+
+
+class Release(NamedTuple):
+    pin: str
+    version: str
+    revision: str
+
+    @classmethod
+    def latest(cls, current):
+        release = json.loads(public_file(f'https://api.github.com/repos/{REPO}/releases/latest', 256 * 1024))
+        tag = release['tag_name']
+        require(isinstance(tag, str) and tag.startswith('v') and VERSION.fullmatch(tag[1:]) and '-rc.' not in tag
+                and release['draft'] is False and release['prerelease'] is False,
+                '无法确认最新正式版。')
+        version = tag[1:]
+        if version_key(version) <= version_key(current.version):
+            print('当前已是最新正式版或更高版本。')
+            return None
+
+        candidate = cls.official(version)
+        changelog = public_file(f'https://raw.githubusercontent.com/{REPO}/{candidate.revision}/CHANGELOG.md', 1024 * 1024)
+        # Only the attested commit's section for this exact version can authorize an edge.
+        sections = re.split(r'^## ', changelog, flags=re.MULTILINE)[1:]
+        candidates = [section for section in sections
+                      if re.match(re.escape(version) + r'(?=$|[ （(\[])', section)]
+        require(len(candidates) == 1, '无法确认目标版本的升级说明。')
+        notes = candidates[0].split('\n### ')
+        upgrade_notes = [note for note in notes[1:] if note.startswith('升级注意\n')]
+        if len(upgrade_notes) != 1 or re.findall(
+                r'^<!-- auto-upgrade-from: ([^\r\n]+) -->$', upgrade_notes[0], re.M) != [current.version]:
+            print(f'最新正式版 {version} 未声明从当前版本自动升级。请阅读升级说明并使用显式镜像流程。')
+            return None
+        return candidate
+
+    @classmethod
+    def official(cls, version):
+        require(VERSION.fullmatch(version) and '-rc.' not in version, '请先用显式镜像流程切换到正式版。')
+        tag = 'v' + version
+        base = f'https://github.com/{REPO}/releases/download/{tag}'
+        digest = public_file(base + '/image-digest.txt', 128).strip()
+        revision = public_file(base + '/source-revision.txt', 64).strip()
+        require(DIGEST.fullmatch(digest) and REVISION.fullmatch(revision), '发布摘要或源码版本无效。')
+        pin = f'{IMAGE}@{digest}'
+        try:
+            gh_version = re.match(r'gh version (\d+)\.(\d+)\.(\d+)(?= |$)', call('gh', '--version'))
+            require(gh_version and tuple(map(int, gh_version.groups())) >= (2, 102, 0),
+                    '此操作需要 GitHub CLI 2.102.0 或更新版本。')
+        except OSError:
+            raise Refused('请先安装 GitHub CLI 2.102.0 或更新版本。') from None
+        try:
+            call('gh', 'attestation', 'verify', 'oci://' + pin, '--repo', REPO,
+                 '--cert-identity', f'https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}',
+                 '--source-ref', 'refs/tags/' + tag, '--source-digest', revision,
+                 '--deny-self-hosted-runners', timeout=120)
+        except (OSError, Refused):
+            raise Refused('镜像来源证明未通过，请检查宿主 gh、登录状态和发行来源。') from None
+        return cls(pin, version, revision)
+
+
 class Build(NamedTuple):
     pin: str
     version: str
@@ -88,7 +181,7 @@ class Build(NamedTuple):
     def read(cls, pin, raw):
         data = json.loads(raw)
         require(isinstance(data, dict) and isinstance(data.get('version'), str)
-                and re.fullmatch(r'[0-9a-f]{40}', data.get('revision', ''))
+                and REVISION.fullmatch(data.get('revision', ''))
                 and type(data.get('schemaVersion')) is int, '发行元数据无效。')
         version_key(data['version'])
         return cls(pin, data['version'], data['revision'], data['schemaVersion'], data.get('modelGroups') is True)
@@ -226,19 +319,78 @@ class Installation:
                 '无法确认排空状态。')
         return status
 
-    def stop(self, cid, build, started, args):
+    @staticmethod
+    def idle_control(cid, flag):
+        try:
+            return json.loads(call('docker', 'exec', cid, '/usr/local/bin/codexone', flag, timeout=8))
+        except ValueError:
+            raise Refused('无法解析网关空闲维护应答。') from None
+
+    def idle_revision(self, cid):
+        revision = self.idle_control(cid, '--idle-status')
+        require(revision is None or (type(revision) is int and 0 <= revision < 2**64),
+                '无法确认网关空闲状态。')
+        return revision
+
+    def clear_auto_attempt(self):
+        try:
+            (self.root / AUTO_ATTEMPT).unlink()
+            os.fsync(self.fd)
+        except FileNotFoundError:
+            pass
+
+    def auto_phase(self, current, target, owner, phase):
+        self.save(AUTO_ATTEMPT, json.dumps(dict(previous=current.pin, target=target.pin,
+                                               owner=owner, phase=phase)).encode() + b'\n')
+
+    def claim_idle(self, cid, build, started, target, owner):
+        revision = self.idle_revision(cid)
+        for _ in range(4):
+            if revision is None:
+                break
+            time.sleep(15)
+            self.same_instance(cid, build, started)
+            if self.idle_revision(cid) != revision:
+                revision = None
+        if revision is None:
+            print('观察期间网关有活动或暂停，本轮跳过。')
+            return False
+        self.auto_phase(build, target, owner, 'claim-idle')
+        self.same_instance(cid, build, started)
+        acquired = self.idle_control(cid, f'--drain-if-idle={owner}:{revision}')
+        require(type(acquired) is bool, '空闲暂停结果未知。网关会在租约到期后恢复准入。')
+        if not acquired:
+            self.clear_auto_attempt()
+            print('空闲判定后网关状态已变化，本轮跳过。')
+        return acquired
+
+    def stop(self, cid, build, started, args, idle_target=None, owner=None):
         # Pulling and checking a target can take minutes. Do not adopt a new
         # process's start time after having checked the old one.
         self.same_instance(cid, build, started)
         help_text = call('docker', 'exec', cid, '/usr/local/bin/codexone', '--help')
         if '--drain-status' in help_text:
-            before = self.control(cid, '--drain-status')
-            require(not before['adminPaused'] and not before['hostPaused'],
-                    '已有暂停标记。请先与维护发起方核对，工具不会解除已有暂停。')
-            # Do not release a hold without a positive acknowledgement from this instance.
-            status = self.control(cid, '--drain')
-            require(status['hostPaused'], '宿主机暂停未确认，请检查排空状态。')
+            if idle_target:
+                if '--idle-status' not in help_text:
+                    print('当前网关尚不支持原子空闲暂停。请先手动升级。')
+                    return False
+                try:
+                    if not self.claim_idle(cid, build, started, idle_target, owner):
+                        return False
+                except Refused:
+                    self.same_instance(cid, build, started)
+                    self.idle_control(cid, f'--release-idle-drain={owner}')
+                    raise
+                began = time.monotonic()
+            else:
+                before = self.control(cid, '--drain-status')
+                require(not before['adminPaused'] and not before['hostPaused'],
+                        '已有暂停标记。请先与维护发起方核对，工具不会解除已有暂停。')
+                status = self.control(cid, '--drain')
+                require(status['hostPaused'], '宿主机暂停未确认，请检查排空状态。')
             try:
+                if idle_target:
+                    status = self.control(cid, '--drain-status')
                 deadline = time.monotonic() + args.timeout
                 while True:
                     require(status['hostPaused'] and not status['adminPaused'], '暂停状态发生变化。')
@@ -248,29 +400,82 @@ class Installation:
                     time.sleep(1)
                     status = self.control(cid, '--drain-status')
                 self.same_instance(cid, build, started)
+                if idle_target:
+                    self.auto_phase(build, idle_target, owner, 'stop')
+                    require(self.idle_control(cid, f'--check-idle-drain={owner}') is True
+                            and time.monotonic() - began < 30, '空闲暂停已失效，本次不会停止网关。')
             except Refused:
                 self.same_instance(cid, build, started)
-                self.control(cid, '--resume')
+                if idle_target:
+                    self.idle_control(cid, f'--release-idle-drain={owner}')
+                else:
+                    self.control(cid, '--resume')
                 raise
         else:
+            if idle_target:
+                print('当前网关尚不支持原子空闲暂停。请先手动升级。')
+                return False
             require(args.traffic_stopped, '旧版无排空接口，请先停入口流量并确认在途请求结束，再传 --traffic-stopped。')
             self.same_instance(cid, build, started)
         # Docker CLI 26 uses --time and newer versions use --timeout. Both accept
         # -t -1 to wait for graceful exit without escalating SIGTERM to SIGKILL.
         try:
-            call('docker', 'stop', '-t', '-1', cid, timeout=args.timeout + 60)
+            call('docker', 'stop', '-t', '-1', cid, timeout=min(args.timeout + 60, 180) if idle_target else args.timeout + 60)
         except Refused:
             raise Refused('无法确认 docker stop 的结果，请先核对容器状态和已有暂停。') from None
         result = call('docker', 'inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', cid)
         require(result == 'exited 0', '网关未正常退出，停止操作并保留原库。')
+        return True
 
-    def snapshot(self):
+    def verify_data_volume_idle(self):
+        data = self.volumes['/var/lib/codexone']
+        require(not call('docker', 'ps', '--quiet', '--filter', 'volume=' + data),
+                '数据卷仍有运行容器，保留现场等待人工核对。')
+
+    def stop_timed_out_backup(self, name, payload):
+        cid = call('docker', 'ps', '--all', '--quiet', '--filter', f'name=^/{name}$')
+        require(re.fullmatch(r'[0-9a-f]{12,64}', cid), '无法确认超时的备份容器，保留现场等待人工核对。')
+        labels = json.loads(call('docker', 'inspect', '--format', '{{json .Config.Labels}}', cid))
+        require(labels.get('com.docker.compose.project') == self.project
+                and labels.get('com.docker.compose.service') == 'gateway'
+                and labels.get('com.docker.compose.oneoff', '').lower() == 'true'
+                and json.loads(call('docker', 'inspect', '--format', '{{json .Config.Cmd}}', cid)) == payload,
+                '备份容器与安装或本次命令不匹配。')
+        status, _ = self.verify_container(cid, self.pin)
+        require(status in ('running', 'exited'), '备份容器状态不明，保留现场等待人工核对。')
+        if status == 'running':
+            call('docker', 'stop', '-t', '-1', cid, timeout=120)
+        self.verify_data_volume_idle()
+
+    def snapshot(self, owner=None):
         bundle = '/var/backups/codexone/upgrade-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(5)
         for command in ('--backup', '--verify-backup'):
             self.unchanged()
-            self.compose('run', '-T', '--no-deps', 'gateway', command, bundle, timeout=1800)
+            args = ['run', '-T', '--no-deps']
+            payload = [command, bundle]
+            if owner:
+                name = f'{self.project}-{command[2:]}-{owner}'
+                args.extend(('--name', name, '--entrypoint=/bin/sh'))
+                payload = ['-c', BACKUP_ENTRYPOINT, 'codexone-backup', *payload]
+            try:
+                self.compose(*args, 'gateway', *payload, timeout=1800)
+            except TimedOut:
+                if not owner:
+                    raise
+                self.stop_timed_out_backup(name, payload)
+                raise Failed('已确认超时备份容器停止。') from None
         print('离线备份及校验完成', bundle)
         return bundle
+
+    def verify_current_release(self, current):
+        official = Release.official(current.version)
+        require(current.revision == official.revision, '当前镜像源码与正式发行不一致。')
+        if current.pin != official.pin:
+            call('docker', 'pull', '--platform', 'linux/amd64', official.pin, timeout=600)
+            configured = call('docker', 'image', 'inspect', '--format', '{{.Id}}', current.pin)
+            published = call('docker', 'image', 'inspect', '--format', '{{.Id}}', official.pin)
+            require(DIGEST.fullmatch(configured) and configured == published,
+                    '当前镜像与正式发行不一致，请使用显式镜像流程。')
 
     def target(self, current, args):
         if args.action == 'backup' or (args.action == 'check' and not args.image):
@@ -280,6 +485,17 @@ class Installation:
             require(previous['project'] == self.project and previous['current'] == self.pin,
                     '回退记录与当前安装或镜像不一致。')
             target = Build.inspect(previous['previous'])
+        elif args.action in ('check-latest', 'upgrade-latest', 'auto-upgrade'):
+            if args.action == 'check-latest':
+                self.verify_current_release(current)
+            release = Release.latest(current)
+            if release is None:
+                return None
+            if args.action != 'check-latest':
+                self.verify_current_release(current)
+            target = Build.inspect(release.pin, pull=True)
+            require(target.version == release.version and target.revision == release.revision,
+                    '镜像版本或源码与已验证发布不一致。')
         else:
             target = Build.inspect(args.image, pull=True)
         require(target.pin != current.pin and target.schema == current.schema,
@@ -302,11 +518,21 @@ class Installation:
             actual = call('docker', 'inspect', '--format', '{{.Config.Image}}', cid)
             require(actual in (old.pin, new.pin), '发现未预期的运行镜像，停止回退。')
             state, started = self.verify_container(cid, actual)
+            if state == 'restarting' and actual == new.pin:
+                # Disable the retry loop first. A process that starts concurrently
+                # must go through ordinary drain; the restarting state has no live process.
+                call('docker', 'update', '--restart=no', cid)
+                state, started = self.verify_container(cid, actual)
+                if state == 'restarting':
+                    call('docker', 'stop', '-t', '-1', cid, timeout=120)
+                    state, _ = self.verify_container(cid, actual)
+                    require(state == 'exited', '未确认崩溃候选已停止。')
             if state == 'running':
                 require(actual == new.pin, '原容器仍在运行，请核对。')
                 self.stop(cid, new, started, args)
             else:
                 require(state in ('created', 'exited'), '目标容器状态不确定，停止回退。')
+        self.verify_data_volume_idle()
         self.compatible_routes(old, old)
         self.clear_turn_state_handoff(old)
         self.select(old.pin)
@@ -345,11 +571,23 @@ class Installation:
         require(result == '0', '目标不支持多账号范围，请将所有模型（含停用项）改为自动或单选。')
 
     def execute(self, args):
+        automatic = args.action == 'auto-upgrade'
+        latest = args.action in ('check-latest', 'upgrade-latest', 'auto-upgrade')
         if os.path.lexists(self.root / PENDING):
-            require(args.action == 'check', '存在未完成的镜像切换，请先核对 .codexone-pending.json。')
+            require(args.action in ('check', 'check-latest'), '存在未完成的镜像切换，请先核对 .codexone-pending.json。')
             print('检测到上次未完成的切换。')
+        if automatic and os.path.lexists(self.root / AUTO_ATTEMPT):
+            raise Refused('上次自动升级需要人工核对，请检查 .codexone-auto-upgrade-attempt.json。')
         current = Build.inspect(self.pin)
         cid = self.container()
+        if automatic:
+            help_text = call('docker', 'exec', cid, '/usr/local/bin/codexone', '--help')
+            if '--idle-status' not in help_text:
+                print('当前网关尚不支持原子空闲暂停。请先手动升级。')
+                return
+            if self.idle_revision(cid) is None:
+                print('网关有在途请求或已有暂停，本轮跳过。')
+                return
         try:
             started = self.ready(cid, current)
         except Failed:
@@ -357,21 +595,27 @@ class Installation:
         print('当前网关就绪', current.version, current.revision, 'schema', current.schema)
         target = self.target(current, args)
         self.compatible_routes(target, current, cid)
-        if args.action == 'check':
+        if args.action in ('check', 'check-latest') or (latest and target is None):
             if target:
                 self.same_instance(cid, current, started)
             return
-        self.stop(cid, current, started, args)
+        owner = secrets.token_hex(16) if automatic else None
+        if not self.stop(cid, current, started, args, idle_target=target if automatic else None, owner=owner):
+            return
         try:
             self.compatible_routes(target, current)
         except Refused:
             self.start(current, args.timeout)
             raise Refused('无法确认模型范围兼容，原镜像已重新就绪。') from None
+        if automatic:
+            self.auto_phase(current, target, owner, 'backup')
         try:
-            bundle = self.snapshot()
+            bundle = self.snapshot(owner)
             if args.action == 'rollback':
                 self.clear_turn_state_handoff(current)
         except Failed:
+            if automatic:
+                self.verify_data_volume_idle()
             self.start(current, args.timeout)
             raise Refused('维护准备、备份或校验失败，原镜像已重新就绪。') from None
         if target is None:
@@ -381,6 +625,8 @@ class Installation:
         record = json.dumps(dict(project=self.project, previous=current.pin, current=target.pin,
                                  backup=bundle), sort_keys=True).encode() + b'\n'
         self.save(PENDING, record)
+        if automatic:
+            self.auto_phase(current, target, owner, 'start-target')
         self.select(target.pin)
         try:
             self.start(target, args.timeout)
@@ -389,19 +635,23 @@ class Installation:
             raise Refused('目标启动或验收失败，已切回原镜像并确认就绪。') from None
         self.save(LAST, record)
         self.finish()
+        if automatic or args.action == 'upgrade-latest':
+            self.clear_auto_attempt()
         print('镜像切换完成，两端健康检查通过。', target.version)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('action', choices=['check', 'backup', 'upgrade', 'rollback'])
+    parser.add_argument('action', choices=['check', 'check-latest', 'backup', 'upgrade', 'upgrade-latest',
+                                           'auto-upgrade', 'rollback'])
     parser.add_argument('--image', help='Verified immutable release digest or local image ID')
     parser.add_argument('--timeout', default=120, type=int, help='Drain and startup budgets in seconds')
     parser.add_argument('--traffic-stopped', action='store_true',
                         help='Legacy gateway only. Confirm ingress is isolated and all requests have finished.')
     args = parser.parse_args()
-    if not 1 <= args.timeout <= 3600 or (args.action == 'upgrade' and not args.image) or (
-            args.action in ('rollback', 'backup') and args.image):
+    if (not 1 <= args.timeout <= 3600 or (args.action == 'upgrade' and not args.image)
+            or (args.image and args.action not in ('check', 'upgrade'))
+            or (args.traffic_stopped and args.action not in ('upgrade', 'backup', 'rollback'))):
         parser.error('Specify --image for upgrade only or a preflight check, and a timeout of 1..3600.')
     os.umask(0o077)
     try:

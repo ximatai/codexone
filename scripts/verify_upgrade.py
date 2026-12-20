@@ -24,6 +24,7 @@ OLD = 'ghcr.io/ximatai/codexone@sha256:' + 'a' * 64
 NEW = 'ghcr.io/ximatai/codexone@sha256:' + 'b' * 64
 ID = 'a' * 24
 CID = 'f' * 64
+BACKUP_CID = 'd' * 64
 PROJECT = 'codexone-' + ID
 VOLUMES = {'data': 'codexone-data-' + ID, 'backups': 'codexone-backups-' + ID}
 ARGS = SimpleNamespace(action='upgrade', image=NEW, timeout=3, traffic_stopped=False)
@@ -39,15 +40,20 @@ class Docker:
         self.fail = None
         self.steps = []
         self.schema = 19
+        self.version = '1.26.65-rc.1'
         self.restart = False
         self.handoff = False
         self.save_handoff = True
         self.failed_handoff_image = None
         self.handoff_images = []
         self.handoff_on_start = []
+        self.idle_reads = 0
+        self.lease_owner = None
+        self.backup_running = False
+        self.backup_payload = None
 
     def manifests(self, pin):
-        return json.dumps(dict(version='1.26.64' if pin == OLD else '1.26.65-rc.1',
+        return json.dumps(dict(version='1.26.64' if pin == OLD else self.version,
                                schemaVersion=19 if pin == OLD else self.schema,
                                modelGroups=pin == NEW, revision=pin[-40:]))
 
@@ -68,12 +74,19 @@ class Docker:
             if args[0] == 'ps':
                 return CID
             if args[0] == 'run':
-                assert args[1:4] == ('-T', '--no-deps', 'gateway')
-                operation = args[4]
+                assert args[1:3] == ('-T', '--no-deps')
+                service = args.index('gateway', 3)
+                payload = args[service + 1:]
+                operation = payload[-2] if payload[0] == '-c' else payload[0]
                 self.steps.append(operation)
                 assert self.state == 'exited'
                 if operation in ('--backup', '--verify-backup'):
-                    assert args[5].startswith('/var/backups/codexone/upgrade-')
+                    assert payload[-1].startswith('/var/backups/codexone/upgrade-')
+                if operation == '--verify-backup' and self.fail in ('backup-timeout', 'unknown-backup'):
+                    assert args[3] == '--name'
+                    self.backup_running = self.fail == 'backup-timeout'
+                    self.backup_payload = payload
+                    raise ctl.TimedOut('synthetic timeout')
                 if self.fail == 'interrupted' and operation == '--check-config' and pin == NEW:
                     raise ctl.Refused('synthetic timeout')
                 if self.fail == operation and (operation != '--check-config' or pin == NEW):
@@ -84,8 +97,9 @@ class Docker:
                 self.steps.append('new' if pin == NEW else 'old')
                 self.handoff_on_start.append(self.handoff)
                 self.handoff = False
-                self.state = 'running'
+                self.state = 'restarting' if pin == NEW and self.fail == 'crash-loop' else 'running'
                 self.active = pin
+                self.lease_owner = None
                 self.status['hostPaused'] = False
                 return ''
             raise AssertionError(args)
@@ -93,7 +107,15 @@ class Docker:
             self.steps.append('pull')
             return ''
         if argv[1] == 'image':
-            return 'linux/amd64'
+            return argv[-1].split('@')[-1] if argv[-2] == '{{.Id}}' else 'linux/amd64'
+        if argv[1] == 'ps':
+            if argv[2] == '--all':
+                return BACKUP_CID if self.backup_running else ''
+            return BACKUP_CID if self.backup_running else (CID if self.state == 'running' else '')
+        if argv[1] == 'update':
+            assert argv[2:] == ('--restart=no', CID) and self.state == 'restarting'
+            self.steps.append('disable-restarts')
+            return CID
         if argv[1] == 'run' and 'turn_state_handoff' in argv[-1]:
             assert self.state == 'exited'
             assert argv[argv.index('--user') + 1] == '12001:12002'
@@ -129,6 +151,15 @@ class Docker:
             assert '--network=none' in argv and '--read-only' in argv
             return self.manifests(argv[-2]) if argv[-1] == '/opt/release.json' else '19'
         if argv[1] == 'inspect':
+            if argv[-1] == BACKUP_CID:
+                assert self.backup_running
+                if argv[-2] == '{{json .Config.Labels}}':
+                    return json.dumps({'com.docker.compose.project': PROJECT, 'com.docker.compose.service': 'gateway',
+                                       'com.docker.compose.oneoff': 'True'})
+                if argv[-2] == '{{json .Config.Cmd}}':
+                    return json.dumps(self.backup_payload)
+                return (f'{OLD} running same /var/lib/codexone={VOLUMES["data"]} '
+                        f'/var/backups/codexone={VOLUMES["backups"]}')
             assert argv[-1] == CID
             if argv[-2] == '{{.State.Status}} {{.State.ExitCode}}':
                 return self.state + ' 0'
@@ -152,8 +183,30 @@ class Docker:
                 return '{}'
             operation = argv[-1]
             if operation == '--help':
-                return '' if self.legacy else '--drain-status'
-            self.steps.append(operation)
+                return '' if self.legacy else '--drain-status --idle-status --drain-if-idle'
+            flag, _, argument = operation.partition('=')
+            self.steps.append(flag)
+            if flag == '--idle-status':
+                self.idle_reads += 1
+                revision = 2 if self.fail == 'recent-work' and self.idle_reads > 2 else 1
+                return json.dumps(None if any(self.status.values()) else revision)
+            if flag == '--drain-if-idle':
+                assert (self.root / ctl.AUTO_ATTEMPT).exists()
+                acquired = self.fail != 'raced-idle-claim' and not any(self.status.values())
+                self.status['hostPaused'] |= acquired
+                if acquired:
+                    self.lease_owner = argument.split(':')[0]
+                if self.fail == 'lost-idle-ack':
+                    raise ctl.TimedOut('synthetic lost acknowledgement')
+                return json.dumps(acquired)
+            if flag == '--check-idle-drain':
+                return json.dumps(self.lease_owner == argument)
+            if flag == '--release-idle-drain':
+                if self.lease_owner != argument:
+                    return 'false'
+                self.lease_owner = None
+                self.status['hostPaused'] = False
+                return 'true'
             if operation == '--drain':
                 self.status['hostPaused'] = True
             elif operation == '--resume':
@@ -162,6 +215,16 @@ class Docker:
                 self.status['pending'] -= 1
             return json.dumps(self.status)
         if argv[1] == 'stop':
+            if argv[-1] == BACKUP_CID:
+                assert argv[2:4] == ('-t', '-1') and self.backup_running
+                self.backup_running = False
+                self.steps.append('stop-backup')
+                return BACKUP_CID
+            if self.state == 'restarting':
+                assert argv[2:] == ('-t', '-1', CID)
+                self.state = 'exited'
+                self.steps.append('stop-crash-loop')
+                return CID
             # Docker CLI 26 and 29 share -t but disagree on the long option.
             assert argv[2:] == ('-t', '-1', CID)
             assert self.legacy or (self.status['hostPaused'] and not self.status['pending'])
@@ -172,6 +235,46 @@ class Docker:
             self.handoff = self.save_handoff
             return ''
         raise AssertionError(argv)
+
+
+class Releases(unittest.TestCase):
+    def resolve(self, *, current='1.26.64', tag='v1.26.65', prerelease=False, marker='1.26.64',
+                digest=NEW.split('@')[1], attestation_error=None, gh_version='2.106.0'):
+        public = [
+            json.dumps(dict(tag_name=tag, draft=False, prerelease=prerelease)),
+            digest + '\n',
+            NEW[-40:] + '\n',
+            f'## 1.26.65（2026-12-18）\n\n### 升级注意\n\n<!-- auto-upgrade-from: {marker} -->\n',
+        ]
+        self.fetch = unittest.mock.Mock(side_effect=public)
+        self.verify = unittest.mock.Mock(side_effect=[f'gh version {gh_version}', attestation_error])
+        with patch.object(ctl, 'public_file', self.fetch), patch.object(ctl, 'call', self.verify):
+            return ctl.Release.latest(ctl.Build(OLD, current, OLD[-40:], 19, True))
+
+    def test_exact_release_workflow_tag_commit_and_approved_source(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.resolve(), ctl.Release(NEW, '1.26.65', NEW[-40:]))
+            args = self.verify.call_args[0]
+            self.assertIn('oci://' + NEW, args)
+            self.assertIn('refs/tags/v1.26.65', args)
+            self.assertIn(NEW[-40:], args)
+            self.assertIn('https://github.com/ximatai/codexone/.github/workflows/release.yml@refs/tags/v1.26.65', args)
+            self.assertTrue(self.fetch.call_args[0][0].endswith(f'/{NEW[-40:]}/CHANGELOG.md'))
+            self.assertIsNone(self.resolve(current='1.26.63'))
+            self.assertIsNone(self.resolve(current='1.26.65'))
+            self.verify.assert_not_called()
+
+    def test_unverified_or_prerelease_cannot_resolve_to_a_target(self):
+        for options in (dict(prerelease=True), dict(tag='v1.26.65-rc.1'), dict(digest='sha256:bad')):
+            with self.subTest(options=options), self.assertRaises(ctl.Refused):
+                self.resolve(**options)
+            self.verify.assert_not_called()
+        with self.assertRaisesRegex(ctl.Refused, '来源证明'):
+            self.resolve(attestation_error=ctl.Failed('synthetic verification failure'))
+        self.assertEqual(self.fetch.call_count, 3)
+        with self.assertRaisesRegex(ctl.Refused, '2.102.0'):
+            self.resolve(gh_version='2.101.0')
+        self.verify.assert_called_once_with('gh', '--version')
 
 
 class Flow(unittest.TestCase):
@@ -194,6 +297,101 @@ class Flow(unittest.TestCase):
              patch.object(ctl.time, 'monotonic', side_effect=range(100)), \
              redirect_stdout(self.out), ctl.installation(self.root) as setup:
             setup.execute(args)
+
+    def latest(self, action):
+        self.docker.version = '1.26.65'
+        with patch.object(ctl.Release, 'latest', return_value=ctl.Release(NEW, '1.26.65', NEW[-40:])), \
+             patch.object(ctl.Release, 'official', return_value=ctl.Release(OLD, '1.26.64', OLD[-40:])):
+            self.apply(action=action, image=None)
+
+    def test_auto_skips_busy_existing_pause_legacy_and_lost_idle_race(self):
+        for reason in ('pending', 'adminPaused', 'hostPaused', 'legacy', 'raced-idle-claim', 'recent-work'):
+            with self.subTest(reason=reason):
+                self.docker = Docker(self.root)
+                if reason in self.docker.status:
+                    self.docker.status[reason] = 1 if reason == 'pending' else True
+                else:
+                    self.docker.legacy = reason == 'legacy'
+                    self.docker.fail = reason
+                self.latest('auto-upgrade')
+                self.assertEqual(self.docker.active, OLD)
+                self.assertNotIn('stop', self.docker.steps)
+                self.assertNotIn('--resume', self.docker.steps)
+                self.assertFalse((self.root / ctl.AUTO_ATTEMPT).exists())
+
+    def test_latest_modes_share_maintenance_and_block_failed_automatic_retries(self):
+        self.latest('check-latest')
+        self.assertEqual(self.docker.steps, ['pull'])
+        self.docker.fail = '--check-config'
+        with self.assertRaisesRegex(ctl.Refused, '已切回原镜像'):
+            self.latest('auto-upgrade')
+        self.assertIn('--drain-if-idle', self.docker.steps)
+        self.assertIn('--verify-backup', self.docker.steps)
+        self.assertEqual(self.docker.active, OLD)
+        self.assertTrue((self.root / ctl.AUTO_ATTEMPT).exists())
+        self.docker.steps.clear()
+        with self.assertRaisesRegex(ctl.Refused, '上次自动升级'):
+            self.latest('auto-upgrade')
+        self.assertEqual(self.docker.steps, [])
+        self.docker.fail = None
+        self.latest('upgrade-latest')
+        self.assertIn('--drain', self.docker.steps)
+        self.assertNotIn('--drain-if-idle', self.docker.steps)
+        self.assertEqual(self.docker.active, NEW)
+        self.assertFalse((self.root / ctl.AUTO_ATTEMPT).exists())
+
+    def test_successful_idle_upgrade_clears_the_attempt(self):
+        self.latest('auto-upgrade')
+        self.assertEqual(self.docker.active, NEW)
+        self.assertIn('--drain-if-idle', self.docker.steps)
+        self.assertNotIn('--drain', self.docker.steps)
+        self.assertFalse((self.root / ctl.AUTO_ATTEMPT).exists())
+        self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_lost_idle_ack_releases_only_its_lease(self):
+        self.docker.fail = 'lost-idle-ack'
+        with self.assertRaises(ctl.TimedOut):
+            self.latest('auto-upgrade')
+        self.assertFalse(self.docker.status['hostPaused'])
+        self.assertNotIn('stop', self.docker.steps)
+        self.assertIn('--release-idle-drain', self.docker.steps)
+        self.assertTrue((self.root / ctl.AUTO_ATTEMPT).exists())
+
+    def test_backup_timeout_recovers_only_when_helper_is_identified(self):
+        for condition in ('backup-timeout', 'unknown-backup'):
+            with self.subTest(condition=condition):
+                attempt = self.root / ctl.AUTO_ATTEMPT
+                if attempt.exists():
+                    attempt.unlink()
+                self.docker = Docker(self.root)
+                self.docker.fail = condition
+                with self.assertRaisesRegex(ctl.Refused, '原镜像已重新就绪|无法确认超时的备份容器'):
+                    self.latest('auto-upgrade')
+                known = condition == 'backup-timeout'
+                self.assertEqual(self.docker.state, 'running' if known else 'exited')
+                self.assertEqual(self.docker.active, OLD)
+                self.assertEqual('stop-backup' in self.docker.steps, known)
+                self.assertEqual(json.loads((self.root / ctl.AUTO_ATTEMPT).read_text())['phase'], 'backup')
+                self.assertFalse((self.root / ctl.PENDING).exists())
+
+    def test_crash_loop_recovers_previous_container(self):
+        self.docker.fail = 'crash-loop'
+        with self.assertRaisesRegex(ctl.Refused, '已切回原镜像'):
+            self.latest('auto-upgrade')
+        self.assertEqual(self.docker.active, OLD)
+        self.assertIn('disable-restarts', self.docker.steps)
+        self.assertIn('stop-crash-loop', self.docker.steps)
+        self.assertFalse((self.root / ctl.PENDING).exists())
+        self.assertEqual(json.loads((self.root / ctl.AUTO_ATTEMPT).read_text())['phase'], 'start-target')
+
+    def test_check_latest_verifies_current_official_image_even_without_update(self):
+        with patch.object(ctl.Release, 'latest', return_value=None), \
+             patch.object(ctl.Release, 'official', return_value=ctl.Release(OLD, '1.26.64', OLD[-40:])) as official:
+            self.apply(action='check-latest', image=None)
+            official.assert_called_once_with('1.26.64')
+        with patch.object(ctl.Release, 'official', return_value=ctl.Release(NEW, '1.26.64', OLD[-40:])):
+            with self.assertRaisesRegex(ctl.Refused, '当前镜像与正式发行不一致'):
+                self.apply(action='check-latest', image=None)
 
     def test_rollback_checks_groups_before_and_after_stop(self):
         self.apply()
