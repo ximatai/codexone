@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.75](https://github.com/ximatai/codexone/releases/tag/v1.26.75)**（2026-12-20），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.76](https://github.com/ximatai/codexone/releases/tag/v1.26.76)**（2026-12-22），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.76 修复 SQLite WAL 模式下的离线回退核对，并兼容 systemd 219 的升级定时服务。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.76)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50947049599)和[升级指南](docs/guide/backup-upgrade.md)。
 
 v1.26.75 支持标准 Compose 空闲时自动升级到已声明兼容的正式镜像，并提供手动检查和切换入口。现有部署首次需手动升级并配置宿主定时任务。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.75)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50598500123)和[升级指南](docs/guide/backup-upgrade.md)。
 
