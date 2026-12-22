@@ -231,7 +231,7 @@ impl DataPlane {
         }
         let result = async {
             if let Some(connector) = &self.websocket
-                && let Some(response) = codexone_websocket::upgrade_response(&request, true)?
+                && let Some(mut response) = codexone_websocket::upgrade_response(&request, true)?
             {
                 let session = ws::Session::new(
                     self.images.clone(),
@@ -240,8 +240,10 @@ impl DataPlane {
                     self.managed.clone(),
                     self.protocol_extensions.clone(),
                     request.headers(),
+                    &request_id,
                 )
                 .await?;
+                let sampled = session.trace_ingress();
                 let upgrade = ws::Upgrade::new(
                     hyper::upgrade::on(&mut request),
                     session,
@@ -250,6 +252,13 @@ impl DataPlane {
                 upgrades
                     .try_send(upgrade)
                     .map_err(|_| ProtocolError::new(503, "capacity_exceeded"))?;
+                if sampled {
+                    crate::diagnostics::websocket_ingress(&request_id, "upgrade_accepted", None);
+                }
+                response.headers_mut().insert(
+                    "x-request-id",
+                    request_id.parse().expect("request UUID header"),
+                );
                 return Ok(reply::from_bytes(response.map(|()| Bytes::new())));
             }
             self.route(request, execution, &request_id, pending).await
@@ -423,6 +432,17 @@ impl DataPlane {
         let configuration = self.configuration();
         let (parts, incoming) = incoming.into_parts();
         let declared_length = incoming.size_hint().exact();
+        let ingress_began = Instant::now();
+        let trace_ingress = crate::diagnostics::sample_http_ingress();
+        if trace_ingress {
+            let declared = declared_length.and_then(|length| usize::try_from(length).ok());
+            crate::diagnostics::http_ingress(
+                request_id,
+                "headers_ready",
+                declared,
+                ingress_began.elapsed(),
+            );
+        }
         if let Some(length) = declared_length
             && length > protocol::MAX_REQUEST_BYTES as u64
         {
@@ -477,6 +497,14 @@ impl DataPlane {
                 .map_err(bad_read)?;
             (body, permit, None)
         };
+        if trace_ingress {
+            crate::diagnostics::http_ingress(
+                request_id,
+                "body_ready",
+                Some(body.len()),
+                ingress_began.elapsed(),
+            );
+        }
         let image_ids = image_ids(configuration);
         let mut request = protocol::Request::parse(
             &body,

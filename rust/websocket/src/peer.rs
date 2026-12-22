@@ -1,4 +1,10 @@
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use codexone_http_upstream::UploadDiagnostics;
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
@@ -14,13 +20,15 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use crate::{
-    CancellationToken, DownstreamSocket, QUEUE_TIMEOUT, Socket, SocketEnd, SocketIo,
+    CancellationToken, CloseHandshake, DownstreamSocket, QUEUE_TIMEOUT, Socket, SocketEnd,
+    SocketIo,
     ingress::{FrameEvent, FrameReader, IngressMessage, IngressRefusal},
     protocol::websocket_ingress_error,
 };
 
 pub(crate) const DOWNSTREAM_QUEUE_BYTES: usize = 72 * 1024 * 1024;
 const QUEUE_ITEMS: usize = 64;
+const IDLE_CLOSE_GRACE: Duration = Duration::from_millis(500);
 
 pub(crate) struct Packet<T = Utf8Bytes> {
     pub event: T,
@@ -56,11 +64,18 @@ impl Receipt {
 
 type WriteQueue = mpsc::Sender<PendingWrite>;
 
+#[derive(Default)]
+struct CloseState {
+    started: AtomicBool,
+    peer_code: OnceLock<u16>,
+}
+
 struct Reader<T> {
     input: mpsc::Sender<Result<Packet<T>, SocketEnd>>,
     output: WriteQueue,
     bytes: Arc<Semaphore>,
     closed: CancellationToken,
+    close: Arc<CloseState>,
     write_failed: CancellationToken,
 }
 
@@ -116,6 +131,7 @@ pub(crate) struct Peer<T = Utf8Bytes> {
     output_bytes: Arc<Semaphore>,
     tasks: JoinSet<()>,
     read_closed: CancellationToken,
+    close: Arc<CloseState>,
     write_failed: CancellationToken,
     provider: bool,
 }
@@ -136,6 +152,27 @@ impl Peer<IngressMessage> {
                         frame = frames.next() => frame,
                     };
                     match frame {
+                        Ok(FrameEvent::Close(frame)) => {
+                            let code = frame.as_ref().map_or(1005, |frame| frame.code.into());
+                            let _ = reader.close.peer_code.set(code);
+                            reader.closed.cancel();
+                            if !reader.close.started.load(Ordering::Acquire)
+                                && let Ok(receipt) = write_frame(
+                                    &reader.output,
+                                    Message::Close(frame),
+                                    Instant::now() + QUEUE_TIMEOUT,
+                                    None,
+                                    None,
+                                )
+                                .await
+                            {
+                                let _ = receipt.wait().await;
+                            }
+                            return SocketEnd::Close(code);
+                        }
+                        // A locally initiated close leaves the reader open only for the peer's
+                        // close frame. In-flight frames do not reopen the writer or enter the queue.
+                        Ok(_) if reader.close.started.load(Ordering::Acquire) => continue,
                         Ok(FrameEvent::Text(message)) => {
                             let size = message.text.len();
                             if let Err(end) = reader.push(message, size).await {
@@ -158,22 +195,6 @@ impl Peer<IngressMessage> {
                             if let Err(end) = enqueue_control(&reader.output, command).await {
                                 return end;
                             }
-                        }
-                        Ok(FrameEvent::Close(frame)) => {
-                            let code = frame.as_ref().map_or(1005, |frame| frame.code.into());
-                            reader.closed.cancel();
-                            if let Ok(receipt) = write_frame(
-                                &reader.output,
-                                Message::Close(frame),
-                                Instant::now() + QUEUE_TIMEOUT,
-                                None,
-                                None,
-                            )
-                            .await
-                            {
-                                let _ = receipt.wait().await;
-                            }
-                            return SocketEnd::Close(code);
                         }
                         Err(end) => return end,
                     }
@@ -261,11 +282,13 @@ impl<T: Send + 'static> Peer<T> {
         let reader_closed = read_closed.clone();
         let write_failed = CancellationToken::new();
         let writer_failed = write_failed.clone();
+        let close = Arc::new(CloseState::default());
         let read = reader(Reader {
             input: incoming.clone(),
             output: output.clone(),
             bytes: Arc::new(Semaphore::new(input_bytes)),
             closed: read_closed.clone(),
+            close: close.clone(),
             write_failed: write_failed.clone(),
         });
         tasks.spawn(async move {
@@ -315,6 +338,7 @@ impl<T: Send + 'static> Peer<T> {
             output_bytes: Arc::new(Semaphore::new(output_bytes)),
             tasks,
             read_closed,
+            close,
             write_failed,
             provider,
         }
@@ -361,12 +385,18 @@ impl<T: Send + 'static> Peer<T> {
         self.queue(text, deadline).await?.wait().await
     }
 
-    pub async fn close(&mut self, code: CloseCode) {
+    pub async fn close(
+        &mut self,
+        code: CloseCode,
+        wait_for_peer: bool,
+        cancellation: &CancellationToken,
+    ) -> CloseHandshake {
+        self.close.started.store(true, Ordering::Release);
         let frame = Message::Close(Some(CloseFrame {
             code,
             reason: Utf8Bytes::default(),
         }));
-        if let Ok(receipt) = write_frame(
+        let sent = match write_frame(
             &self.output,
             frame,
             Instant::now() + QUEUE_TIMEOUT,
@@ -375,9 +405,24 @@ impl<T: Send + 'static> Peer<T> {
         )
         .await
         {
-            let _ = receipt.wait().await;
-        }
+            Ok(receipt) => receipt.wait().await.is_ok(),
+            Err(_) => false,
+        };
+        let result = if !sent {
+            CloseHandshake::WriteFailed
+        } else if !wait_for_peer {
+            CloseHandshake::Written
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => CloseHandshake::Written,
+                _ = self.read_closed.cancelled() => self.close.peer_code.get().copied()
+                    .map_or(CloseHandshake::ReadEndedWithoutClose, CloseHandshake::PeerClosed),
+                _ = tokio::time::sleep(IDLE_CLOSE_GRACE) => CloseHandshake::PeerTimeout,
+            }
+        };
         self.stop().await;
+        result
     }
 
     pub async fn stop(&mut self) {

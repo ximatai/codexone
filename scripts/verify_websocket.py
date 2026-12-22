@@ -12,6 +12,7 @@ import struct
 import tempfile
 import threading
 import time
+from uuid import UUID
 import argparse
 from verify_protocol import TOKEN, connect, start, stop, latest, dump_gateway_failure
 
@@ -93,7 +94,7 @@ class WebSocketHandshakeRejected(AssertionError):
 
 
 def dial(port, path='/v1/responses', authorized=True, extension_offer=False, token=TOKEN, headers=None, timeout=5,
-         *, expected_max_message_bytes=None):
+         *, expected_max_message_bytes=None, response_headers=None):
     sock = socket.create_connection(('127.0.0.1', port), timeout=timeout)
     try:
         key = base64.b64encode(os.urandom(16)).decode()
@@ -115,6 +116,11 @@ def dial(port, path='/v1/responses', authorized=True, extension_offer=False, tok
             limits = [line[len(prefix):].strip() for line in header.lower().split(b'\r\n')
                       if line.startswith(prefix)]
             assert limits == [str(expected_max_message_bytes).encode()], limits
+        if response_headers is not None:
+            for line in header.decode('ascii').splitlines()[1:]:
+                if line:
+                    name, value = line.split(':', 1)
+                    response_headers[name.lower()] = value.strip()
         return sock
     except BaseException:
         sock.close()
@@ -294,7 +300,8 @@ def main():
                     assert connection.execute('SELECT COUNT(*) FROM attempts').fetchone()[0] == 0
                 print('PASS: extension offer is declined without negotiation; unnegotiated RSV frames close before dispatch')
                 # A local handshake must not open a provider socket.
-                with dial(ports['data'], extension_offer=True) as downstream:
+                handshake = {}
+                with dial(ports['data'], extension_offer=True, response_headers=handshake) as downstream:
                     time.sleep(0.05)
                     assert provider.connections == 0
                     send(downstream, b'synthetic-ping', masked=True, opcode=9)
@@ -575,7 +582,20 @@ def main():
                     pending.close()
                 output = process.stdout.read()
                 assert TOKEN.encode() not in output and temporary.encode() not in output
+                connection_id = handshake['x-request-id']
+                assert UUID(connection_id).version == 4
+                trace = [line for line in output.decode().splitlines()
+                         if f'connection_id={connection_id} ' in line]
+                stages = [line.split('stage=', 1)[1].split()[0] for line in trace if ' stage=' in line]
+                assert stages == ['upgrade_accepted', 'upgrade_ready', 'first_create', 'first_admitted'], trace
+                turn_ids = [line.split('request_id=', 1)[1] for line in trace if 'stage=first_' in line]
+                assert len(set(turn_ids)) == 1, trace
+                with sqlite3.connect(db) as connection:
+                    assert connection.execute('SELECT COUNT(*) FROM attempts WHERE request_id=?',
+                                              (turn_ids[0],)).fetchone() == (1,)
+                assert any('session ended' in line for line in trace), trace
                 print('PASS: silent downstream close cancels provider; shutdown owns pending negotiations and releases sockets')
+                print('PASS: ingress log connects the 101 request ID to the first admitted turn in the ledger')
                 stop(process)
                 process, ports = start(str(args.binary.resolve()), config, directory)
                 output = b''

@@ -21,7 +21,7 @@ use codexone_websocket::{
 use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, HeaderValue, Request, StatusCode};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex},
     net::TcpListener,
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
     time::{Instant, timeout},
@@ -858,11 +858,84 @@ async fn native_client_with(
         },
         budget,
     );
-    let task =
-        tokio::spawn(
-            async move { serve_native(server, app, NativeOptions::default(), &cancel).await },
-        );
+    let task = tokio::spawn(async move {
+        serve_native(server, app, NativeOptions::default(), &cancel)
+            .await
+            .reason
+    });
     (client, rx, task)
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_idle_close_accepts_peer_reply_and_a_fresh_connection() {
+    let app = Arc::new(TestApp::default());
+    let (mut client, mut receiver, mut task) = native_client(app.clone()).await;
+    client.send(text(CREATE)).await.unwrap();
+    let mut provider = provider_ready(&mut receiver).await;
+    read_json(&mut provider).await;
+    provider.send(text(COMPLETED)).await.unwrap();
+    assert_eq!(
+        member(&read_json(&mut client).await, "type"),
+        "response.completed"
+    );
+
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert!(matches!(
+        read(&mut client).await,
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            ..
+        }))
+    ));
+    // A ping already in transit must not short-circuit the close handshake.
+    client
+        .get_mut()
+        .write_all(&masked_header(0x89, 0))
+        .await
+        .unwrap();
+    assert!(timeout(Duration::from_millis(50), &mut task).await.is_err());
+    client.flush().await.unwrap();
+    let end = timeout(Duration::from_millis(100), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(end, NativeEnd::Idle));
+
+    let (mut reconnected, mut receiver, task) = native_client(app.clone()).await;
+    reconnected.send(text(CREATE)).await.unwrap();
+    let mut provider = provider_ready(&mut receiver).await;
+    read_json(&mut provider).await;
+    provider.send(text(COMPLETED)).await.unwrap();
+    assert_eq!(
+        member(&read_json(&mut reconnected).await, "type"),
+        "response.completed"
+    );
+    assert_eq!(app.admissions.load(Ordering::Relaxed), 2);
+    drop(reconnected);
+    timeout(TEST_TIMEOUT, task).await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_idle_close_times_out_if_peer_does_not_reply() {
+    let (mut client, _, mut task) = native_client(Arc::new(TestApp::default())).await;
+    let close = timeout(Duration::from_secs(11), client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(close, Message::Close(_)));
+    let close_received = Instant::now();
+    assert!(
+        timeout(Duration::from_millis(100), &mut task)
+            .await
+            .is_err()
+    );
+    let end = timeout(Duration::from_millis(500), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(end, NativeEnd::FirstCreateTimeout));
+    assert_eq!(close_received.elapsed(), Duration::from_millis(500));
 }
 
 async fn provider_ready(

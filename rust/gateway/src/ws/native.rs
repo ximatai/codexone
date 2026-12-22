@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use codexone_execution::{self as execution, Failure};
@@ -42,22 +45,40 @@ impl Upgrade {
     }
 
     pub async fn serve(self, draining: &CancellationToken, clients: Option<&Arc<DataClients>>) {
+        let session = self.session;
+        let trace = |stage| {
+            if session.trace_ingress() {
+                diagnostics::websocket_ingress(&session.connection_id, stage, None);
+            }
+        };
         let io = tokio::select! {
             biased;
-            _ = draining.cancelled() => return,
+            _ = draining.cancelled() => {
+                trace("upgrade_cancelled");
+                return;
+            }
             io = self.io => match io {
                 Ok(io) => io,
-                Err(_) => return,
+                Err(_) => {
+                    trace("upgrade_failed");
+                    return;
+                }
             },
         };
-        let _client = clients.map(|clients| clients.register(&self.session.key_id));
+        trace("upgrade_ready");
+        let _client = clients.map(|clients| clients.register(&session.key_id));
         let options = NativeOptions {
-            budget: super::budget(self.session.images.configuration().budget, false),
+            budget: super::budget(session.images.configuration().budget, false),
         };
         let socket = websocket::downstream_socket(TokioIo::new(io), self.bodies);
         let began = Instant::now();
-        let end = websocket::serve_native(socket, self.session, options, draining).await;
-        diagnostics::websocket_session_end(end, began.elapsed());
+        let end = websocket::serve_native(socket, session.clone(), options, draining).await;
+        diagnostics::websocket_session_end(
+            &session.connection_id,
+            session.trace_ingress(),
+            end,
+            began.elapsed(),
+        );
     }
 }
 
@@ -71,6 +92,10 @@ pub struct Session {
     protocol_extensions: Arc<ClientProtocolExtensions>,
     client: Client,
     request_client: execution::RequestClient,
+    connection_id: String,
+    trace_ingress: bool,
+    traced_prepare: AtomicBool,
+    traced_admission: AtomicBool,
     first_attempt: OnceLock<String>,
     previous_turns: Mutex<HashMap<String, TurnSnapshot>>,
 }
@@ -88,6 +113,7 @@ impl Session {
         managed: Option<Arc<ManagedRoute>>,
         protocol_extensions: Arc<ClientProtocolExtensions>,
         headers: &HeaderMap,
+        connection_id: &str,
     ) -> Result<Self, ResponseError> {
         let bearer = headers::values(headers, "authorization");
         let (authorization, key_id) = match managed {
@@ -124,9 +150,17 @@ impl Session {
             protocol_extensions,
             client: Client::inspect(headers),
             request_client: headers::request_client(headers, execution::Transport::Websocket),
+            connection_id: connection_id.to_owned(),
+            trace_ingress: diagnostics::sample_websocket_ingress(),
+            traced_prepare: AtomicBool::new(false),
+            traced_admission: AtomicBool::new(false),
             first_attempt: OnceLock::new(),
             previous_turns: Mutex::default(),
         })
+    }
+
+    pub fn trace_ingress(&self) -> bool {
+        self.trace_ingress
     }
 }
 
@@ -188,6 +222,9 @@ impl NativeApplication for Session {
         lane: &str,
         document: JsonValue,
     ) -> Result<PreparedCreate<Input>, ProtocolError> {
+        if self.trace_ingress && !self.traced_prepare.swap(true, Ordering::Relaxed) {
+            diagnostics::websocket_ingress(&self.connection_id, "first_create", Some(request_id));
+        }
         let mut rejection = diagnostics::Rejection::default();
         let result = self
             .prepare_turn(request_id, lane, document, &mut rejection)
@@ -214,7 +251,16 @@ impl NativeApplication for Session {
             .admit_turn(input, identity, deadline, &mut rejection)
             .await;
         match result {
-            Ok(admitted) => Ok(admitted),
+            Ok(admitted) => {
+                if self.trace_ingress && !self.traced_admission.swap(true, Ordering::Relaxed) {
+                    diagnostics::websocket_ingress(
+                        &self.connection_id,
+                        "first_admitted",
+                        Some(&request_id),
+                    );
+                }
+                Ok(admitted)
+            }
             Err(error) => {
                 self.rejected(&request_id, &rejection, error.protocol).await;
                 Err(error.protocol)
