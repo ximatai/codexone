@@ -56,7 +56,11 @@ Rust 按 Cargo crate 运行单元和集成测试，网关还包含托管进程�
 
 在固定版本的 `--client` 命令后单独加 `--scenario spend`，用真实 CLI 的 `account/rateLimits/read` 验证托管 Key 通过 `usage_url` 读取当月估算。分别设置参考预算、取消预算，两次都核对美元、金额、剩余比例和触顶状态。断言未开启对话、合成提供者调用数和准入记录均为零。该项需要支持此接口的客户端，已验证 0.178.0 与 0.179.0。
 
+用 CLI 0.180.0 加 `--scenario status` 验证 `/status` 使用的带 `threadId` 的同一个 RPC。临时线程选择配置了 `usage_url` 的 provider，默认 provider 省略费用地址。两种预算配置均读取线程 provider 的费用，期间零模型派发及零准入记录。
+
 用 CLI 0.179.0 或支持轮内 HTTP 连接池复用的固定客户端，运行 `verify_default_client.py` 时加 `--scenario tools --catalog default --check-http-reuse`，分别指定 `--transport http` 和 `--transport bridge`。回环观察端逐字节转发网关响应，并核对同一个 HTTP/1.1 socket 承载两次生成请求，每次响应都有 `[DONE]` 和零长度终止块。
+
+用 CLI 0.180.0 运行 `verify_default_client.py --scenario pre-turn-compact --catalog default`，在同一个 App Server 线程完成一轮工具往返，再发送足以跨过压缩阈值的长输入。按需用 `--transport` 选择 HTTP、桥接或原生 WebSocket。检查轮前压缩 v2 所见的开发者、用户、工具和助手历史，原生 WebSocket 按 `previous_response_id` 还原增量历史。长输入只出现一次，位于新压缩上下文之后。核对旧引用边界、压缩对象绑定及同一身份的结算。相同传输可另用 `--scenario exec-flags --catalog default` 检查 `--effort high --reasoning-summary detailed --verbosity low --service-tier flex` 的实际出站字段。
 
 原生 WebSocket 执行通过回环观察端逐轮记录 `response.create` 是否预热，逐项对照合成上游实际收到的次序和数量。[CLI 0.178.0 的预热](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/client.rs#L17-L27) 按启动时机尽力完成。每个独立 exec 进程可以不预热，或在第一条实际请求前发送一次 `generate=false`。普通生成、工具往返和压缩仍分别要求一、二和三条非预热请求。缺失、额外或错序预热均失败。需要预热的四项连续性测试会等待合成上游完成预热再提交首轮，10 秒未观察到即失败。
 
