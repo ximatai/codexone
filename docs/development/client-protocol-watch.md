@@ -17,8 +17,12 @@
 ## 待验证的客户端变化
 
 - GIF 工具参数受客户端门控。使用启用 GIF 的客户端分别验收原生生成和参考图编辑，检查实际格式。客户端附件存储可能返回文件引用，出现兼容问题时再核对文件归属和访问范围。 [GIF 请求源码](https://github.com/openai/codex/blob/1f1f6ebb6c156d5ab1d4745155f340b897b24f02/codex-rs/codex-api/src/images.rs) · [稳定版图片工具](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/ext/image-generation/src/tool.rs#L266)
-- CLI 0.180 预发布版区分了 ChatGPT 账号分析与网关费用的命令入口。稳定版发布后复核 `/usage` 和 `/status`，再更新 Key 配置说明。 [上游变更](https://github.com/openai/codex/pull/69005)
+- CLI 0.180.0 按活跃账号和 provider 决定是否显示 ChatGPT 账号分析入口。网关月度费用使用 `/status`，已验收其 RPC，实际终端的 `/usage` 和 `/status` 呈现待复核。 [上游变更](https://github.com/openai/codex/pull/69005)
 - CLIProxyAPI 与 Sub2API 已加入可选视频上传和 `video_read` 桥接。若后续需要接入，先确认文件访问归属、暂存容量、清理时机和按轮结算。 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/pull/9106) · [Sub2API](https://github.com/Wei-Shaw/sub2api/releases/tag/v0.2.30)
+
+## CLI 0.180.0 验收
+
+[官方 CLI 0.180.0](https://github.com/openai/codex/releases/tag/rust-v0.180.0)在 macOS arm64 与隔离 Linux amd64 中通过 HTTP、HTTP→WebSocket 桥接与原生 WebSocket 的轮前压缩 v2 验收。覆盖长输入仅出现在压缩后的生成、旧引用边界、历史顺序和同身份结算，以及 exec 新增参数与会话级费用 RPC。复验组合、制品校验和平台限制见[验收记录](../changes/cli-180/tasks.md)。
 
 ## CLI 0.179.0 验收
 

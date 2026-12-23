@@ -14,32 +14,64 @@ fn feed(
 #[test]
 fn every_split_keeps_multiline_utf8_frames_and_original_wire_bytes() {
     let comment = b": synthetic\n\n";
-    let data = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\r\ndata: \"delta\":\"合成文本\"}\r\n\r\n".as_bytes();
+    let heartbeat = b"event: keepalive\r\ndata: \t \r\ndata:\r\n\r\n";
+    let data = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\r\ndata:\r\ndata: \"delta\":\"合成文本\"}\r\n\r\n".as_bytes();
     let done = b"data: [DONE]\n\n";
-    let post_done = b": trailing comment\r\n\r\n";
-    let stream = [comment.as_slice(), data, done, post_done].concat();
+    let post_done = b"data:   \t\n\n";
+    let stream = [comment.as_slice(), heartbeat, data, done, post_done].concat();
 
     for split in 0..=stream.len() {
-        let mut decoder = SseDecoder::default();
+        let mut decoder = SseDecoder::default().with_whitespace_heartbeats();
         let mut seen = Vec::new();
         feed(&mut decoder, &stream[..split], &mut seen).unwrap();
         feed(&mut decoder, &stream[split..], &mut seen).unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         assert_eq!(seen[0], (comment.to_vec(), SsePayload::Ignored));
-        let SsePayload::Json(value) = &seen[1].1 else {
+        assert_eq!(seen[1], (heartbeat.to_vec(), SsePayload::Ignored));
+        let SsePayload::Json(value) = &seen[2].1 else {
             panic!("expected a JSON event");
         };
-        assert_eq!(seen[1].0, data);
+        assert_eq!(seen[2].0, data);
         assert_eq!(
             value.get("delta").and_then(|delta| delta.as_str()),
             Some("合成文本")
         );
-        assert_eq!(seen[2], (done.to_vec(), SsePayload::Done));
-        assert_eq!(seen[3], (post_done.to_vec(), SsePayload::Ignored));
+        assert_eq!(seen[3], (done.to_vec(), SsePayload::Done));
+        assert_eq!(seen[4], (post_done.to_vec(), SsePayload::Ignored));
         assert!(decoder.saw_done());
         assert!(decoder.is_at_event_boundary());
         assert_eq!(decoder.finish(), Ok(()));
     }
+}
+
+#[test]
+fn whitespace_heartbeats_preserve_errors_and_require_a_complete_frame() {
+    for invalid in [
+        "event: response.failed\ndata:\n\n",
+        "event: error\ndata: \t\n\n",
+        "event: response.completed\ndata: \t\n\n",
+        "event: keepalive\ndata: \u{00a0}\n\n",
+        "event: keepalive\ndata: not-json\n\n",
+        "data: [DONE] \t\n\n",
+    ] {
+        let mut decoder = SseDecoder::default().with_whitespace_heartbeats();
+        assert_eq!(
+            decoder.next_frame(&mut invalid.as_bytes()),
+            Err(SseError::InvalidEvent),
+            "{invalid:?}",
+        );
+    }
+
+    let mut decoder = SseDecoder::default().with_whitespace_heartbeats();
+    let mut chunk = &b"event: ping\ndata: \t\n"[..];
+    assert_eq!(decoder.next_frame(&mut chunk), Ok(None));
+    assert_eq!(decoder.finish(), Err(SseError::IncompleteEvent));
+
+    let mut decoder = SseDecoder::default();
+    assert_eq!(
+        decoder.next_frame(&mut &b"event: keepalive\ndata: \t\n\n"[..]),
+        Err(SseError::InvalidEvent),
+    );
 }
 
 #[test]
@@ -91,7 +123,7 @@ fn an_error_in_the_same_chunk_never_erases_preceding_usage() {
 
 #[test]
 fn done_rejects_more_data_and_eof_only_checks_the_boundary() {
-    let mut decoder = SseDecoder::default();
+    let mut decoder = SseDecoder::default().with_whitespace_heartbeats();
     let mut chunk = &b"data: 0\n\ndata: [DONE]\n\ndata: \n\ndata: {}\n\n"[..];
     assert!(matches!(
         decoder.next_frame(&mut chunk).unwrap().unwrap().payload,

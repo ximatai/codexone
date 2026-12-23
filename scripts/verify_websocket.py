@@ -15,6 +15,7 @@ import time
 from uuid import UUID
 import argparse
 from verify_protocol import GatewayLogs, TOKEN, connect, start, stop, latest, dump_gateway_failure
+from verify_protocol import TERMINAL_CASES, terminal_events, fetch_stream_terminal, verify_stream_terminals
 
 
 BURST_COUNT = 96
@@ -193,6 +194,10 @@ class Provider(BaseHTTPRequestHandler):
                 lane = {'stream_id': create['stream_id']} if 'stream_id' in create else {}
                 if create['input'] == 'invalid-upstream-lane':
                     lane = {'stream_id': 'invalid lane'}
+                if isinstance(create['input'], str) and create['input'] in TERMINAL_CASES:
+                    for event in terminal_events(create['input'], response['id']):
+                        send(self.connection, {**event, **lane})
+                    continue
                 if timed_warmup:
                     send(self.connection, {**TIMING_METRICS, **lane})
                 send(self.connection, {'type': 'response.created', 'response': {**response, 'status': 'in_progress', 'usage': None}, **lane})
@@ -254,7 +259,7 @@ def turn(sock, value):
         assert opcode == 1
         event = json.loads(data)
         events.append(event)
-        if event['type'] in ('response.completed', 'error'):
+        if event['type'] in ('response.completed', 'response.failed', 'response.incomplete', 'error'):
             return events
         assert len(events) < 20
 
@@ -413,6 +418,23 @@ def main():
                     assert status == 200 and b'completed' in body
                     assert latest(db, 'settled')['estimatedMicros'] == 8
                 print('PASS: native handshake is local; masking/fragmentation/ping; same-socket continuation; HTTP JSON/SSE to WS bridges')
+                connections = provider.connections
+                with dial(ports['data']) as downstream:
+                    verify_stream_terminals(db, provider, lambda prompt: turn(
+                        downstream, {'model': 'synthetic-text', 'input': prompt}))
+                    assert turn(downstream, {'model': 'synthetic-text', 'input': 'continue'})[-1]['type'] == 'response.completed'
+                    assert latest(db, 'settled')['outputTokens'] == 3
+                assert provider.connections == connections + 1
+                verify_stream_terminals(db, provider, lambda prompt: fetch_stream_terminal(ports['data'], prompt))
+                for prompt in ('terminal-after-output', 'terminal-interrupted'):
+                    before = provider.calls
+                    status, body = connect(ports['data'], 'POST', '/v1/responses',
+                                           {'model': 'synthetic-text', 'input': prompt})
+                    document = json.loads(body)
+                    assert status == 200 and provider.calls == before + 1
+                    assert document == terminal_events(prompt, document['id'])[-1]['response']
+                    assert latest(db, 'settled')['outputTokens'] == 3
+                print('PASS: native WS and HTTP bridges retain failed/incomplete terminals and settle once')
                 before = provider.calls
                 with sqlite3.connect(db) as connection:
                     mark = connection.execute('SELECT max(rowid) FROM attempts').fetchone()[0]

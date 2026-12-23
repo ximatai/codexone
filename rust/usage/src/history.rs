@@ -272,7 +272,10 @@ fn page(
           json_extract(admission_json,'$.reasoningEffort'),json_extract(admission_json,'$.serviceTier'),
           json_extract(outcome_json,'$.actualServiceTier'),COALESCE(json_extract(admission_json,'$.requestMetadataRecorded'),0),
           json_extract(usage_json,'$.svgAuthorModel'),json_extract(usage_json,'$.usageMissingReasons'),
-          json_extract(outcome_json,'$.upstreamIncompleteReason'),NULL,json_extract(admission_json,'$.routingReason'),
+          CASE WHEN json_extract(outcome_json,'$.upstreamIncompleteReason')='unspecified'
+                    AND json_type(outcome_json,'$.upstreamInterrupted')='true' THEN 'interrupted'
+               ELSE json_extract(outcome_json,'$.upstreamIncompleteReason') END,
+          NULL,json_extract(admission_json,'$.routingReason'),
           json_extract(outcome_json,'$.firstTokenMilliseconds'),json_extract(outcome_json,'$.firstTextMilliseconds'),
           json_extract(admission_json,'$.client.kind'),json_extract(admission_json,'$.client.version'),
           json_extract(admission_json,'$.client.transport'),json_extract(outcome_json,'$.fault'),

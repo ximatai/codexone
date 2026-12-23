@@ -24,6 +24,58 @@ pub(crate) fn provider_fault(provider: &ProviderFailure) -> Option<execution::Fa
     execution::Fault::provider(provider.protocol.code, code, kind)
 }
 
+pub(crate) fn terminal_failure(
+    terminal: protocol::Terminal,
+    failed: Option<&protocol::FailedTerminal>,
+) -> Option<execution::Failure> {
+    use execution::Failure;
+    match terminal {
+        protocol::Terminal::Completed => None,
+        protocol::Terminal::Failed => Some(failed.map_or(Failure::UpstreamRejected, |failed| {
+            ResponseError::from(failed.provider.protocol).failure()
+        })),
+        protocol::Terminal::Incomplete(_) => Some(Failure::Indeterminate),
+    }
+}
+
+pub(crate) fn record_terminal(
+    outcome: &mut execution::Outcome,
+    terminal: protocol::Terminal,
+    failed: Option<&protocol::FailedTerminal>,
+) {
+    use execution::{Failure, IncompleteReason};
+    match terminal {
+        protocol::Terminal::Failed => {
+            if let Some(failed) = failed {
+                outcome.fault = provider_fault(&failed.provider);
+                if !failed.rejected_before_processing
+                    || outcome.failure == Some(Failure::UpstreamUnavailable)
+                {
+                    outcome.suppress_provider_health();
+                } else if outcome.failure == Some(Failure::RateLimited) {
+                    outcome.cooldown_seconds =
+                        failed.provider.account_cooldown(outcome.at_unix_seconds);
+                }
+            }
+        }
+        protocol::Terminal::Incomplete(reason) => {
+            use protocol::IncompleteReason as Wire;
+            outcome.upstream_incomplete_reason = Some(match reason {
+                Wire::MaxOutputTokens => IncompleteReason::MaxOutputTokens,
+                Wire::MaxMessages => IncompleteReason::MaxMessages,
+                Wire::ContentFilter => IncompleteReason::ContentFilter,
+                Wire::Steered => IncompleteReason::Steered,
+                Wire::Interrupted => {
+                    outcome.mark_upstream_interrupted();
+                    return;
+                }
+                Wire::Unspecified => IncompleteReason::Unspecified,
+            });
+        }
+        protocol::Terminal::Completed => {}
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn diagnostics_require_class_and_evidence_to_agree() {
@@ -387,22 +439,14 @@ impl Attempt {
     }
 
     fn terminal(&mut self, delivery: &protocol::Delivery) -> Option<Delivery> {
-        use execution::{Failure, IncompleteReason};
-        let failure = match delivery.terminal {
-            None | Some(protocol::Terminal::Completed) => None,
-            Some(protocol::Terminal::Failed) => Some(Failure::UpstreamRejected),
-            Some(protocol::Terminal::Incomplete(_)) => Some(Failure::Indeterminate),
-        };
+        let failed = delivery.failed_terminal.as_ref();
+        let failure = delivery
+            .terminal
+            .and_then(|terminal| terminal_failure(terminal, failed));
         let mut outcome = self.outcome(failure);
         outcome.actual_service_tier = delivery.actual_service_tier.clone();
-        if let Some(protocol::Terminal::Incomplete(reason)) = delivery.terminal {
-            outcome.upstream_incomplete_reason = Some(match reason {
-                protocol::IncompleteReason::MaxOutputTokens => IncompleteReason::MaxOutputTokens,
-                protocol::IncompleteReason::MaxMessages => IncompleteReason::MaxMessages,
-                protocol::IncompleteReason::ContentFilter => IncompleteReason::ContentFilter,
-                protocol::IncompleteReason::Steered => IncompleteReason::Steered,
-                protocol::IncompleteReason::Unspecified => IncompleteReason::Unspecified,
-            });
+        if let Some(terminal) = delivery.terminal {
+            record_terminal(&mut outcome, terminal, failed);
         }
         let lease = self.lease.take().expect("active execution");
         crate::diagnostics::compact_failure(lease.admission(), failure);
@@ -654,13 +698,7 @@ pub(crate) async fn discard_priming(
                 })?;
                 reader.mark_progress(delivery.progress)?;
                 if let Some(terminal) = delivery.terminal {
-                    let failure = match terminal {
-                        protocol::Terminal::Completed => None,
-                        protocol::Terminal::Failed => Some(execution::Failure::UpstreamRejected),
-                        protocol::Terminal::Incomplete(_) => {
-                            Some(execution::Failure::Indeterminate)
-                        }
-                    };
+                    let failure = terminal_failure(terminal, None);
                     let mut outcome = execution::Outcome::new(failure, unix_time());
                     outcome.actual_service_tier = delivery.actual_service_tier;
                     return Ok(outcome);

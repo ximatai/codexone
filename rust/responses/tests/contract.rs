@@ -447,6 +447,57 @@ fn model_catalog_subreason_survives_only_on_model_not_found() {
 }
 
 #[test]
+fn failed_terminal_uses_structured_error_and_explicit_failure_status() {
+    for (error, class, cooldown, explicit) in [
+        (
+            r#"{"code":"usage_limit_reached","resets_in_seconds":37}"#,
+            "upstream_rate_limited",
+            Some(37),
+            true,
+        ),
+        (
+            r#"{"code":"unknown","type":"usage_limit_reached"}"#,
+            "upstream_rate_limited",
+            None,
+            true,
+        ),
+        (
+            r#"{"status":401,"code":"usage_limit_reached","resets_in_seconds":37}"#,
+            "upstream_authentication_rejected",
+            None,
+            true,
+        ),
+        (
+            r#"{"code":"spend_limit_reached","type":"usage_limit_reached","resets_in_seconds":37}"#,
+            "upstream_rejected",
+            None,
+            true,
+        ),
+        (
+            r#"{"message":"The usage limit has been reached"}"#,
+            "upstream_rejected",
+            None,
+            false,
+        ),
+    ] {
+        let mut stream = ResponseStream::new(true, TEXT);
+        let observed = event(
+            &mut stream,
+            &format!(
+                r#"{{"type":"response.failed","status":200,"response":{{"id":"resp_synthetic","error":{error}}}}}"#
+            ),
+        );
+        assert_eq!(observed.usage.first().is_some(), explicit);
+        let delivery = observed.result.unwrap();
+        assert_eq!(delivery.terminal, Some(Terminal::Failed));
+        let failed = delivery.failed_terminal.unwrap();
+        assert_eq!(failed.provider.protocol.code, class);
+        assert_eq!(failed.provider.cooldown_seconds, cooldown);
+        assert_eq!(failed.rejected_before_processing, explicit);
+    }
+}
+
+#[test]
 fn statusless_provider_errors_normalize_only_the_client_status() {
     let overload = "server_is_overloaded";
     let project = "project_spend_limit_exceeded";
@@ -527,6 +578,9 @@ fn statusless_provider_errors_normalize_only_the_client_status() {
 #[test]
 fn streaming_termination_distinguishes_done_and_trailing_frame_failure() {
     let mut stream = ResponseStream::new(true, TEXT);
+    let mut heartbeat = &b"event: keepalive\ndata: \t\n\n"[..];
+    assert!(stream.next_event(&mut heartbeat).unwrap().is_none());
+    assert_eq!(stream.finish().unwrap_err().code, "execution_indeterminate");
     let mut done = DONE_FRAME;
     assert!(stream.next_event(&mut done).unwrap().is_none());
     assert_eq!(stream.finish().unwrap_err().code, "execution_indeterminate");

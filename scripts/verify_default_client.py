@@ -25,6 +25,14 @@ from verify_protocol import LoopbackHTTPServer, TOKEN, start, stop
 
 MODEL='gpt-6.1-sol'
 LITE_KEY='ws_request_header_x_openai_internal_codex_responses_lite'
+COMPACT_LIMIT = 2000
+HISTORY_USAGE = (1499, 1)
+HISTORY_DEVELOPER = 'Synthetic pre-turn compaction developer instruction.'
+HISTORY_PROMPT = 'Synthetic history turn. Use the available synthetic tool once, then reply.'
+PENDING_MARKER = 'Synthetic pending turn.'
+PENDING_PROMPT = PENDING_MARKER + ' ' + 'alpha beta gamma delta ' * 300 + 'Reply with text.'
+EXEC_FLAGS = ['--effort', 'high', '--reasoning-summary', 'detailed',
+              '--verbosity', 'low', '--service-tier', 'flex']
 
 
 def client_version(codex):
@@ -71,6 +79,9 @@ class ObservedTrial(Handler):
         with self.server.guard:
             self.server.observed.append(dict(lite=lite,topTools='tools' in document,
                 wire=self.command,effort=(document.get('reasoning') or {}).get('effort'),
+                summary=(document.get('reasoning') or {}).get('summary'),
+                verbosity=(document.get('text') or {}).get('verbosity'),
+                serviceTier=document.get('service_tier'),
                 warmup=document.get('generate') is False,
                 compaction=any(i.get('type')=='compaction_trigger' for i in items),
                 result=any(i.get('type')=='function_call_output' for i in items),
@@ -151,6 +162,84 @@ class ScriptedTrial(ObservedTrial):
             assert self.server.observed[-1]['result'] or self.server.observed[-1]['context'] or document.get('previous_response_id'), 'Tool/context continuation missing'
         # Uses the exact trial fixture terminal and event serializer, not verify_client.Provider.
         return response_events(response)
+
+
+class PreTurnCompactTrial(ScriptedTrial):
+    def events(self, document):
+        events = super().events(document)
+        response = events[-1]['response']
+        if self.server.observed[-1]['result'] and not self.server.compactions:
+            input_tokens, output_tokens = HISTORY_USAGE
+            response['usage'].update(input_tokens=input_tokens, output_tokens=output_tokens,
+                                     total_tokens=input_tokens + output_tokens)
+            events = response_events(response)
+        self.server.history.append((document, response))
+        return events
+
+
+def message_text(item):
+    return ''.join(part.get('text', '') for part in item.get('content', []))
+
+
+def verify_pre_turn_history(history):
+    requests = [(document, response) for document, response in history
+                if document.get('generate') is not False]
+    assert len(requests) == 4, 'Expected tool call, tool result, pre-turn compression, and generation'
+    (first, tool_response), (tool_result, first_reply), (compact, summary), (generation, _) = requests
+    assert [json.dumps(document).count(PENDING_MARKER) for document, _ in history] == (
+        [0] * (len(history) - 1) + [1]
+    ), 'Pending prompt should appear exactly once in the post-compaction generation'
+    call = tool_response['output'][0]
+    assert call['type'] == 'function_call'
+    tool_output = next(item for item in tool_result['input']
+                       if item.get('call_id') == call['call_id'] and item['type'] == 'function_call_output')
+    # A native create can carry only the compact trigger and refer to the
+    # completed generation. Reconstruct what that reference means upstream.
+    by_id = {response['id']: (document, response) for document, response in history}
+    compacted_input = list(compact['input'])
+    reference = compact.get('previous_response_id')
+    if reference is not None:
+        assert reference == first_reply['id'], 'Compaction referenced an earlier execution'
+    seen = set()
+    while reference is not None:
+        assert reference in by_id and reference not in seen, 'Invalid compaction reference chain'
+        seen.add(reference)
+        previous, response = by_id[reference]
+        compacted_input[:0] = previous['input'] + response['output']
+        reference = previous.get('previous_response_id')
+
+    ordered = []
+    for item in compacted_input:
+        if item.get('role') == 'developer' and HISTORY_DEVELOPER in message_text(item):
+            ordered.append('developer')
+        elif item.get('role') == 'user' and message_text(item) == HISTORY_PROMPT:
+            ordered.append('user')
+        elif item['type'] == 'function_call' and item.get('call_id') == call['call_id']:
+            assert item['name'] == call['name'] and item['arguments'] == call['arguments']
+            ordered.append('tool call')
+        elif item['type'] == 'function_call_output' and item.get('call_id') == call['call_id']:
+            assert item['output'] == tool_output['output']
+            ordered.append('tool result')
+        elif item.get('role') == 'assistant' and message_text(item) == TEXT:
+            ordered.append('assistant')
+        elif item['type'] == 'compaction_trigger':
+            ordered.append('trigger')
+    assert ordered == ['developer', 'user', 'tool call', 'tool result', 'assistant', 'trigger'], ordered
+    assert first_reply['usage']['total_tokens'] == sum(HISTORY_USAGE) < COMPACT_LIMIT
+    assert any(item.get('role') == 'user' and message_text(item) == HISTORY_PROMPT
+               for item in first['input'])
+    assert summary['output'][0]['type'] == 'compaction'
+    assert generation.get('previous_response_id') is None, 'Generation reused a pre-compaction reference'
+    items = generation['input']
+    contexts = [i for i, item in enumerate(items) if item['type'] == 'compaction']
+    pending = [i for i, item in enumerate(items) if item.get('role') == 'user'
+               and message_text(item) == PENDING_PROMPT]
+    assert len(contexts) == len(pending) == 1 and contexts[0] < pending[0]
+    assert items[contexts[0]]['encrypted_content'] == summary['output'][0]['encrypted_content']
+    assert not any(item.get('call_id') == call['call_id'] for item in items), 'Old tool trace was replayed'
+    assert all(item['type'] != 'compaction_trigger' for item in items)
+    assert any(item.get('role') == 'developer' and HISTORY_DEVELOPER in message_text(item)
+               for item in items[:pending[0]]), 'Developer instructions were missing after compaction'
 
 
 @contextmanager
@@ -239,7 +328,7 @@ def fallback_edge(port, prefix, enabled):
 
 
 @contextmanager
-def app_server(codex, work, env, *, start_thread=True):
+def app_server(codex, work, env, *, start_thread=True, model_provider=None):
     with subprocess.Popen([codex, 'app-server', '--listen', 'stdio://'], cwd=work, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True) as client:
@@ -295,8 +384,10 @@ def app_server(codex, work, env, *, start_thread=True):
             send('initialized', {})
             thread = None
             if start_thread:
-                thread = request('thread/start', dict(ephemeral=True, sandbox='read-only',
-                                 approvalPolicy='never'), 2)['thread']['id']
+                params = dict(ephemeral=True, sandbox='read-only', approvalPolicy='never')
+                if model_provider is not None:
+                    params['modelProvider'] = model_provider
+                thread = request('thread/start', params, 2)['thread']['id']
             yield thread, request, until, replies
         finally:
             client.terminate()
@@ -308,8 +399,8 @@ def app_server(codex, work, env, *, start_thread=True):
             reader.join(5)
 
 
-def verify_spend(binary, codex):
-    """Exercise the CLI's rate limit parser without opening a turn or dispatching upstream."""
+def verify_spend(binary, codex, *, status_thread=False):
+    """Exercise the account/rateLimits/read RPC used by CLI status, without opening a turn."""
     from verify_admin import document, request, running_admin
     from verify_keys import ADMIN, LIMITS
 
@@ -325,18 +416,21 @@ def verify_spend(binary, codex):
         home.mkdir(mode=0o700)
         work.mkdir()
         origin = f"http://127.0.0.1:{f.ports['data']}"
-        (home / 'config.toml').write_text(f'''model_provider = "codexone"
-model = "{MODEL}"
-[model_providers.codexone]
-name = "openai"
+        default_provider = 'without-usage' if status_thread else 'codexone'
+        provider = f'''name = "openai"
 base_url = "{origin}/backend-api/codex"
-usage_url = "{origin}/v1/usage/me"
 wire_api = "responses"
 supports_websockets = false
 env_key = "CODEXONE_API_KEY"
 requires_openai_auth = false
+'''
+        unmetered = f'[model_providers.without-usage]\n{provider}' if status_thread else ''
+        (home / 'config.toml').write_text(f'''model_provider = "{default_provider}"
+model = "{MODEL}"
+[model_providers.codexone]
+{provider}usage_url = "{origin}/v1/usage/me"
 http_headers = {{ "x-openai-actor-authorization" = "codexone" }}
-[analytics]
+{unmetered}[analytics]
 enabled = false
 [feedback]
 enabled = false
@@ -346,8 +440,10 @@ enabled = false
         for cents, expected in [(125, '1.25'), (None, 'unlimited')]:
             key = admin('PUT', '/api/keys/' + key['id'] + '/cli-usage',
                         dict(revision=key['revision'], enabled=True, monthlyBudgetCents=cents))['key']
-            with app_server(codex, work, env, start_thread=False) as (_, rpc, _, _):
-                limits = rpc('account/rateLimits/read', {}, 2)['rateLimits']
+            with app_server(codex, work, env, start_thread=status_thread,
+                            model_provider='codexone' if status_thread else None) as (thread, rpc, _, _):
+                params = {'threadId': thread} if status_thread else {}
+                limits = rpc('account/rateLimits/read', params, 3)['rateLimits']
                 limit = limits['individualLimit']
                 assert limit['unit'] == 'usd' and limit['used'] == '0.00'
                 assert limit['limit'] == expected and limit['remainingPercent'] == 100
@@ -355,7 +451,8 @@ enabled = false
         assert f.provider.calls == 0
         with closing(sqlite3.connect(f.root / 'state/core.sqlite')) as db:
             assert db.execute('SELECT COUNT(*) FROM attempts').fetchone() == (0,)
-        print('PASS: CLI monthly USD estimate with and without a budget, no upstream calls or attempts')
+        source = 'active thread provider' if status_thread else 'default provider'
+        print(f'PASS: CLI usage RPC from {source}, with and without a budget, no upstream calls or attempts')
 
 
 def start_turn(request, thread, prompt, request_id):
@@ -378,6 +475,18 @@ def run_same_thread(codex, work, env):
             assert replies.pop((thread, turn), []) == [fallback_reply(index)], 'Unexpected assistant reply'
 
 
+def run_pre_turn_compact(codex, work, env, server):
+    with app_server(codex, work, env) as (thread, request, until, replies):
+        turn = start_turn(request, thread, HISTORY_PROMPT, 3)
+        assert finished_turn(until, thread, turn) == 'completed', 'History turn failed'
+        assert replies.pop((thread, turn), []) == [TEXT]
+        assert server.tool_success_seen and server.compactions == 0, 'History turn already compacted'
+        turn = start_turn(request, thread, PENDING_PROMPT, 4)
+        assert finished_turn(until, thread, turn) == 'completed', 'Pending turn failed'
+        assert replies.pop((thread, turn), []) == [TEXT]
+    verify_pre_turn_history(server.history)
+
+
 def run(args,codex,transport,catalog,scenario,prefix):
     model = 'gpt-6.3-astra' if args.effort else MODEL
     profile = dict(baseInstructions='Synthetic isolated connectivity and tool test. Follow only the synthetic user request.')
@@ -387,8 +496,13 @@ def run(args,codex,transport,catalog,scenario,prefix):
     if transport == 'session-fallback':
         server.RequestHandlerClass = FallbackTrial
         server.fallback_history = []
+    elif scenario == 'pre-turn-compact':
+        server.RequestHandlerClass = PreTurnCompactTrial
+        server.history = []
+    elif scenario in ('tools', 'compact'):
+        server.RequestHandlerClass = ScriptedTrial
     else:
-        server.RequestHandlerClass = ObservedTrial if scenario == 'text' else ScriptedTrial
+        server.RequestHandlerClass = ObservedTrial
     server.observed=[];server.tool_sent=False;server.compactions=0;server.tool_name=None;server.tool_success_seen=False
     thread=threading.Thread(target=server.serve_forever);thread.start()
     try:
@@ -413,8 +527,14 @@ def run(args,codex,transport,catalog,scenario,prefix):
                     if args.effort:
                         settings = f'model_reasoning_effort = "{args.effort}"\n' + settings
                     catalog_url=f'model_catalog_url = "http://127.0.0.1:{client_port}{prefix}/models"\n' if catalog else ''
-                    compaction='model_auto_compact_token_limit = 1\n' if scenario=='compact' else ''
-                    capabilities='\n[model_providers.synthetic.capabilities]\nremote_compaction = "v2"\n' if scenario=='compact' else ''
+                    compaction = ''
+                    capabilities = ''
+                    if scenario in ('compact', 'pre-turn-compact'):
+                        limit = COMPACT_LIMIT if scenario == 'pre-turn-compact' else 1
+                        compaction = f'model_auto_compact_token_limit = {limit}\n'
+                        capabilities = '\n[model_providers.synthetic.capabilities]\nremote_compaction = "v2"\n'
+                    if scenario == 'pre-turn-compact':
+                        compaction += f'developer_instructions = "{HISTORY_DEVELOPER}"\n'
                     (home/'config.toml').write_text(f'''model_provider = "synthetic"
 model = "{model}"
 web_search = "disabled"
@@ -440,12 +560,17 @@ enabled = false
                         assert wire[:-3] in (['WS 426'], ['WS 426', 'WS 426']), wire
                         assert wire[-3:] == ['HTTP 200'] * 3, wire
                         turns = 3
+                    elif scenario == 'pre-turn-compact':
+                        run_pre_turn_compact(codex, work, env, server)
+                        turns = 2
                     else:
                         turns=3 if scenario=='text' else 1
                         thread_id=None
                         for index in range(turns):
-                            prompt='Return the synthetic connectivity sentence. Do not use tools.' if scenario=='text' else 'Use clock.sleep once for 1 millisecond if available, otherwise exec_command once to print synthetic-tool-success, then return the synthetic connectivity sentence.'
+                            prompt='Return the synthetic connectivity sentence. Do not use tools.' if scenario in ('text', 'exec-flags') else 'Use clock.sleep once for 1 millisecond if available, otherwise exec_command once to print synthetic-tool-success, then return the synthetic connectivity sentence.'
                             command=[codex,'exec','--skip-git-repo-check','--json','--sandbox','read-only']
+                            if scenario == 'exec-flags':
+                                command += EXEC_FLAGS
                             if thread_id:command+=['resume',thread_id]
                             first = len(creates) if creates is not None else 0
                             result=subprocess.run(command+[prompt],cwd=work,env=env,capture_output=True,timeout=45)
@@ -461,12 +586,13 @@ enabled = false
                                 # Startup prewarm is best effort. Each exec may send
                                 # one generate=false before its actual requests.
                                 frames = creates[first:]
-                                expected = [False] * {'text': 1, 'tools': 2, 'compact': 3}[scenario]
+                                expected = [False] * {'text': 1, 'tools': 2, 'compact': 3, 'exec-flags': 1}[scenario]
                                 assert frames in (expected, [True]+expected), ('Unexpected native create sequence', frames)
                             if not thread_id:thread_id=next(e['thread_id'] for e in events if e.get('type')=='thread.started')
                     observed=list(server.observed)
                     generated=[r for r in observed if not r['warmup'] and not r['compaction']]
-                    assert len(generated)==(3 if scenario=='text' else 2), {'reason':'Repeated or skipped generation','observed':observed}
+                    expected_generations = {'text': 3, 'pre-turn-compact': 3, 'exec-flags': 1}.get(scenario, 2)
+                    assert len(generated) == expected_generations, ('Repeated or skipped generation', observed)
                     assert all(r['wire']==('POST' if transport in ('http','fallback','session-fallback') else 'GET') for r in observed), 'Unexpected transport fallback'
                     expected = creates if creates is not None else [False] * len(observed)
                     assert [r['warmup'] for r in observed] == expected, 'Gateway dropped, repeated or reordered a create'
@@ -481,8 +607,15 @@ enabled = false
                     if args.effort:
                         expected_effort = {'persistent': 'disabled', 'ultra': 'max'}[args.effort]
                         assert all(r['effort']==expected_effort for r in generated), 'Unexpected wire effort for synthetic catalog'
-                    if scenario!='text':assert server.tool_sent and server.tool_success_seen, 'Client did not return a successful synthetic tool result'
-                    if scenario=='compact':assert server.compactions==1 and any(r['context'] for r in generated), 'Compaction/follow-up not consumed'
+                    if scenario in ('tools', 'compact', 'pre-turn-compact'):
+                        assert server.tool_sent and server.tool_success_seen, 'Client did not return a successful synthetic tool result'
+                    if scenario in ('compact', 'pre-turn-compact'):
+                        assert server.compactions == 1 and any(r['context'] for r in generated), 'Compaction/follow-up not consumed'
+                    if scenario == 'exec-flags':
+                        # The inline explicit profile advertises support_verbosity=false.
+                        expected_flags = dict(effort='high', summary='detailed',
+                                              verbosity=None if catalog else 'low', serviceTier='flex')
+                        assert {name: generated[0][name] for name in expected_flags} == expected_flags, generated[0]
                 if args.check_http_reuse:
                     responses = [counts for counts in trace if counts[0]]
                     assert responses == [(2, 2, 2)], (
@@ -490,8 +623,19 @@ enabled = false
                         responses)
                     print('PASS: both tool requests used one HTTP/1.1 connection and both SSE bodies carried complete framing')
             finally:stop(process)
-            with sqlite3.connect(root/'state/core.sqlite') as db:
-                rows=db.execute('SELECT state,usage_json,admission_json FROM attempts ORDER BY rowid').fetchall()
+            with closing(sqlite3.connect(root/'state/core.sqlite')) as db:
+                rows=db.execute('SELECT state,usage_json,admission_json,identity,namespace FROM attempts ORDER BY rowid').fetchall()
+                if scenario == 'pre-turn-compact':
+                    owners = {row[3:] for row in rows}
+                    assert len(owners) == 1
+                    identity, namespace = next(iter(owners))
+                    assert identity == 'fixture' and namespace.startswith('synthetic-default:')
+                    compactions = db.execute(
+                        """SELECT b.identity,b.namespace,a.identity,a.namespace,a.state
+                           FROM bindings b JOIN attempts a ON b.attempt=a.id
+                           WHERE b.object_type='context_compaction'""").fetchall()
+                    assert compactions == [(identity, namespace, identity, namespace, 'settled')], (
+                        'Compaction binding and its attempt used different settlement owners')
             assert len(rows)==server.sequence and all(r[0]=='settled' for r in rows), 'Attempt accounting differs from actual upstream calls'
             # Plain exec identifies itself. App Server clients can supply their own originator.
             if scenario == 'text' and transport in ('http', 'bridge', 'native'):
@@ -504,6 +648,9 @@ enabled = false
             usage = [(item['inputTokens'], item['outputTokens']) for item in (json.loads(row[1]) for row in rows)]
             expected = ([fallback_usage(i) for i in range(3)] if wire is not None else
                         [(0, 0) if item['warmup'] else (1, 1) for item in observed])
+            if scenario == 'pre-turn-compact':
+                expected = [(response['usage']['input_tokens'], response['usage']['output_tokens'])
+                            for _, response in server.history]
             assert usage == expected, 'Usage evidence differs by attempt'
             print(json.dumps(dict(transport=transport,effort=args.effort,catalog='explicit' if catalog else 'default',scenario=scenario,prefix=prefix,userTurns=turns,generations=len(generated),warmups=sum(r['warmup'] for r in observed),compactions=server.compactions,liteRequests=sum(r['lite'] for r in observed),upstreamCalls=server.sequence,settled=len(rows),tool=server.tool_name,edge=wire)),flush=True)
     finally:
@@ -519,7 +666,7 @@ def main():
     parser.add_argument('--check-http-reuse', action='store_true',
                         help='Check HTTP/1.1 SSE termination and connection reuse within the tool turn')
     parser.add_argument('--transport',choices=['http','bridge','native','fallback','session-fallback'])
-    parser.add_argument('--scenario',choices=['text','tools','compact','spend'])
+    parser.add_argument('--scenario',choices=['text','tools','compact','pre-turn-compact','exec-flags','spend','status'])
     parser.add_argument('--catalog',choices=['default','explicit'])
     args=parser.parse_args();codex=shutil.which(args.codex)
     assert codex, 'An explicit fixed-version client is required; never silently skip'
@@ -529,11 +676,13 @@ def main():
     print(json.dumps(dict(clientVersion=version,syntheticOnly=True)),flush=True)
     if args.check_http_reuse:
         assert args.transport in ('http', 'bridge') and args.scenario == 'tools' and args.catalog == 'default'
-    if args.scenario == 'spend':
-        assert not (args.transport or args.catalog or args.effort or args.require_lite), 'Use --scenario spend alone'
-        return verify_spend(str(args.binary.resolve()), codex)
+    if args.scenario in ('spend', 'status'):
+        assert not (args.transport or args.catalog or args.effort or args.require_lite), 'Choose only the RPC scenario'
+        return verify_spend(str(args.binary.resolve()), codex, status_thread=args.scenario == 'status')
     if args.effort:
         assert args.catalog == 'explicit' and args.scenario == 'text' and args.transport in ('http','native')
+    if args.scenario in ('pre-turn-compact', 'exec-flags'):
+        assert args.transport in (None, 'http', 'bridge', 'native'), 'Use HTTP, bridge or native WS'
     if args.transport == 'session-fallback':
         assert args.scenario == 'text' and args.catalog == 'default', 'Use --scenario text --catalog default for same-thread fallback'
     for transport in ([args.transport] if args.transport else ['http','bridge','native']):

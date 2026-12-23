@@ -295,6 +295,9 @@ fn save_outcome(
         "UPDATE attempts SET outcome_json=?2 WHERE id=?1",
         params![admission.attempt, serde_json::to_string(outcome)?],
     )?;
+    if outcome.suppress_provider_health {
+        return Ok(None);
+    }
     let Some(captured) = &admission.account_snapshot else {
         return Ok(None);
     };
@@ -415,6 +418,7 @@ pub(crate) fn finalize(
             .is_some_and(|r| r.route == Route::Conversation && r.image_model.is_none())
         && let (Some(outcome), Some(model), Some(account)) =
             (outcome, &admission.model, &admission.account_snapshot)
+        && !outcome.suppress_provider_health
         && (outcome.kind == OutcomeKind::Succeeded
             || (outcome.kind == OutcomeKind::Failed
                 && outcome.fault == Some(Fault::ModelUnavailable)))

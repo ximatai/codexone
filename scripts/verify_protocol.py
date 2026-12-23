@@ -21,6 +21,82 @@ from browser_env import browser_env
 
 TOKEN = "synthetic-client-token-for-local-tests"
 GATEWAY_OUTPUT_LIMIT = 65536
+TERMINAL_CASES = {
+    "terminal-quota": ("rate_limited", "quota_exhausted", 37, None, 0),
+    "terminal-401": ("authentication_rejected", None, None, None, 0),
+    "terminal-ordinary": ("upstream_rejected", None, None, None, None),
+    "terminal-after-output": ("rate_limited", "quota_exhausted", None, None, 3),
+    "terminal-interrupted": ("indeterminate", None, None, "interrupted", 3),
+}
+
+
+def terminal_events(prompt, response_id):
+    response = dict(id=response_id, status="failed", output=[], usage=None)
+    if prompt == "terminal-interrupted":
+        response.update(status="incomplete", incomplete_details={"reason": "interrupted"})
+    elif prompt == "terminal-ordinary":
+        response["error"] = dict(code="synthetic_failure", message="Synthetic usage limit wording")
+    else:
+        response["error"] = dict(code="usage_limit_reached", resets_in_seconds=37)
+        if prompt == "terminal-401":
+            response["status_code"] = 401
+    events = []
+    if TERMINAL_CASES[prompt][-1]:
+        events.append(dict(type="response.created", response=dict(id=response_id, status="in_progress")))
+        events.append(dict(type="response.output_text.delta", response_id=response_id,
+                           item_id="msg_synthetic", delta="Synthetic output"))
+        response["usage"] = dict(input_tokens=5, output_tokens=3, total_tokens=8,
+                                 input_tokens_details={"cached_tokens": 0})
+    events.append(dict(type="response." + response["status"], response=response))
+    return events
+
+
+def sse_documents(body):
+    return [json.loads(line.removeprefix(b"data: ")) for line in body.splitlines()
+            if line.startswith(b"data: ") and line != b"data: [DONE]"]
+
+
+def verify_stream_terminals(db_path, upstream, perform):
+    for prompt, expected in TERMINAL_CASES.items():
+        before = upstream.calls
+        with sqlite3.connect(db_path) as db:
+            mark = db.execute("SELECT COALESCE(max(rowid),0) FROM attempts").fetchone()[0]
+        events = perform(prompt)
+        assert upstream.calls == before + 1, prompt
+        response = events[-1]["response"]
+        # Compare the complete downstream event, including the nested provider error/reason.
+        assert events == terminal_events(prompt, response["id"]), (prompt, events)
+        failure, fault, cooldown, incomplete_reason, output_tokens = expected
+        latest(db_path, "unknown" if output_tokens is None else "settled")
+        with sqlite3.connect(db_path) as db:
+            rows = db.execute("SELECT usage_json,outcome_json FROM attempts WHERE rowid>?", (mark,)).fetchall()
+        assert len(rows) == 1, (prompt, rows)
+        usage_json, outcome_json = rows[0]
+        if output_tokens is None:
+            assert usage_json is None, (prompt, usage_json)
+        else:
+            usage = json.loads(usage_json)
+            assert usage["inputTokens"] == (5 if output_tokens else 0), (prompt, usage)
+            assert usage["outputTokens"] == output_tokens, (prompt, usage)
+        outcome = json.loads(outcome_json)
+        assert outcome["kind"] == "failed", (prompt, outcome)
+        assert (outcome.get("failure"), outcome.get("fault"), outcome.get("cooldownSeconds")) == (
+            failure, fault, cooldown), (prompt, outcome)
+        if incomplete_reason == "interrupted":
+            assert outcome.get("upstreamIncompleteReason") == "unspecified", outcome
+            assert outcome.get("upstreamInterrupted") is True, outcome
+        else:
+            assert outcome.get("upstreamIncompleteReason") == incomplete_reason, outcome
+            assert "upstreamInterrupted" not in outcome, outcome
+        if prompt == "terminal-after-output":
+            assert outcome.get("suppressProviderHealth") is True, outcome
+
+
+def fetch_stream_terminal(port, prompt):
+    status, body = connect(port, "POST", "/v1/responses",
+                           {"model": "synthetic-text", "input": prompt, "stream": True})
+    assert status == 200, (status, body)
+    return sse_documents(body)
 
 
 class GatewayLogs:
@@ -176,9 +252,17 @@ class Upstream(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Connection", "close")
                 self.end_headers()
+                if isinstance(prompt, str) and prompt in TERMINAL_CASES:
+                    for event in terminal_events(prompt, response["id"]):
+                        self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+                        self.wfile.flush()
+                    return
                 created = {"type": "response.created", "response": {**response, "status": "in_progress", "output": [], "usage": None}}
                 self.wfile.write(("data: " + json.dumps(created) + "\n\n").encode())
                 self.wfile.flush()
+                if prompt == "sse-whitespace-heartbeat":
+                    self.wfile.write(b"event: keepalive\r\ndata:  \t \r\n\r\n")
+                    self.wfile.flush()
                 if prompt == "dribble":
                     for _ in range(80):
                         self.wfile.write(b'data: {"type":"response.output_text.delta","delta":"x"}\n\n')
@@ -438,10 +522,19 @@ def main():
                 status, body = connect(port, "POST", "/v1/responses", {"model": "synthetic-text", "previous_response_id": response["id"],
                     "input": [{"type": "function_call_output", "call_id": call, "output": "synthetic result"}]})
                 assert status == 200 and json.loads(body)["status"] == "completed"
-                status, body = connect(port, "POST", "/v1/responses", {"model": "synthetic-text", "input": "text", "stream": True})
-                assert status == 200 and b"response.completed" in body and b"[DONE]" in body
+                status, body = connect(port, "POST", "/v1/responses", {
+                    "model": "synthetic-text", "input": "sse-whitespace-heartbeat", "stream": True,
+                })
+                assert status == 200
+                assert [line for line in body.splitlines() if line.startswith(b"event:")] == [
+                    b"event: response.created", b"event: response.output_item.added", b"event: response.completed",
+                ]
+                assert b"synthetic output" in body
+                assert body.endswith(b"data: [DONE]\n\n")
                 assert latest(db_path, "settled")["estimatedMicros"] == 8
-                print("PASS: function result ownership, continuation and SSE terminal usage")
+                print("PASS: function result ownership, continuation, SSE whitespace heartbeat and terminal usage")
+                verify_stream_terminals(db_path, upstream, lambda prompt: fetch_stream_terminal(port, prompt))
+                print("PASS: HTTP SSE failed and interrupted terminals, original delivery, usage and single dispatch")
                 for prompt in ("bad-tail", "large-tail"):
                     status, body = connect(port, "POST", "/v1/responses", {"model": "synthetic-text", "input": prompt, "stream": True})
                     assert status == 200 and b"response.completed" in body and b"[DONE]" in body

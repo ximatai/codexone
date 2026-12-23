@@ -2483,7 +2483,7 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     let (status, catalog) = request(
         data,
         "GET",
-        "/backend-api/codex/models?client_version=0.179.0",
+        "/backend-api/codex/models?client_version=0.180.0",
         Some(key),
         None,
     );
@@ -2678,8 +2678,8 @@ fn serve_directory(
     );
     if head.starts_with("GET /backend-api/wham/usage ") {
         write_response(&mut socket, "200 OK", "application/json", "{}");
-    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.179.0 ") {
-        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.179.0"));
+    } else if head.starts_with("GET /backend-api/codex/models?client_version=0.180.0 ") {
+        assert!(lower.contains("\r\nuser-agent: codex_cli_rs/0.180.0"));
         let index = discoveries.fetch_add(1, Ordering::Relaxed);
         if index >= 2 {
             write_response(

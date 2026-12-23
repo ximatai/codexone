@@ -32,7 +32,7 @@ provider 名称和本地门控值是兼容设置，不代表官方授权；网�
 
 ## 用 /status 查看本月费用
 
-使用 Codex CLI 0.178.0 时，在「访问密钥」打开对应 Key 的详情，勾选「允许 CLI 查看月度费用」，按需填入参考预算并点击「保存 CLI 设置」。从「客户端配置向导」复制新片段，或在原来的 `[model_providers.codexone]` 中加入这一行。
+从 Codex CLI 0.178.0 起，可在「访问密钥」打开对应 Key 的详情，勾选「允许 CLI 查看月度费用」，按需填入参考预算并点击「保存 CLI 设置」。从「客户端配置向导」复制新片段，或在原来的 `[model_providers.codexone]` 中加入这一行。
 
 ```toml
 usage_url = "https://<网关域名>/v1/usage/me"
