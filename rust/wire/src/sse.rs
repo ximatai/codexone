@@ -52,6 +52,7 @@ pub struct SseDecoder {
     buffer: Vec<u8>,
     at_boundary: bool,
     saw_done: bool,
+    whitespace_heartbeats: bool,
 }
 
 impl Default for SseDecoder {
@@ -70,7 +71,14 @@ impl SseDecoder {
             buffer: Vec::new(),
             at_boundary: true,
             saw_done: false,
+            whitespace_heartbeats: false,
         }
+    }
+
+    /// Accept blank data from compatibility relays on untyped or heartbeat frames.
+    pub fn with_whitespace_heartbeats(mut self) -> Self {
+        self.whitespace_heartbeats = true;
+        self
     }
 
     pub fn is_at_event_boundary(&self) -> bool {
@@ -165,7 +173,9 @@ impl SseDecoder {
                 let value = strip_grapheme_prefix(line, "data:")?;
                 Some(strip_grapheme_prefix(value, " ").unwrap_or(value))
             });
-        let first = data.next().unwrap_or("");
+        let Some(first) = data.next() else {
+            return Ok(SsePayload::Ignored);
+        };
         let assembled;
         let payload = match data.next() {
             Some(second) => {
@@ -182,6 +192,18 @@ impl SseDecoder {
             }
             None => first,
         };
+        if self.whitespace_heartbeats && payload.trim_ascii().is_empty() {
+            // A typed response or error still needs a payload.
+            let heartbeat = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("event:"))
+                .all(|name| matches!(name.trim_ascii(), "" | "message" | "ping" | "keepalive"));
+            return if heartbeat {
+                Ok(SsePayload::Ignored)
+            } else {
+                Err(SseError::InvalidEvent)
+            };
+        }
         if payload.is_empty() {
             return Ok(SsePayload::Ignored);
         }

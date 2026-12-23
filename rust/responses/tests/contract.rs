@@ -527,6 +527,9 @@ fn statusless_provider_errors_normalize_only_the_client_status() {
 #[test]
 fn streaming_termination_distinguishes_done_and_trailing_frame_failure() {
     let mut stream = ResponseStream::new(true, TEXT);
+    let mut heartbeat = &b"event: keepalive\ndata: \t\n\n"[..];
+    assert!(stream.next_event(&mut heartbeat).unwrap().is_none());
+    assert_eq!(stream.finish().unwrap_err().code, "execution_indeterminate");
     let mut done = DONE_FRAME;
     assert!(stream.next_event(&mut done).unwrap().is_none());
     assert_eq!(stream.finish().unwrap_err().code, "execution_indeterminate");

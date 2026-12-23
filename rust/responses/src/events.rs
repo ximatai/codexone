@@ -291,7 +291,8 @@ pub struct ResponseStream<'a> {
 impl<'a> ResponseStream<'a> {
     pub fn new(client_stream: bool, usage: UsageConfig<'a>) -> Self {
         Self {
-            decoder: SseDecoder::new(MAX_EVENT_BYTES, MAX_RESPONSE_BYTES),
+            decoder: SseDecoder::new(MAX_EVENT_BYTES, MAX_RESPONSE_BYTES)
+                .with_whitespace_heartbeats(),
             usage,
             client_stream,
             response_id: None,
@@ -302,7 +303,7 @@ impl<'a> ResponseStream<'a> {
     }
 
     /// Consume at most one JSON event. Process its evidence before consuming the chunk suffix.
-    /// Comments and [DONE] are consumed without yielding business evidence.
+    /// Comments, transport heartbeats and [DONE] yield no business evidence.
     pub fn next_event(&mut self, chunk: &mut &[u8]) -> Result<Option<Observation>, ProtocolError> {
         if self.stopped {
             return Ok(None);

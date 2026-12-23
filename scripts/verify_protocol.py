@@ -179,6 +179,9 @@ class Upstream(BaseHTTPRequestHandler):
                 created = {"type": "response.created", "response": {**response, "status": "in_progress", "output": [], "usage": None}}
                 self.wfile.write(("data: " + json.dumps(created) + "\n\n").encode())
                 self.wfile.flush()
+                if prompt == "sse-whitespace-heartbeat":
+                    self.wfile.write(b"event: keepalive\r\ndata:  \t \r\n\r\n")
+                    self.wfile.flush()
                 if prompt == "dribble":
                     for _ in range(80):
                         self.wfile.write(b'data: {"type":"response.output_text.delta","delta":"x"}\n\n')
@@ -438,10 +441,17 @@ def main():
                 status, body = connect(port, "POST", "/v1/responses", {"model": "synthetic-text", "previous_response_id": response["id"],
                     "input": [{"type": "function_call_output", "call_id": call, "output": "synthetic result"}]})
                 assert status == 200 and json.loads(body)["status"] == "completed"
-                status, body = connect(port, "POST", "/v1/responses", {"model": "synthetic-text", "input": "text", "stream": True})
-                assert status == 200 and b"response.completed" in body and b"[DONE]" in body
+                status, body = connect(port, "POST", "/v1/responses", {
+                    "model": "synthetic-text", "input": "sse-whitespace-heartbeat", "stream": True,
+                })
+                assert status == 200
+                assert [line for line in body.splitlines() if line.startswith(b"event:")] == [
+                    b"event: response.created", b"event: response.output_item.added", b"event: response.completed",
+                ]
+                assert b"synthetic output" in body
+                assert body.endswith(b"data: [DONE]\n\n")
                 assert latest(db_path, "settled")["estimatedMicros"] == 8
-                print("PASS: function result ownership, continuation and SSE terminal usage")
+                print("PASS: function result ownership, continuation, SSE whitespace heartbeat and terminal usage")
                 for prompt in ("bad-tail", "large-tail"):
                     status, body = connect(port, "POST", "/v1/responses", {"model": "synthetic-text", "input": prompt, "stream": True})
                     assert status == 200 and b"response.completed" in body and b"[DONE]" in body
