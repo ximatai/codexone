@@ -361,12 +361,12 @@ impl<T: Send + 'static> Peer<T> {
         self.queue(text, deadline).await?.wait().await
     }
 
-    pub async fn close(&mut self, code: CloseCode) {
+    pub async fn close(&mut self, code: CloseCode) -> Result<(), SocketEnd> {
         let frame = Message::Close(Some(CloseFrame {
             code,
             reason: Utf8Bytes::default(),
         }));
-        if let Ok(receipt) = write_frame(
+        let written = match write_frame(
             &self.output,
             frame,
             Instant::now() + QUEUE_TIMEOUT,
@@ -375,9 +375,11 @@ impl<T: Send + 'static> Peer<T> {
         )
         .await
         {
-            let _ = receipt.wait().await;
-        }
+            Ok(receipt) => receipt.wait().await.map(|_| ()),
+            Err(error) => Err(error),
+        };
         self.stop().await;
+        written
     }
 
     pub async fn stop(&mut self) {

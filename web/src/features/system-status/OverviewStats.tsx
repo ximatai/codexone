@@ -33,6 +33,7 @@ import styles from "./overview.module.css";
 import type { HourlyOutputRate } from "./useOverviewLive";
 const outputTrendHours = 168;
 const hoursPerDay = 24;
+const minHourlyRateSamples = 3;
 const maxBridgedHours = 2;
 const outputDateTicks = [0, 56, 112, outputTrendHours - 1];
 const outputHourTicks = [0, 6, 12, 18, hoursPerDay - 1];
@@ -143,20 +144,28 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
           const point = history.points[start + index * 3600];
           return {
             index,
-            value: point?.median ?? null,
+            value:
+              point && point.count >= minHourlyRateSamples
+                ? point.median
+                : null,
             count: point?.count,
           };
         },
       )
     : [];
-  const observed = hours.flatMap(({ index, value }) =>
-    value === null ? [] : [{ index, value }],
+  const observed = hours.flatMap(({ index, value, count }) =>
+    value === null ? [] : [{ index, value, count }],
   );
   const latest = observed.at(-1);
   const bridges = observed.slice(1).flatMap((end, index) => {
     const start = observed[index];
     const missing = end.index - start.index - 1;
-    if (missing < 1 || missing > maxBridgedHours) return [];
+    if (
+      missing < 1 ||
+      missing > maxBridgedHours ||
+      hours.slice(start.index + 1, end.index).some((hour) => hour.count != null)
+    )
+      return [];
     return [
       {
         segment: [
@@ -177,7 +186,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
         <Title
           order={3}
           size="h5"
-          title="每小时取最近至多 256 笔已结算请求的速率中位数，包含首输出前的等待。"
+          title={`每小时至少 ${minHourlyRateSamples} 笔。速率包含首输出前的等待。`}
         >
           Token 输出速率
         </Title>
@@ -193,7 +202,10 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
           ]}
         />
         {latest && (
-          <div className={styles.outputRateValue} title="最近有样本的小时">
+          <div
+            className={styles.outputRateValue}
+            title={`${chartHour.format(businessHour(latest.index))} · ${latest.count} 笔样本`}
+          >
             <ContinuousValue text={rate(latest.value)} />
             <Text component="span" size="xs" c="dimmed">
               Token/s
@@ -205,7 +217,7 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
         <div
           className={styles.outputRatePlot}
           role="img"
-          aria-label={`${today ? "今日 Token 输出速率" : "Token 输出速率近 7 天"}：最近有样本的小时 ${rate(latest.value)} Token/s`}
+          aria-label={`${today ? "今日 Token 输出速率" : "Token 输出速率近 7 天"}：最近达到样本门槛的小时 ${rate(latest.value)} Token/s`}
         >
           <LineChart
             h="100%"
@@ -266,9 +278,11 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
                       {chartHour.format(businessHour(hour.index))}
                     </Text>
                     <Text size="sm" fw={600}>
-                      {hour.value == null
-                        ? "无样本"
-                        : `${rate(hour.value)} Token/s · ${hour.count} 笔样本`}
+                      {hour.value !== null
+                        ? `${rate(hour.value)} Token/s · ${hour.count} 笔样本`
+                        : hour.count == null
+                          ? "无样本"
+                          : `样本不足 · ${hour.count} / ${minHourlyRateSamples} 笔`}
                     </Text>
                   </Paper>
                 );
@@ -278,7 +292,11 @@ export function OutputRateTrend({ history }: { history?: HourlyOutputRate }) {
         </div>
       ) : (
         <Text size="sm" c="dimmed">
-          {today ? "今日暂无速率数据" : "暂无速率数据"}
+          {hours.some((hour) => hour.count != null)
+            ? "样本不足"
+            : today
+              ? "今日暂无速率数据"
+              : "暂无速率数据"}
         </Text>
       )}
     </Paper>

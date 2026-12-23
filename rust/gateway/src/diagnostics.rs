@@ -40,6 +40,8 @@ static SETUP: Gate<16> = Gate::new();
 static REQUEST_SHAPES: Gate<16> = Gate::new();
 static COMPACT_FAILURES: Gate<16> = Gate::new();
 static WEBSOCKET_ENDS: Gate<16> = Gate::new();
+static WEBSOCKET_INGRESS: Gate<16> = Gate::new();
+static HTTP_INGRESS: Gate<16> = Gate::new();
 static UPLOAD_TIMEOUTS: Gate<16> = Gate::new();
 static EXTENSION_LOGS: Gate<128> = Gate::new();
 static MISSING_STREAM_TYPE: AtomicBool = AtomicBool::new(false);
@@ -131,9 +133,30 @@ pub(crate) fn compact_failure(
     }
 }
 
-pub(crate) fn websocket_session_end(end: codexone_websocket::NativeEnd, elapsed: Duration) {
+pub(crate) fn sample_websocket_ingress() -> bool {
+    WEBSOCKET_INGRESS.admit()
+}
+
+pub(crate) fn websocket_ingress(
+    connection_id: &str,
+    stage: &'static str,
+    request_id: Option<&str>,
+) {
+    let request_id = request_id.unwrap_or("none");
+    eprintln!(
+        "Responses WebSocket ingress connection_id={connection_id} stage={stage} request_id={request_id}"
+    );
+}
+
+pub(crate) fn websocket_session_end(
+    connection_id: &str,
+    sampled: bool,
+    end: codexone_websocket::NativeSessionEnd,
+    elapsed: Duration,
+) {
     use codexone_websocket::NativeEnd;
-    let reason = match end {
+    let reason = match end.reason {
+        NativeEnd::FirstCreateTimeout => "first_create_timeout",
         NativeEnd::Idle => "idle",
         NativeEnd::Lifetime => "lifetime",
         NativeEnd::TurnTimeout { .. } => "turn_timeout",
@@ -141,17 +164,47 @@ pub(crate) fn websocket_session_end(end: codexone_websocket::NativeEnd, elapsed:
         NativeEnd::Downstream(SocketEnd::MessageTooLarge) => "downstream_message_too_large",
         NativeEnd::Upstream(_) => "upstream_disconnect",
         NativeEnd::Downstream(_) => "downstream_disconnect",
-        NativeEnd::Protocol(_) | NativeEnd::Cancelled => return,
+        NativeEnd::Protocol(_) => "protocol",
+        NativeEnd::Cancelled => "cancelled",
     };
-    if WEBSOCKET_ENDS.admit() {
+    if sampled
+        || (!matches!(end.reason, NativeEnd::Protocol(_) | NativeEnd::Cancelled)
+            && WEBSOCKET_ENDS.admit())
+    {
         let elapsed = match elapsed.as_secs() {
             0..=59 => "under_1_minute",
             60..=599 => "1_to_10_minutes",
             600..=3599 => "10_to_60_minutes",
             _ => "at_least_1_hour",
         };
-        eprintln!("Responses WebSocket session ended reason={reason} elapsed_bucket={elapsed}");
+        let socket_end = match end.reason {
+            NativeEnd::Downstream(SocketEnd::Close(3000..=4999)) => "application_close".to_owned(),
+            NativeEnd::Downstream(end) | NativeEnd::Upstream(end) => format!("Some({end:?})"),
+            _ => "None".to_owned(),
+        };
+        let first_text = end.first_text_bytes.map_or("none", body_size_bucket);
+        eprintln!(
+            "Responses WebSocket session ended connection_id={connection_id} reason={reason} elapsed_bucket={elapsed} first_text_size_bucket={first_text} socket_end={socket_end} close_write={:?}",
+            end.close_write
+        );
     }
+}
+
+pub(crate) fn sample_http_ingress() -> bool {
+    HTTP_INGRESS.admit()
+}
+
+pub(crate) fn http_ingress(
+    request_id: &str,
+    stage: &'static str,
+    bytes: Option<usize>,
+    elapsed: Duration,
+) {
+    let size = bytes.map_or("unknown", body_size_bucket);
+    eprintln!(
+        "Responses HTTP ingress request_id={request_id} stage={stage} size_bucket={size} elapsed_ms={}",
+        elapsed.as_millis()
+    );
 }
 
 pub(crate) fn upload_timeout(

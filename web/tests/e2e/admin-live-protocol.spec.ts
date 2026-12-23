@@ -368,12 +368,17 @@ test("a new server epoch replaces the in-flight snapshot", async ({
                 endUnixSeconds,
                 offsetMinutes: 480,
                 points: {
-                  [day - 11 * 3600]: { median: 14, count: 1 },
-                  [day - 10 * 3600]: { median: 23, count: 2 },
-                  [day - 7 * 3600]: { median: 35, count: 2 },
-                  [day - 3 * 3600]: { median: 20, count: 2 },
+                  [day - 11 * 3600]: { median: 14, count: 3 },
+                  [day - 10 * 3600]: { median: 23, count: 3 },
+                  [day - 7 * 3600]: { median: 35, count: 3 },
+                  [day - 5 * 3600]: { median: 20, count: 3 },
+                  [day - 3 * 3600]: { median: 2, count: 1 },
                   [day - 2 * 3600]: { median: 30, count: 3 },
+                  [day - 3600]: { median: 3, count: 2 },
                   [day]: { median, count },
+                  ...(endUnixSeconds > day
+                    ? { [endUnixSeconds]: { median: 2, count: 1 } }
+                    : {}),
                 },
               },
             },
@@ -392,7 +397,9 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   const trend = page.getByRole("img", { name: /^Token 输出速率近 7 天/ });
   const resources = page.getByRole("heading", { name: "服务器运行资源" });
   await expect(trend).toBeVisible();
-  await expect(trend).toHaveAccessibleName(/最近有样本的小时 43 Token\/s/);
+  await expect(trend).toHaveAccessibleName(
+    /最近达到样本门槛的小时 43 Token\/s/,
+  );
   const share = page.getByRole("region", { name: "今日 Key 用量占比" });
   const kpi = page
     .getByLabel("关键指标", { exact: true })
@@ -411,7 +418,7 @@ test("a new server epoch replaces the in-flight snapshot", async ({
     rateBounds!.y + rateBounds!.height,
   );
   await page.screenshot({ path: info.outputPath("overview-1290-live.png") });
-  // The fixture has one one-hour gap, one two-hour gap and one longer gap.
+  // Bridge one- and two-hour empty gaps. A low-sample hour prevents bridging.
   await expect(trend.locator("line.recharts-reference-line-line")).toHaveCount(
     2,
   );
@@ -426,7 +433,8 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   await expect(page.getByRole("tooltip")).toContainText("08:00");
   const title = page.getByRole("heading", { name: "Token 输出速率" });
   await title.hover();
-  const readout = page.locator('[title="最近有样本的小时"]');
+  const readout = rateCard.locator('[title$="笔样本"]');
+  await expect(readout).toHaveAttribute("title", /08:00 · 5 笔样本$/);
   await expect(readout).toBeVisible();
   await expect(readout).toContainText("43");
   const originalViewport = page.viewportSize()!;
@@ -438,7 +446,7 @@ test("a new server epoch replaces the in-flight snapshot", async ({
     sendHourlyRate(sequence, median, 6);
     await expect(readout).toContainText(median.toLocaleString("zh-CN"));
     await expect(trend).toHaveAccessibleName(
-      `Token 输出速率近 7 天：最近有样本的小时 ${label}`,
+      `Token 输出速率近 7 天：最近达到样本门槛的小时 ${label}`,
     );
     const narrowTitle = (await title.boundingBox())!;
     const narrowReadout = (await readout.boundingBox())!;
@@ -456,7 +464,9 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   const todayTrend = rateCard.getByRole("img", {
     name: /^今日 Token 输出速率/,
   });
-  await expect(todayTrend).toHaveAccessibleName(/最近有样本的小时 0 Token\/s/);
+  await expect(todayTrend).toHaveAccessibleName(
+    /最近达到样本门槛的小时 0 Token\/s/,
+  );
   await expect(todayTrend.getByText("00:00", { exact: true })).toBeVisible();
   await expect(todayTrend.getByText("23:00", { exact: true })).toBeVisible();
   // The first two points are from the previous business day in UTC+08:00.
@@ -465,12 +475,29 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   ).toHaveCount(1);
   const todayBounds = (await todayTrend.boundingBox())!;
   expect(todayBounds.x + todayBounds.width).toBeLessThanOrEqual(320);
-  // At the next business midnight all fixture samples still belong to yesterday.
+  const [beforeGap, afterGap] = await todayTrend
+    .locator('circle.recharts-dot[r="2"]')
+    .evaluateAll((dots) =>
+      dots.slice(-2).map((dot) => {
+        const rect = dot.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      }),
+    );
+  await page.mouse.move(
+    (beforeGap.x + afterGap.x) / 2,
+    (beforeGap.y + afterGap.y) / 2,
+  );
+  await expect(page.getByRole("tooltip")).toContainText("样本不足 · 2 / 3 笔");
+  // At business midnight the only new-day sample is insufficient.
   sendHourlyRate(5, 21, 2, day + 16 * 3600);
   await expect(rateCard.getByRole("radio", { name: "今日" })).toBeChecked();
-  await expect(rateCard.getByText("今日暂无速率数据")).toBeVisible();
+  await expect(rateCard.getByText("样本不足", { exact: true })).toBeVisible();
+  await expect(readout).toHaveCount(0);
   await week.click();
-  await expect(trend).toHaveAccessibleName(/最近有样本的小时 21 Token\/s/);
+  await expect(trend).toHaveAccessibleName(
+    /最近达到样本门槛的小时 30 Token\/s/,
+  );
+  await expect(readout).toHaveAttribute("title", /06:00 · 3 笔样本$/);
   await page.setViewportSize(originalViewport);
   const resourceTop = await resources.evaluate(
     (heading) => heading.getBoundingClientRect().top,
