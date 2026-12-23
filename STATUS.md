@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.76](https://github.com/ximatai/codexone/releases/tag/v1.26.76)**（2026-12-22），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.77](https://github.com/ximatai/codexone/releases/tag/v1.26.77)**（2026-12-23），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.77 更新内置兼容版本至 Codex CLI 0.180.0，修复 Responses SSE 空白心跳中断响应的问题，并细分流内账号限额和中断原因。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.77)、[发布验证](https://github.com/ximatai/codexone/actions/runs/51288401260)和[客户端协议跟踪](docs/development/client-protocol-watch.md)。
 
 v1.26.76 修复 SQLite WAL 模式下的离线回退核对，并兼容 systemd 219 的升级定时服务。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.76)、[发布验证](https://github.com/ximatai/codexone/actions/runs/50947049599)和[升级指南](docs/guide/backup-upgrade.md)。
 
