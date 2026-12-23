@@ -47,6 +47,12 @@ macOS arm64 上 `cargo test --locked --manifest-path rust/gateway/Cargo.toml` �
 
 Node 26.13.0 下 `npm --prefix web run build` 和 `npm --prefix web run test:e2e:chrome -- model-directory.spec.ts` 通过，后者共 11 项。`python3 scripts/check_docs.py` 与 `git diff --check` 通过。
 
+## 与 Responses 修复整合后
+
+在 macOS arm64 以 Rust 1.96.0 重建含 SSE 空白心跳和流内终态修复的候选网关，复跑同一套 44 项 CLI 检查。协议、WebSocket、上游事件、Lite 与 HTTP 收尾检查通过。使用 `05d6815e` 旧网关与整合候选交替打开同一合成 schema v19 账本，核对七次派发的用量、旧版执行快照读取和新版中断原因。前端通过 286 项 Vitest 用例和模型目录、用量页面的 12 项 Chrome 检查。
+
+此前的 Linux amd64 代表用例运行于基线网关。整合候选的 Linux 正式构建和 CI 验收尚待发布流程完成。
+
 ## 相关文档
 
 [提案](proposal.md) · [兼容范围](../../reference/compatibility.md) · [构建与验证](../../development/verification.md)
