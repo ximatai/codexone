@@ -173,8 +173,15 @@ pub enum NativeEnd {
         protocol: ProtocolError,
     },
     Cancelled,
+    FirstCreateTimeout,
     Idle,
     Lifetime,
+}
+
+pub struct NativeSessionEnd {
+    pub reason: NativeEnd,
+    pub first_text_bytes: Option<usize>,
+    pub close_write: Option<Result<(), SocketEnd>>,
 }
 
 struct ReaderState<A: NativeApplication> {
@@ -353,6 +360,7 @@ struct Session<A: NativeApplication> {
     life: Instant,
     idle: Instant,
     received_first: bool,
+    first_text_bytes: Option<usize>,
     disconnected: Option<(SocketEnd, Instant)>,
     control_tokens: f64,
     control_tick: Instant,
@@ -364,7 +372,7 @@ pub async fn serve_native<A: NativeApplication>(
     app: Arc<A>,
     options: NativeOptions,
     cancellation: &CancellationToken,
-) -> NativeEnd {
+) -> NativeSessionEnd {
     let now = Instant::now();
     let mut session = Session {
         app,
@@ -389,6 +397,7 @@ pub async fn serve_native<A: NativeApplication>(
         life: now + CONNECTION_LIFETIME,
         idle: now + FIRST_CREATE,
         received_first: false,
+        first_text_bytes: None,
         disconnected: None,
         control_tokens: 20.0,
         control_tick: now,
@@ -398,8 +407,12 @@ pub async fn serve_native<A: NativeApplication>(
     {
         session.app.record_unadmitted().await;
     }
-    session.shutdown(&end).await;
-    end
+    let close_write = session.shutdown(&end).await;
+    NativeSessionEnd {
+        reason: end,
+        first_text_bytes: session.first_text_bytes,
+        close_write,
+    }
 }
 
 impl<A: NativeApplication> Session<A> {
@@ -483,6 +496,7 @@ impl<A: NativeApplication> Session<A> {
     }
 
     async fn client_message(&mut self, packet: Packet<IngressMessage>) -> Result<(), NativeEnd> {
+        self.first_text_bytes.get_or_insert(packet.event.text.len());
         let parsed = decode_client_message(packet.event.text.as_bytes()).and_then(|document| {
             websocket_lane(&document)?;
             if document.get("type").and_then(JsonValue::as_str).is_none() {
@@ -1225,10 +1239,13 @@ impl<A: NativeApplication> Session<A> {
         if self.blocked.as_ref().is_some_and(|(_, stop)| *stop <= now) {
             return Some(NativeEnd::Downstream(SocketEnd::Congested));
         }
-        if ((!self.received_first && !self.preparing_first()) || self.is_empty())
-            && self.idle <= now
-        {
-            return Some(NativeEnd::Idle);
+        if self.idle <= now {
+            if !self.received_first && !self.preparing_first() {
+                return Some(NativeEnd::FirstCreateTimeout);
+            }
+            if self.is_empty() {
+                return Some(NativeEnd::Idle);
+            }
         }
         let expired: Vec<_> = self
             .reader
@@ -1287,7 +1304,7 @@ impl<A: NativeApplication> Session<A> {
         self.update_idle();
     }
 
-    async fn shutdown(&mut self, end: &NativeEnd) {
+    async fn shutdown(&mut self, end: &NativeEnd) -> Option<Result<(), SocketEnd>> {
         self.queue.clear();
         self.blocked = None;
         self.preparations.clear();
@@ -1361,7 +1378,7 @@ impl<A: NativeApplication> Session<A> {
             || self.disconnected.is_some()
         {
             self.downstream.stop().await;
-            return;
+            return None;
         }
         let deadline = Instant::now() + QUEUE_TIMEOUT;
         for error in errors {
@@ -1369,7 +1386,7 @@ impl<A: NativeApplication> Session<A> {
                 break;
             }
         }
-        self.downstream.close(CloseCode::Normal).await;
+        Some(self.downstream.close(CloseCode::Normal).await)
     }
 
     async fn forward(

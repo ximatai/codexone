@@ -858,11 +858,69 @@ async fn native_client_with(
         },
         budget,
     );
-    let task =
-        tokio::spawn(
-            async move { serve_native(server, app, NativeOptions::default(), &cancel).await },
-        );
+    let task = tokio::spawn(async move {
+        serve_native(server, app, NativeOptions::default(), &cancel)
+            .await
+            .reason
+    });
     (client, rx, task)
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_idle_close_allows_a_fresh_connection() {
+    let app = Arc::new(TestApp::default());
+    let (mut client, mut receiver, task) = native_client(app.clone()).await;
+    client.send(text(CREATE)).await.unwrap();
+    let mut provider = provider_ready(&mut receiver).await;
+    read_json(&mut provider).await;
+    provider.send(text(COMPLETED)).await.unwrap();
+    assert_eq!(
+        member(&read_json(&mut client).await, "type"),
+        "response.completed"
+    );
+
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert!(matches!(
+        read(&mut client).await,
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::Normal,
+            ..
+        }))
+    ));
+    let end = timeout(Duration::from_millis(100), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(end, NativeEnd::Idle));
+
+    let (mut reconnected, mut receiver, task) = native_client(app.clone()).await;
+    reconnected.send(text(CREATE)).await.unwrap();
+    let mut provider = provider_ready(&mut receiver).await;
+    read_json(&mut provider).await;
+    provider.send(text(COMPLETED)).await.unwrap();
+    assert_eq!(
+        member(&read_json(&mut reconnected).await, "type"),
+        "response.completed"
+    );
+    assert_eq!(app.admissions.load(Ordering::Relaxed), 2);
+    drop(reconnected);
+    timeout(TEST_TIMEOUT, task).await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_first_create_timeout_closes_without_awaiting_peer() {
+    let (mut client, _, task) = native_client(Arc::new(TestApp::default())).await;
+    let close = timeout(Duration::from_secs(11), client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(close, Message::Close(_)));
+    let end = timeout(Duration::from_millis(100), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(end, NativeEnd::FirstCreateTimeout));
 }
 
 async fn provider_ready(
