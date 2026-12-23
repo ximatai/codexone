@@ -14,7 +14,7 @@ import threading
 import time
 from uuid import UUID
 import argparse
-from verify_protocol import TOKEN, connect, start, stop, latest, dump_gateway_failure
+from verify_protocol import GatewayLogs, TOKEN, connect, start, stop, latest, dump_gateway_failure
 
 
 BURST_COUNT = 96
@@ -286,6 +286,7 @@ def main():
                 'upstreamBaseURL': f'http://127.0.0.1:{provider.server_port}/v1', 'upstreamTransport': 'websocket'}))
             config.chmod(0o600)
             process, ports = start(str(args.binary.resolve()), config, directory)
+            logs = GatewayLogs(process)
             output = b''
             db = directory / 'state/core.sqlite'
             try:
@@ -299,6 +300,11 @@ def main():
                 with sqlite3.connect(db) as connection:
                     assert connection.execute('SELECT COUNT(*) FROM attempts').fetchone()[0] == 0
                 print('PASS: extension offer is declined without negotiation; unnegotiated RSV frames close before dispatch')
+                private_close_upgrade = {}
+                with dial(ports['data'], response_headers=private_close_upgrade) as downstream:
+                    private_close = struct.pack('!H', 4321) + b'synthetic-private-close'
+                    send(downstream, private_close, masked=True, opcode=8)
+                    assert receive(downstream) == (8, private_close)
                 # A local handshake must not open a provider socket.
                 handshake = {}
                 with dial(ports['data'], extension_offer=True, response_headers=handshake) as downstream:
@@ -582,9 +588,14 @@ def main():
                     pass
                 finally:
                     pending.close()
-                output = process.stdout.read()
+                output = logs.read()
                 assert TOKEN.encode() not in output and temporary.encode() not in output
                 log_lines = output.decode().splitlines()
+                private_close_id = private_close_upgrade['x-request-id']
+                [private_close_log] = [line for line in log_lines if line.startswith(
+                    f'Responses WebSocket session ended connection_id={private_close_id} ')]
+                assert private_close_log.endswith(' socket_end=application_close close_write=None'), private_close_log
+                assert b'synthetic-private-close' not in output
                 invalid_lane_id = invalid_lane_upgrade['x-request-id']
                 [close_log] = [line for line in log_lines if line.startswith(
                     f'Responses WebSocket session ended connection_id={invalid_lane_id} ')]
@@ -605,6 +616,7 @@ def main():
                 print('PASS: ingress log connects the 101 request ID to the first admitted turn in the ledger')
                 stop(process)
                 process, ports = start(str(args.binary.resolve()), config, directory)
+                logs = GatewayLogs(process)
                 output = b''
                 with sqlite3.connect(db) as connection:
                     mark = connection.execute('SELECT coalesce(max(rowid),0) FROM attempts').fetchone()[0]
@@ -616,7 +628,7 @@ def main():
                 # A core fault latches admission closed; StorageMonitor propagates it to the
                 # ServiceGroup. A ready probe races listener teardown (I20, O09, E03/E05).
                 assert process.wait(timeout=8) == 1
-                output = process.stdout.read()
+                output = logs.read()
                 assert b'Service startup or shutdown failed.' in output
                 assert TOKEN.encode() not in output and temporary.encode() not in output
                 for port in ports.values():
@@ -633,6 +645,7 @@ def main():
                 assert provider.calls == count + 1
                 stop(process)
                 process, ports = start(str(args.binary.resolve()), config, directory)
+                logs = GatewayLogs(process)
                 output = b''
                 assert connect(ports['data'], 'GET', '/health/ready')[0] == 200
                 with sqlite3.connect(db) as connection:

@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from verify_protocol import GATEWAY_OUTPUT_LIMIT, TOKEN, dump_gateway_failure, start, stop
+from verify_protocol import GATEWAY_OUTPUT_LIMIT, TOKEN, GatewayLogs, dump_gateway_failure, start, stop
 
 
 class GatewayDiagnosticsTests(unittest.TestCase):
@@ -50,6 +50,19 @@ class GatewayDiagnosticsTests(unittest.TestCase):
         finally:
             stop(process)
             process.stdin.close()
+
+    def test_continuous_capture_drains_even_after_the_log_limit(self):
+        process = subprocess.Popen(
+            [sys.executable, '-c', "import sys; sys.stdout.buffer.write(b'x' * 262144)"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        logs = GatewayLogs(process)
+        try:
+            self.assertEqual(process.wait(timeout=5), 0)
+            with self.assertRaisesRegex(AssertionError, 'exceeded 128 KiB'):
+                logs.read()
+            self.assertLessEqual(len(logs.snapshot()), 131072)
+        finally:
+            stop(process)
 
     def test_start_failure_dumps_before_cleanup_and_redacts_fixture_directory(self):
         with tempfile.TemporaryDirectory(prefix='codexone-diagnostics-') as temporary:

@@ -23,6 +23,42 @@ TOKEN = "synthetic-client-token-for-local-tests"
 GATEWAY_OUTPUT_LIMIT = 65536
 
 
+class GatewayLogs:
+    """Drain the owned child pipe continuously; retain bounded synthetic logs for assertions."""
+    def __init__(self, process):
+        self.output = bytearray()
+        self.overflow = False
+        self.lock = threading.Lock()
+        self.fd = process.stdout.fileno()
+        process.gateway_logs = self
+        self.worker = threading.Thread(target=self.drain, daemon=True)
+        self.worker.start()
+
+    def drain(self):
+        while True:
+            try:
+                chunk = os.read(self.fd, 8192)
+            except OSError:
+                return  # Failure cleanup may already have closed the exited child's pipe.
+            if not chunk:
+                return
+            with self.lock:
+                if len(self.output) + len(chunk) <= 131072:
+                    self.output.extend(chunk)
+                else:
+                    self.overflow = True  # Keep draining so diagnostics cannot block the gateway.
+
+    def snapshot(self):
+        with self.lock:
+            return bytes(self.output)
+
+    def read(self):
+        self.worker.join(3)
+        assert not self.worker.is_alive(), 'Gateway log reader did not finish'
+        assert not self.overflow, 'Gateway synthetic log capture exceeded 128 KiB'
+        return self.snapshot()
+
+
 def current_schema_version(binary):
     result = subprocess.run([str(Path(binary).resolve()), '--schema-version'],
         env={'PATH': os.defpath}, capture_output=True, timeout=5)
@@ -33,9 +69,12 @@ def current_schema_version(binary):
 def dump_gateway_failure(process, *, output=b""):
     """Snapshot a synthetic gateway before cleanup, without waiting for pipe EOF."""
     status = process.poll()
+    logs = getattr(process, "gateway_logs", None)
+    if logs is not None and not output:
+        output = logs.snapshot()
     captured = getattr(process, "gateway_startup_output", b"") + output
-    # Bound both pipe draining and the printed tail, including a noisy live child.
-    if process.stdout is not None and not process.stdout.closed:
+    # A continuous collector owns its pipe. Drain only when there is no collector.
+    if logs is None and process.stdout is not None and not process.stdout.closed:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             remaining = GATEWAY_OUTPUT_LIMIT
@@ -265,6 +304,8 @@ def stop(process, *, drain_stdout=None):
         if drain_stdout is not None:
             return drain_stdout()
     finally:
+        if (logs := getattr(process, "gateway_logs", None)) is not None:
+            logs.worker.join(3)
         process.stdout.close()
 
 

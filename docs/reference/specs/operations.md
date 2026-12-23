@@ -119,7 +119,7 @@ v11 备份包含重置卡设置、intent 与审计；恢复强制关闭自动使
 
 ## 入站重连日志
 
-原生 Responses WebSocket 的 101 响应携带网关生成的 `x-request-id`，在私有日志中作为 `connection_id`。按它关联 `upgrade_accepted`、`upgrade_ready`（或升级失败、取消）、`first_create`、`first_admitted` 及会话结束。首个 create 和首次准入还含各自的 turn 请求 UUID，可查询对应拒绝或账本。结束行带首条被会话取走的完整文本消息大小桶、固定结束原因和 socket 状态。首个 create 超时和已用连接空闲超时使用不同的结束原因。网关主动关闭时补记本地 close 写入结果。本地写入成功只确认本机写入边界。
+原生 Responses WebSocket 的 101 响应携带网关生成的 `x-request-id`，在私有日志中作为 `connection_id`。按它关联 `upgrade_accepted`、`upgrade_ready`（或升级失败、取消）、`first_create`、`first_admitted` 及会话结束。首个 create 和首次准入还含各自的 turn 请求 UUID，可查询对应拒绝或账本。结束行带首条被会话取走的完整文本消息大小桶、固定结束原因和 socket 状态。首个 create 超时和已用连接空闲超时使用不同的结束原因。下游应用及私有关闭码统一记为 `application_close`。网关主动关闭时补记本地 close 写入结果。本地写入成功只确认本机写入边界。
 
 Responses HTTP POST 在授权后记录 `headers_ready`，正文读完且取得解析所需的容量后记录 `body_ready`。两行用同一请求 UUID，带大小桶和从正文读取阶段开始计算的耗时。正文超时另有独立的上传诊断。不同 transport 尝试各有自己的 UUID，不能据此确认跨连接是否是同一个客户端 turn。
 

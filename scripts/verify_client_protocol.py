@@ -5,13 +5,12 @@ import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
 import time
-from verify_protocol import TOKEN, start, stop
+from verify_protocol import GatewayLogs, TOKEN, start, stop
 from verify_websocket import dial, send, receive, turn, WebSocketHandshakeRejected
 from verify_admin import request, document
 from verify_keys import ADMIN
@@ -21,35 +20,6 @@ PRIVATE = 'synthetic-payload-must-not-enter-logs'
 
 KNOWN_HEADERS = ('x-codex-beta-features', 'x-codex-window-id', 'x-codex-parent-thread-id',
                  'x-codex-exclude', 'x-codex-exclude-stream-fields')
-
-
-class GatewayLogs:
-    """Drain the owned child pipe continuously; retain bounded synthetic logs for assertions."""
-    def __init__(self, process):
-        self.output = bytearray()
-        self.overflow = False
-        self.fd = process.stdout.fileno()
-        self.worker = threading.Thread(target=self.drain)
-        self.worker.start()
-
-    def drain(self):
-        while True:
-            try:
-                chunk = os.read(self.fd, 8192)
-            except OSError:
-                return  # Failure cleanup may already have closed the exited child's pipe.
-            if not chunk:
-                return
-            if len(self.output) + len(chunk) <= 131072:
-                self.output.extend(chunk)
-            else:
-                self.overflow = True  # Keep draining so diagnostics cannot block the gateway.
-
-    def read(self):
-        self.worker.join(3)
-        assert not self.worker.is_alive(), 'Gateway log reader did not finish'
-        assert not self.overflow, 'Gateway synthetic log capture exceeded 128 KiB'
-        return bytes(self.output)
 
 
 def event(sock):

@@ -178,12 +178,13 @@ pub(crate) fn websocket_session_end(
             _ => "at_least_1_hour",
         };
         let socket_end = match end.reason {
-            NativeEnd::Downstream(end) | NativeEnd::Upstream(end) => Some(end),
-            _ => None,
+            NativeEnd::Downstream(SocketEnd::Close(3000..=4999)) => "application_close".to_owned(),
+            NativeEnd::Downstream(end) | NativeEnd::Upstream(end) => format!("Some({end:?})"),
+            _ => "None".to_owned(),
         };
         let first_text = end.first_text_bytes.map_or("none", body_size_bucket);
         eprintln!(
-            "Responses WebSocket session ended connection_id={connection_id} reason={reason} elapsed_bucket={elapsed} first_text_size_bucket={first_text} socket_end={socket_end:?} close_write={:?}",
+            "Responses WebSocket session ended connection_id={connection_id} reason={reason} elapsed_bucket={elapsed} first_text_size_bucket={first_text} socket_end={socket_end} close_write={:?}",
             end.close_write
         );
     }
