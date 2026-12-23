@@ -6,7 +6,7 @@
 - [x] 验证跨轮长输入触发轮前压缩 v2，覆盖三种传输。
 - [x] 核对状态查询、exec 参数和既有门禁。
 - [x] 在隔离 Linux amd64 环境补跑代表用例。
-- [ ] 完成资格验证后更新内置版本并复核发现与请求指纹。
+- [x] 完成资格验证后更新内置版本并复核发现与请求指纹。
 
 ## 2026-12-23 资格验证
 
@@ -37,7 +37,15 @@ macOS arm64 用 Rust 1.96.0 从基线 `05d6815e38b04867f09cc20a98c86b38a6bc99fd`
 
 `status` 使用 `threadId` 指定与默认 provider 不同的已加载线程，按线程 provider 读取空账本的有预算和无预算月度费用，两种配置均无模型派发或准入。两平台的 `verify_lite.py`、`verify_codex_shapes.py` 与 `verify_response_finish.py --smoke` 也通过。
 
-Linux amd64 验收在 macOS Docker 的 x86-64 兼容环境进行。该容器缺少 Bubblewrap，扩展显式目录矩阵的 `exec_command` 在客户端沙箱启动阶段失败。macOS 的显式目录工具往返和压缩已通过。实际终端 UI、Desktop、真实订阅、非回环代理及多账号故障切换需另行验收。
+Linux amd64 验收在 macOS Docker 的 x86-64 兼容环境进行。扩展显式目录矩阵中的 `exec_command` 需要 Bubblewrap；加入同版官方发行件后，容器仍拒绝创建所需命名空间。macOS 的显式目录工具往返和压缩已通过。实际终端 UI、Desktop、真实订阅、非回环代理及多账号故障切换需另行验收。
+
+## 内置版本更新后
+
+macOS arm64 上 `cargo test --locked --manifest-path rust/gateway/Cargo.toml` 通过 29 项，覆盖候选模型发现的查询参数和 User-Agent、请求指纹显式覆盖、可信快照版本优先级和原生客户端标识。
+
+重新构建后复跑上表的 38 项，并在三种传输分别用 `--catalog explicit` 补验 `pre-turn-compact` 和 `exec-flags`，共通过 44 项。显式目录的合成 profile 声明不支持 verbosity，客户端在该 profile 上省略 `text.verbosity`，其余三个参数仍发送。
+
+Node 26.13.0 下 `npm --prefix web run build` 和 `npm --prefix web run test:e2e:chrome -- model-directory.spec.ts` 通过，后者共 11 项。`python3 scripts/check_docs.py` 与 `git diff --check` 通过。
 
 ## 相关文档
 
