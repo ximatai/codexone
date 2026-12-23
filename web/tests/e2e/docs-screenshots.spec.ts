@@ -228,7 +228,7 @@ test("render synthetic documentation screenshots", async ({ page }) => {
                       3 * Math.sin(i / 2) +
                       2 * Math.sin(2 * i),
                   ),
-            count: 1,
+            count: 5,
           },
         ]),
       ),
