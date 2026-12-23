@@ -2,7 +2,8 @@ use crate::{
     BindingKind, JsonValue, ObjectBinding, ProtocolError, ProviderFailure, UsageConfig,
     UsageEvidence, metadata, opaque_context,
     provider_error::{
-        event_provider_failure, is_explicit_rejection, numeric_field, sanitized_error,
+        event_provider_failure, failed_terminal_fields, failed_terminal_provider,
+        is_explicit_rejection, numeric_field, sanitized_error,
     },
     request::valid_turn_state,
     same_text, text, text_usage, valid_id,
@@ -32,6 +33,7 @@ pub enum IncompleteReason {
     MaxMessages,
     ContentFilter,
     Steered,
+    Interrupted,
     Unspecified,
 }
 
@@ -56,6 +58,7 @@ impl Terminal {
                     Some("max_messages") => IncompleteReason::MaxMessages,
                     Some("content_filter") => IncompleteReason::ContentFilter,
                     Some("steered") => IncompleteReason::Steered,
+                    Some("interrupted") => IncompleteReason::Interrupted,
                     _ => IncompleteReason::Unspecified,
                 }))
             }
@@ -212,10 +215,28 @@ pub struct Delivery {
     pub bindings: Vec<ObjectBinding>,
     pub progress: Progress,
     pub terminal: Option<Terminal>,
+    pub failed_terminal: Option<FailedTerminal>,
     pub actual_service_tier: Option<String>,
     /// Apply bindings and record a failed/incomplete outcome before submitting this document.
     /// A completed outcome is recorded only after successful downstream submission.
     pub document: Option<JsonValue>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FailedTerminal {
+    pub provider: Box<ProviderFailure>,
+    pub rejected_before_processing: bool,
+}
+
+/// Read a failed terminal after transport-level correlation, before sanitizing the wire document.
+pub fn correlated_failed_terminal(
+    event: &JsonValue,
+    has_processed: bool,
+) -> Option<FailedTerminal> {
+    (text(event, "type") == Some("response.failed")).then(|| FailedTerminal {
+        provider: Box::new(failed_terminal_provider(event)),
+        rejected_before_processing: !has_processed && explicit_event_rejection(event),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -347,7 +368,8 @@ impl<'a> ResponseStream<'a> {
         let upstream_extension = (!EventSemantics::classify(&event).recognized_type)
             .then(|| event_type(&event).ok().map(str::to_owned))
             .flatten();
-        let rejected = self.first_event && explicit_event_rejection(&event);
+        let first_event = self.first_event;
+        let rejected = first_event && explicit_event_rejection(&event);
         self.first_event = false;
         if rejected {
             usage.push(UsageEvidence::provider_rejection(
@@ -395,6 +417,7 @@ impl<'a> ResponseStream<'a> {
             let bindings = event_bindings(&event, semantics, self.usage.image.is_some())?;
             let actual_service_tier =
                 terminal.and_then(|_| metadata(response.and_then(|v| v.get("service_tier"))));
+            let failed_terminal = correlated_failed_terminal(&event, !first_event);
             let document = if self.client_stream {
                 sanitize_client_output(&mut event);
                 Some(event)
@@ -413,6 +436,7 @@ impl<'a> ResponseStream<'a> {
                 bindings,
                 progress: semantics.progress,
                 terminal,
+                failed_terminal,
                 actual_service_tier,
                 document,
             })
@@ -514,6 +538,7 @@ pub fn observe_json(body: &[u8], usage_config: UsageConfig<'_>, compact: bool) -
             bindings,
             progress: Progress::Activity,
             terminal,
+            failed_terminal: None,
             actual_service_tier,
             document: Some(document),
         })
@@ -587,6 +612,10 @@ fn explicit_event_rejection(event: &JsonValue) -> bool {
         .is_some_and(|v| v != &JsonValue::Null)
     {
         return false;
+    }
+    if text(event, "type") == Some("response.failed") {
+        let (status, error) = failed_terminal_fields(event);
+        return is_explicit_rejection(status, error);
     }
     let response = response.unwrap_or(event);
     let error = response

@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use codexone_execution::{Execution, Failure, FirstEventObserver, IncompleteReason, Outcome};
+use codexone_execution::{Execution, Failure, FirstEventObserver, Mode, Outcome};
 use codexone_responses::{self as protocol, JsonValue, ProtocolError, Terminal, UsageConfig};
 use tokio::{sync, time::Instant};
 
@@ -32,6 +32,7 @@ pub(super) struct Evidence {
     first_event_observer: Option<FirstEventObserver>,
     usage: Vec<protocol::UsageEvidence>,
     terminal: Option<(Terminal, Option<String>)>,
+    failed_terminal: Option<protocol::FailedTerminal>,
     completed_id: Option<String>,
     error: Option<ProtocolError>,
 }
@@ -246,8 +247,8 @@ impl Evidence {
         }
         let semantics = protocol::EventSemantics::classify(event);
         self.timing.observe(semantics.output_delta, began);
-        self.processed |= !semantics.connection_metadata;
         if let Some(terminal) = protocol::event_terminal(event) {
+            self.failed_terminal = protocol::correlated_failed_terminal(event, self.processed);
             if terminal.0 == Terminal::Completed
                 && let Some(response) = event.get("response")
                 && response.get("status").and_then(JsonValue::as_str) == Some("completed")
@@ -259,6 +260,7 @@ impl Evidence {
             }
             self.terminal = Some(terminal);
         }
+        self.processed |= !semantics.connection_metadata;
     }
 
     pub fn outcome(
@@ -282,9 +284,16 @@ impl Evidence {
                 protocol::UsageEvidence::provider_rejection(config.image.is_some()),
             ));
         }
-        let failure = failure
-            .or_else(|| terminal_failure(self.terminal.as_ref().map(|(terminal, _)| *terminal)));
-        let mut outcome = Outcome::new(failure, crate::unix_time());
+        // Keep the background priming window on its existing failure contract.
+        let failed_terminal = self
+            .failed_terminal
+            .as_ref()
+            .filter(|_| lease.admission().mode != Some(Mode::Priming));
+        let final_failure = failure.or_else(|| match &self.terminal {
+            Some((terminal, _)) => response::terminal_failure(*terminal, failed_terminal),
+            None => Some(Failure::Indeterminate),
+        });
+        let mut outcome = Outcome::new(final_failure, crate::unix_time());
         outcome.fault = if self.connect_failed {
             Some(codexone_execution::Fault::ConnectionFailed)
         } else {
@@ -295,35 +304,22 @@ impl Evidence {
         self.timing.record(&mut outcome);
         if let Some((terminal, tier)) = self.terminal {
             outcome.actual_service_tier = tier;
-            if let Terminal::Incomplete(reason) = terminal
-                && outcome.failure == Some(Failure::Indeterminate)
+            if failure.is_none()
+                || matches!(terminal, Terminal::Incomplete(_))
+                    && outcome.failure == Some(Failure::Indeterminate)
             {
-                use protocol::IncompleteReason as Wire;
-                outcome.upstream_incomplete_reason = Some(match reason {
-                    Wire::MaxOutputTokens => IncompleteReason::MaxOutputTokens,
-                    Wire::MaxMessages => IncompleteReason::MaxMessages,
-                    Wire::ContentFilter => IncompleteReason::ContentFilter,
-                    Wire::Steered => IncompleteReason::Steered,
-                    Wire::Unspecified => IncompleteReason::Unspecified,
-                });
+                response::record_terminal(&mut outcome, terminal, failed_terminal);
             }
         }
         if matches!(
             outcome.failure,
             Some(Failure::RateLimited | Failure::UpstreamUnavailable)
         ) {
-            outcome.cooldown_seconds =
-                provider.and_then(|error| error.account_cooldown(outcome.at_unix_seconds));
+            if let Some(provider) = provider {
+                outcome.cooldown_seconds = provider.account_cooldown(outcome.at_unix_seconds);
+            }
         }
         outcome
-    }
-}
-
-fn terminal_failure(terminal: Option<Terminal>) -> Option<Failure> {
-    match terminal {
-        Some(Terminal::Completed) => None,
-        Some(Terminal::Failed) => Some(Failure::UpstreamRejected),
-        Some(Terminal::Incomplete(_)) | None => Some(Failure::Indeterminate),
     }
 }
 

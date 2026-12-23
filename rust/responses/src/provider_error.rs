@@ -27,6 +27,12 @@ const REQUEST_REJECTION: &[&str] = &[
     "unsupported_parameter",
     "budget_reached",
 ];
+const SPEND_LIMIT: &[&str] = &[
+    "spend_limit_reached",
+    "api_key_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "organization_spend_limit_exceeded",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderFailure {
@@ -107,6 +113,7 @@ pub fn http_provider_failure(
         cooldown,
         client_retry_after,
         compact,
+        false,
     )
 }
 
@@ -118,6 +125,7 @@ pub(crate) fn event_provider_failure(event: &JsonValue) -> ProviderFailure {
         Some(error),
         None,
         retry_after_in(event.get("headers")),
+        false,
         false,
     );
     let explicit_status = status
@@ -143,6 +151,38 @@ pub(crate) fn event_provider_failure(event: &JsonValue) -> ProviderFailure {
     failure
 }
 
+/// Interpret a correlated failed terminal independently of its transport status.
+pub(crate) fn failed_terminal_provider(event: &JsonValue) -> ProviderFailure {
+    let (status, error) = failed_terminal_fields(event);
+    classify(
+        status,
+        error,
+        None,
+        retry_after_in(event.get("headers")),
+        false,
+        true,
+    )
+}
+
+pub(crate) fn failed_terminal_fields(event: &JsonValue) -> (Option<i64>, Option<&JsonValue>) {
+    let response = event.get("response");
+    let error = response
+        .and_then(|response| response.get("error"))
+        .filter(|error| error.as_object().is_some())
+        .or_else(|| {
+            event
+                .get("error")
+                .filter(|error| error.as_object().is_some())
+        });
+    let status = [Some(event), response, error]
+        .into_iter()
+        .flatten()
+        .flat_map(|scope| ["status", "status_code"].map(|name| numeric_field(scope, name)))
+        .flatten()
+        .find(|status| (400..=599).contains(status));
+    (status, error)
+}
+
 pub(crate) fn numeric_field(value: &JsonValue, name: &str) -> Option<i64> {
     value.get(name)?.as_i64()
 }
@@ -153,11 +193,30 @@ fn classify(
     cooldown: Option<i64>,
     retry_after: Option<&str>,
     compact: bool,
+    terminal: bool,
 ) -> ProviderFailure {
     let explicit_rejection = is_explicit_rejection(status, error);
-    let code = error
-        .and_then(|error| text(error, "code").or_else(|| text(error, "type")))
-        .unwrap_or("");
+    let code = error.and_then(|error| {
+        let code = text(error, "code");
+        let kind = text(error, "type");
+        if terminal && status.is_some() {
+            None
+        } else if terminal {
+            // A known machine code wins. A recognized type can still classify an
+            // error carrying a more specific, unrecognized code.
+            code.filter(|code| {
+                RATE_LIMIT.contains(code)
+                    || AUTHENTICATION.contains(code)
+                    || REQUEST_REJECTION.contains(code)
+                    || SPEND_LIMIT.contains(code)
+                    || *code == "server_is_overloaded"
+            })
+            .or(kind)
+            .or(code)
+        } else {
+            code.or(kind)
+        }
+    });
     let provider_error = sanitized_error(error);
     let client_retry_after = provider_error
         .as_ref()
@@ -179,14 +238,14 @@ fn classify(
     if status.is_some_and(|status| (500..=599).contains(&status)) {
         failure.protocol = unavailable(status);
         failure.cooldown_seconds = cooldown_seconds;
-    } else if status == Some(401) || AUTHENTICATION.contains(&code) {
+    } else if status == Some(401) || code.is_some_and(|code| AUTHENTICATION.contains(&code)) {
         failure.protocol = ProtocolError::new(502, "upstream_authentication_rejected");
         failure.provider_error = None;
         failure.client_retry_after = None;
-    } else if status == Some(429) || RATE_LIMIT.contains(&code) {
+    } else if status == Some(429) || code.is_some_and(|code| RATE_LIMIT.contains(&code)) {
         failure.protocol = ProtocolError::new(429, "upstream_rate_limited");
         failure.cooldown_seconds = cooldown_seconds;
-    } else if code == "server_is_overloaded" {
+    } else if code == Some("server_is_overloaded") {
         failure.protocol = unavailable(status);
         failure.cooldown_seconds = cooldown_seconds;
     } else {

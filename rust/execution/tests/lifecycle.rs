@@ -10,7 +10,7 @@ use codexone_storage::{
     AccountCredential, AccountCredentialCipher, AccountCredentialContext, Database, DatabaseError,
     key_digest,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_728_000_000;
@@ -1960,9 +1960,10 @@ async fn concurrent_preparation_rechecks_load_and_respects_cooldown_and_drain() 
 #[tokio::test]
 async fn only_confirmed_exhaustion_refines_an_unhinted_cooldown() {
     for (fault, explicit, expected) in [
-        (None, None, 30),
-        (Some(Fault::QuotaExhausted), None, 2700),
-        (Some(Fault::QuotaExhausted), Some(47), 47),
+        (None, None, Some(30)),
+        (Some(Fault::QuotaExhausted), None, Some(2700)),
+        (Some(Fault::QuotaExhausted), Some(47), Some(47)),
+        (Some(Fault::QuotaExhausted), None, None),
     ] {
         let fixture = Fixture::new(None, None);
         let cipher = synthetic_cipher();
@@ -2001,28 +2002,35 @@ async fn only_confirmed_exhaustion_refines_an_unhinted_cooldown() {
         let mut outcome = Outcome::new(Some(Failure::RateLimited), NOW);
         outcome.fault = fault;
         outcome.cooldown_seconds = explicit;
+        if expected.is_none() {
+            outcome.suppress_provider_health();
+        }
         lease.finish(Some(outcome)).unwrap();
-        service.snapshot("quota-hit").await.unwrap();
-        let until: i64 = db
+        let snapshot = service.snapshot("quota-hit").await.unwrap();
+        assert_eq!(snapshot.outcome.unwrap().fault, fault);
+        let until: Option<i64> = db
             .query_row(
                 "SELECT until_epoch FROM account_model_health WHERE account_id=? AND model=?",
                 params![ACCOUNT, MODEL],
                 |row| row.get(0),
             )
+            .optional()
             .unwrap();
-        assert_eq!(until - NOW, expected);
-        assert_eq!(
-            admit_pool(
-                &service,
-                &operation("retry", key.clone()),
-                &cipher,
-                PoolRouting::default()
-            )
-            .await
-            .err(),
-            Some(ExecutionError::AccountUnavailable)
-        );
-        fixture.clock.store(until, Ordering::SeqCst);
+        assert_eq!(until.map(|until| until - NOW), expected);
+        if let Some(until) = until {
+            assert_eq!(
+                admit_pool(
+                    &service,
+                    &operation("retry", key.clone()),
+                    &cipher,
+                    PoolRouting::default()
+                )
+                .await
+                .err(),
+                Some(ExecutionError::AccountUnavailable)
+            );
+            fixture.clock.store(until, Ordering::SeqCst);
+        }
         let (lease, _) = admit_pool(
             &service,
             &operation("recovered", key),

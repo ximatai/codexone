@@ -55,6 +55,7 @@ const incompleteReasons = {
   max_messages: "达到消息数上限",
   content_filter: "内容过滤",
   steered: "上游按引导指令结束当前响应",
+  interrupted: "上游响应已中断",
   unspecified: "原因未说明",
 };
 const routingReasons: Readonly<Record<string, string>> = {

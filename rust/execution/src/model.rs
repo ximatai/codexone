@@ -848,6 +848,10 @@ pub struct Outcome {
     pub cooldown_seconds: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream_incomplete_reason: Option<IncompleteReason>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    upstream_interrupted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) suppress_provider_health: bool,
 }
 
 impl Outcome {
@@ -869,7 +873,20 @@ impl Outcome {
             actual_service_tier: None,
             cooldown_seconds: None,
             upstream_incomplete_reason: None,
+            upstream_interrupted: false,
+            suppress_provider_health: false,
         }
+    }
+
+    /// Record the failure classification without treating it as account health evidence.
+    pub fn suppress_provider_health(&mut self) {
+        self.suppress_provider_health = true;
+    }
+
+    /// Keep the persisted reason readable by versions that predate the interruption detail.
+    pub fn mark_upstream_interrupted(&mut self) {
+        self.upstream_incomplete_reason = Some(IncompleteReason::Unspecified);
+        self.upstream_interrupted = true;
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -900,11 +917,37 @@ impl Outcome {
             })
             || (self.upstream_incomplete_reason.is_some()
                 && self.failure != Some(Failure::Indeterminate))
+            || (self.upstream_interrupted
+                && self.upstream_incomplete_reason != Some(IncompleteReason::Unspecified))
         {
             return Err(ExecutionError::InvalidCommand);
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn interruption_round_trips_without_a_new_persisted_reason_value() {
+    let legacy = serde_json::json!({
+        "kind": "failed",
+        "failure": "indeterminate",
+        "atUnixSeconds": 1_728_000_000,
+        "upstreamIncompleteReason": "unspecified",
+    });
+    let mut outcome: Outcome = serde_json::from_value(legacy.clone()).unwrap();
+    outcome.validate().unwrap();
+    assert_eq!(serde_json::to_value(&outcome).unwrap(), legacy);
+
+    outcome.mark_upstream_interrupted();
+    outcome.validate().unwrap();
+    let mut expected = legacy;
+    expected["upstreamInterrupted"] = true.into();
+    assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
+    assert_eq!(
+        serde_json::from_value::<Outcome>(expected).unwrap(),
+        outcome
+    );
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

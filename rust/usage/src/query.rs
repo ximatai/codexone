@@ -57,6 +57,7 @@ pub const INCOMPLETE: &[&str] = &[
     "max_messages",
     "content_filter",
     "steered",
+    "interrupted",
     "unspecified",
 ];
 

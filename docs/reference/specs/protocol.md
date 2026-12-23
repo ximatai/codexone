@@ -200,6 +200,8 @@ usage 只解释 input_tokens、output_tokens 与 input_tokens_details.cached_tok
 - `x-codex-exclude` 和 `x-codex-exclude-stream-fields` 沿用有界请求头转发及逐跳过滤，不触发未知扩展提醒。
 - 独立 Responses `error` 无数字状态时，`subscription_sharing_usage_limit_exceeded` 或 `type=usage_limit_reached` 且 `code=spend_limit_reached` 对外映射为 429。仅调整客户端状态，原有拒绝证据、账号冷却与结算条件不变。
 
+- Responses HTTP SSE、原生 WS 和 HTTP→WS 桥接对已关联到当前执行的 `response.failed` 读取结构化的 `response.error`。有效的显式错误状态优先，HTTP 200 仅表示流已建立。额度和鉴权分类进入账本，缺少可信结构化证据时保持通用上游拒绝。仅在首个处理事件满足 U13 明确拒绝证明时使用额度重置提示或鉴权拒绝更新账号健康。输出后保留可信用量和固定失败分类，沿已建立的流交付脱敏终态，不触发账号冷却或重放。
+- `response.incomplete` 的 `incomplete_details.reason=interrupted` 继续由原终态交付，用量详情可识别中断。账本保留旧版可读的 `unspecified` 原因并附独立中断标记，读取时仅将该组合展示为 `interrupted`。中断依照既有未完成规则核对用量和归属。
 - 对无数字状态的独立 Responses `error`，精确的提供者 code `server_is_overloaded` 对外映射为 503，`api_key_spend_limit_exceeded`、`project_spend_limit_exceeded` 和 `organization_spend_limit_exceeded` 对外映射为 429。HTTP 响应提交前使用对应状态，原生 WS 在错误帧中携带该状态，已开始的 SSE 沿用 `response.failed` 封套。提供者 code 与合法 Retry-After 仍按 P10 透传。内部沿用 `upstream_unavailable`（过载）与 `upstream_rejected`（开支限额），开支限额 code 本身不构成未执行证明或账号冷却信号。保留既有零用量证明门槛，缺少可信证据的过载记为未知。
 - 提供者错误的 `code` 精确为 `model_not_found` 时，只允许保留 `subreason: "model_not_in_accessible_catalog"`。状态码、重试提示和用量证据沿用既有分类。
 

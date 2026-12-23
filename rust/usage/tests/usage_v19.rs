@@ -176,6 +176,45 @@ async fn get(usage: &Usage, path: &str) -> Value {
 }
 
 #[tokio::test]
+async fn history_projects_only_explicit_interruption_details() {
+    let fixture = Fixture::new();
+    fixture.seed();
+    let db = fixture.db.connection();
+    for (attempt, reason, interrupted) in [
+        ("complete", "unspecified", Some(true)),
+        ("closed", "unspecified", None),
+        ("cancel", "steered", None),
+    ] {
+        let mut outcome = json!({
+            "kind": "failed", "failure": "indeterminate", "upstreamIncompleteReason": reason
+        });
+        if let Some(interrupted) = interrupted {
+            outcome["upstreamInterrupted"] = json!(interrupted);
+        }
+        db.execute(
+            "UPDATE attempts SET outcome_json=?2 WHERE id=?1",
+            params![attempt, outcome.to_string()],
+        )
+        .unwrap();
+    }
+    let usage = Usage::new(fixture.reader(), BusinessDay::new(480).unwrap());
+    let page = get(
+        &usage,
+        &format!("/api/usage?start={START}&end={}", START + DAY),
+    )
+    .await;
+    let rows = page["rows"].as_array().unwrap();
+    for (attempt, reason) in [
+        ("complete", "interrupted"),
+        ("closed", "unspecified"),
+        ("cancel", "steered"),
+    ] {
+        let row = rows.iter().find(|row| row["requestID"] == attempt).unwrap();
+        assert_eq!(row["upstreamIncompleteReason"], reason);
+    }
+}
+
+#[tokio::test]
 async fn history_window_pagination_and_rejections_preserve_public_semantics() {
     let fixture = Fixture::new();
     fixture.seed();

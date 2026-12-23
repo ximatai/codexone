@@ -9,6 +9,7 @@ const incompleteReasons = [
   "max_messages",
   "content_filter",
   "steered",
+  "interrupted",
   "unspecified",
 ] as const;
 export interface UsageFilters {
