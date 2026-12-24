@@ -193,6 +193,7 @@ class Provider(BaseHTTPRequestHandler):
                     self.reply(status, b'{malformed')
                     return
             if case == 'early200':
+                assert self.server.finish_stream.wait(8), 'Capacity probe did not complete'
                 self.event_chunk(b'data: ' + wire(EVENT) + b'\n\n')
                 self.wfile.write(b'0\r\n\r\n')
                 self.wfile.flush()
@@ -212,6 +213,22 @@ class Provider(BaseHTTPRequestHandler):
         finally:
             if decoder:
                 decoder.close()
+
+
+def check_upload_capacity(port, expected_status, expected_code):
+    # The original 28 MiB input plus its JSON envelope leaves just under 36 MiB.
+    # Chunked growth fails immediately on contention. Invalid JSON stops the
+    # probe before dispatch when the full reservation succeeds.
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    try:
+        conn.request('POST', '/v1/responses', iter([b'!' * MIB] * 36),
+            {'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json'},
+            encode_chunked=True)
+        response = conn.getresponse()
+        code = json.loads(response.read())['error']['code']
+        assert (response.status, code) == (expected_status, expected_code), (response.status, code)
+    finally:
+        conn.close()
 
 
 def configuration(server, mode, contract, threshold):
@@ -263,6 +280,7 @@ def run(binary, root, request, *, mode='zstd', contract='codex-subscription', th
     server.started, server.release, server.read_done = threading.Event(), threading.Event(), threading.Event()
     server.cancel_release = threading.Event()
     server.early_event = threading.Event()
+    server.finish_stream = threading.Event()
     worker = threading.Thread(target=server.serve_forever)
     worker.start()
     config = root / 'identity.json'
@@ -354,7 +372,13 @@ def run(binary, root, request, *, mode='zstd', contract='codex-subscription', th
                     peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
                     peer.close()
                 else:
+                    if case == 'early200':
+                        check_upload_capacity(ports['data'], 503, 'capacity_exhausted')
                     server.release.set()
+                    if case == 'early200':
+                        assert server.read_done.wait(8), server.errors
+                        check_upload_capacity(ports['data'], 400, 'invalid_json')
+                        server.finish_stream.set()
             if case == 'early200-cancel':
                 result = b''
             else:
@@ -414,7 +438,7 @@ def run(binary, root, request, *, mode='zstd', contract='codex-subscription', th
             # Hold four follow-up uploads concurrently: even one leaked reservation
             # makes a request fall back to identity. One successful probe is insufficient.
             server.case = 'capacity'
-            # Stay within the independent 48 MiB inbound body budget with four
+            # Stay within the independent 64 MiB shared body budget with four
             # backpressured probes; the original request remains near 30 MiB.
             probe = dict(request, input=request['input'][:9*MIB])
             body = wire(probe)
@@ -482,6 +506,7 @@ def run(binary, root, request, *, mode='zstd', contract='codex-subscription', th
             peer.close()
         server.release.set()
         server.cancel_release.set()
+        server.finish_stream.set()
         if process:
             stop(process)
         server.shutdown()
@@ -554,6 +579,7 @@ def main():
         if args.smoke:
             for case in ('early415', 'twice415', 'partial'):
                 check(request, case=case, staging=case == 'twice415')
+            check(dict(large, stream=True), case='early200')
             check(dict(large, stream=True), case='early200-cancel')
             check(large, case='stall')
             print('PASS: synthetic upstream zstd smoke; no real provider contacted')
