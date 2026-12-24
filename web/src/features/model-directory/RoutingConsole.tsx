@@ -1,3 +1,4 @@
+import { useMediaQuery } from "@mantine/hooks";
 import { useState } from "react";
 import {
   Alert,
@@ -25,7 +26,6 @@ import {
   RouteSettings,
   RouteSimulation,
   names,
-  descriptions,
 } from "../account-management/RouteSettings";
 import type { Account } from "../account-management/api";
 import { available, accountBlock } from "../account-management/pool";
@@ -53,7 +53,8 @@ export function RoutingConsole({
   accounts,
   now,
   diagnose,
-  initial,
+  filter,
+  setFilter,
   simulationModel,
   saving,
   busy,
@@ -62,16 +63,18 @@ export function RoutingConsole({
   accounts: Account[];
   now: number;
   diagnose: boolean;
-  initial?: string;
+  filter: string | null;
+  setFilter: (id: string | null) => void;
   simulationModel?: string;
   saving: (b: boolean) => void;
   busy: boolean;
 }) {
+  const narrow = useMediaQuery("(max-width: 767px)");
   const masked = usePrivacyMask();
   const client = useQueryClient();
   const owner = useManagementSession();
   const traffic = useRouteTraffic(true);
-  const [filter, setFilter] = useState<string | null>(initial ?? null);
+
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [policy, setPolicy] = useState(false);
@@ -107,9 +110,12 @@ export function RoutingConsole({
   const counts = new Map(
     traffic.data?.models.rows.map((r) => [r.name, r.requests]),
   );
-  const gaps = accounts.filter(
-    (a) => a.mode === "enabled" && coverage(d, a.id, traffic).missed.length > 0,
-  );
+  const gaps = traffic.data?.truncated
+    ? []
+    : accounts.filter(
+        (a) =>
+          a.mode === "enabled" && coverage(d, a.id, traffic).missed.length > 0,
+      );
   const idle =
     !traffic.data?.truncated && routing?.effective !== "priority"
       ? accounts.filter((a) => {
@@ -124,6 +130,10 @@ export function RoutingConsole({
             )
           );
         })
+      : [];
+  const cooling =
+    diagnose && focus && !accountBlock(focus)
+      ? (summary?.models.filter((m) => block(focus, m, now)) ?? [])
       : [];
   const none = d.active.filter((m) => !ready(m));
   const single = d.active.filter((m) => ready(m) === 1);
@@ -161,6 +171,76 @@ export function RoutingConsole({
       saving(false);
     }
   }
+  const selectAll = (
+    <Checkbox
+      aria-label="全选当前模型"
+      checked={!!visible.length && chosen.length === visible.length}
+      indeterminate={chosen.length > 0 && chosen.length < visible.length}
+      onChange={(e) =>
+        setSelected(e.currentTarget.checked ? visible.map((m) => m.id) : [])
+      }
+    />
+  );
+  const selectModel = (m: Model) => (
+    <Checkbox
+      aria-label={"选择 " + m.id}
+      checked={selected.includes(m.id)}
+      onChange={(e) =>
+        setSelected(
+          e.currentTarget.checked
+            ? [...selected, m.id]
+            : selected.filter((id) => id !== m.id),
+        )
+      }
+    />
+  );
+  const editModel = (m: Model) => (
+    <>
+      <Button
+        variant="subtle"
+        size="compact-sm"
+        disabled={busy}
+        onClick={() => start([m])}
+      >
+        {["自动调度", "固定账号"][scopeOf(m).length] ?? "指定账号"}
+      </Button>
+      {!narrow && (
+        <Text size="xs" c={ready(m) ? "dimmed" : "red"}>
+          {ready(m)} 个可选
+        </Text>
+      )}
+    </>
+  );
+  function cellButton(m: Model, a: Account) {
+    const allowed = includesAccount(m, a.id);
+    const stop = block(a, m, now);
+    const text = !allowed ? "已排除" : (stop ?? "可参与");
+    return (
+      <UnstyledButton
+        className={styles.cell}
+        aria-label={[m.id, label(a), text].join(" ")}
+        onClick={() => setCell({ model: m.id, id: a.id })}
+      >
+        <Text
+          size="sm"
+          fw={600}
+          c={!allowed ? "dimmed" : stop ? "orange" : "teal"}
+        >
+          {text}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {discovery(d, a, m.id, now)?.[0] ?? "未核实"}
+        </Text>
+      </UnstyledButton>
+    );
+  }
+  function focusAccount(id: string | null, missing = false) {
+    setSaved(undefined);
+    setFilter(id);
+    setStatus(missing ? "missing" : null);
+    setSelected([]);
+    setSearch("");
+  }
   const accountSelect = (
     <Select
       aria-label="查看账号"
@@ -169,18 +249,14 @@ export function RoutingConsole({
       searchable
       value={focus?.id ?? null}
       data={accounts.map((a) => ({ value: a.id, label: label(a) }))}
-      onChange={(v) => {
-        setSaved(undefined);
-        setFilter(v);
-        setStatus(null);
-        setSelected([]);
-      }}
+      onChange={(v) => focusAccount(v)}
     />
   );
   return (
     <Stack>
       {saved && (
         <ScopeResult
+          close={() => setSaved(undefined)}
           saved={saved}
           directory={d}
           accounts={accounts}
@@ -188,7 +264,12 @@ export function RoutingConsole({
         />
       )}
       {notice && (
-        <Alert color="teal" role="status">
+        <Alert
+          withCloseButton
+          onClose={() => setNotice("")}
+          color="teal"
+          role="status"
+        >
           {notice}
         </Alert>
       )}
@@ -197,33 +278,344 @@ export function RoutingConsole({
           {failure}
         </Alert>
       )}
-      {!diagnose && routing && (
-        <Paper p="md" withBorder>
+      <Paper withBorder p="md">
+        <Stack gap="md">
           <Group justify="space-between">
-            <Stack gap={5} className={styles.flex}>
-              <Group gap="xs">
-                <Title order={2} size="h4">
+            <Group gap="xs">
+              <Title order={2} size="h4">
+                {diagnose ? "账号诊断" : "对话模型"}
+              </Title>
+              {!diagnose && routing && (
+                <Button
+                  variant="subtle"
+                  size="compact-sm"
+                  disabled={busy}
+                  onClick={() => setPolicy(true)}
+                >
                   {names[routing.effective]}
-                </Title>
-                <Badge variant="light" tt="none">
-                  {routing.strategy === "inherit" ? "继承服务配置" : "调度策略"}
-                </Badge>
-              </Group>
-              <Text size="sm">{descriptions[routing.effective]}</Text>
-              <Text size="xs" c="dimmed">
-                策略只在允许的账号中选择。已有绑定和会话亲和优先。
-              </Text>
-            </Stack>
-            <Button
-              variant="default"
-              disabled={busy}
-              onClick={() => setPolicy(true)}
-            >
-              调整策略
-            </Button>
+                  {routing.strategy === "inherit" ? " · 继承" : ""} · 调整策略
+                </Button>
+              )}
+            </Group>
+            {accountSelect}
           </Group>
-        </Paper>
-      )}
+          {!focus && diagnose && (
+            <Text size="sm" c="dimmed">
+              选择账号检查模型范围、临时阻断和近七天流量。
+            </Text>
+          )}
+          {!focus &&
+            !diagnose &&
+            (none.length > 0 || (single.length > 0 && accounts.length > 1)) && (
+              <Group gap="xs">
+                {none.length > 0 && (
+                  <Button
+                    size="compact-sm"
+                    variant="light"
+                    color="red"
+                    onClick={() => {
+                      setStatus("none");
+                      setSearch("");
+                    }}
+                  >
+                    暂无可选账号 · {none.length}
+                  </Button>
+                )}
+                {single.length > 0 && accounts.length > 1 && (
+                  <Button
+                    size="compact-sm"
+                    variant="default"
+                    onClick={() => {
+                      setStatus("one");
+                      setSearch("");
+                    }}
+                  >
+                    仅一个可选账号 · {single.length}
+                  </Button>
+                )}
+              </Group>
+            )}
+          {!focus && (gaps.length > 0 || (diagnose && idle.length > 0)) && (
+            <details className={styles.hints}>
+              <summary>
+                {[
+                  gaps.length ? gaps.length + " 个账号未覆盖常用模型" : "",
+                  diagnose && idle.length
+                    ? idle.length + " 个账号暂无执行"
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </summary>
+              <Group gap="xs" mt="xs">
+                {[...gaps, ...(diagnose ? idle : [])].map((a) => (
+                  <Button
+                    key={a.id}
+                    size="compact-sm"
+                    variant="light"
+                    onClick={() => focusAccount(a.id, gaps.includes(a))}
+                  >
+                    {label(a)} ·{" "}
+                    {gaps.includes(a)
+                      ? "未覆盖 " +
+                        coverage(d, a.id, traffic).missed.length +
+                        " 个"
+                      : "暂无执行"}
+                  </Button>
+                ))}
+              </Group>
+            </details>
+          )}
+          {focus && summary && (
+            <section className={styles.review} aria-label="当前账号路由">
+              <Stack gap="xs">
+                <Group gap="xs">
+                  <Text fw={650} className="wrap-anywhere">
+                    {label(focus)}
+                  </Text>
+                  <Badge
+                    variant="light"
+                    color={accountBlock(focus) ? "orange" : "teal"}
+                  >
+                    {accountBlock(focus) ?? "已启用"}
+                  </Badge>
+                  {!available(focus) && !accountBlock(focus) && (
+                    <Text size="sm" c="orange">
+                      额度受限
+                    </Text>
+                  )}
+                </Group>
+                <AccountCoverage
+                  account={focus}
+                  directory={d}
+                  traffic={traffic}
+                  hideCoverage={
+                    !!saved &&
+                    saved.revision === d.revision &&
+                    saved.accountId === focus.id
+                  }
+                />
+                {cooling.length > 0 && (
+                  <details className={styles.hints}>
+                    <summary>{cooling.length} 个模型冷却中</summary>
+                    <Text className="wrap-anywhere" size="sm">
+                      {cooling.map((m) => m.id).join("、")}
+                    </Text>
+                  </details>
+                )}
+                {diagnose &&
+                  available(focus) &&
+                  !traffic.data?.truncated &&
+                  summary.requests === 0 &&
+                  summary.models.some(
+                    (m) => summary.counts.get(m.id) && !block(focus, m, now),
+                  ) && (
+                    <Text size="sm">
+                      {routing?.effective === "priority"
+                        ? "主备模式下备用账号可能处于待命状态。"
+                        : "已有会话或负载差异可能影响分流，请模拟新请求核对。"}
+                    </Text>
+                  )}
+                <Group gap="xs">
+                  {diagnose && (
+                    <Button
+                      size="xs"
+                      variant="light"
+                      component={Link}
+                      to="/models?view=routes"
+                      state={{ routeAccount: focus.id }}
+                    >
+                      管理路由
+                    </Button>
+                  )}
+                  {!diagnose && !!summary.excluded.length && (
+                    <Button
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => start(summary.excluded, focus)}
+                    >
+                      选择要加入的模型
+                    </Button>
+                  )}
+                  {!diagnose && (
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={
+                        busy ||
+                        focus.mode !== "enabled" ||
+                        focus.authorization !== "ready"
+                      }
+                      onClick={() => void refresh(focus)}
+                    >
+                      刷新模型列表
+                    </Button>
+                  )}
+                  {!masked && (
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      component={Link}
+                      to={
+                        "/usage?view=records&account=" +
+                        encodeURIComponent(focus.id)
+                      }
+                    >
+                      查看请求记录
+                    </Button>
+                  )}
+                </Group>
+              </Stack>
+            </section>
+          )}
+          {!diagnose && (
+            <>
+              <Group gap="xs">
+                <TextInput
+                  aria-label="搜索模型"
+                  placeholder="搜索模型"
+                  value={search}
+                  onChange={(e) => setSearch(e.currentTarget.value)}
+                  className={styles.flex}
+                />
+                <Select
+                  aria-label="路由筛选"
+                  placeholder="全部状态"
+                  clearable
+                  value={status}
+                  onChange={setStatus}
+                  data={[
+                    { value: "custom", label: "指定范围" },
+                    { value: "none", label: "暂无可选账号" },
+                    { value: "one", label: "仅一个可选账号" },
+                    ...(focus
+                      ? [{ value: "missing", label: "未包含此账号" }]
+                      : []),
+                  ]}
+                />
+                {chosen.length > 0 && (
+                  <Button disabled={busy} onClick={() => start(chosen)}>
+                    批量配置（{chosen.length}）
+                  </Button>
+                )}
+              </Group>
+              {narrow ? (
+                <Stack gap="xs">
+                  {visible.length > 0 && (
+                    <Group gap="xs">
+                      {selectAll}
+                      <Text size="sm" c="dimmed">
+                        全选当前模型
+                      </Text>
+                    </Group>
+                  )}
+                  {visible.map((m) => (
+                    <div className={styles.mobileRow} key={m.id}>
+                      {selectModel(m)}
+                      <details>
+                        <summary>
+                          <strong>{m.id}</strong>
+                          <Text
+                            component="span"
+                            display="block"
+                            size="xs"
+                            c={ready(m) ? "dimmed" : "red"}
+                          >
+                            {focus
+                              ? includesAccount(m, focus.id)
+                                ? (block(focus, m, now) ?? "可参与")
+                                : "已排除"
+                              : ready(m) + " 个可选"}
+                            {traffic.data &&
+                              " · 近七天 " + (counts.get(m.id) ?? 0) + " 次"}
+                          </Text>
+                        </summary>
+                        <Group gap="xs" my="xs">
+                          {editModel(m)}
+                        </Group>
+                        {cols.map((a) => (
+                          <div key={a.id} className={styles.mobileAccount}>
+                            <UnstyledButton
+                              className="wrap-anywhere"
+                              onClick={() => focusAccount(a.id)}
+                            >
+                              {label(a)}
+                            </UnstyledButton>
+                            {cellButton(m, a)}
+                          </div>
+                        ))}
+                      </details>
+                    </div>
+                  ))}
+                </Stack>
+              ) : (
+                <div className={styles.scroll}>
+                  <Table
+                    verticalSpacing="sm"
+                    horizontalSpacing="sm"
+                    highlightOnHover
+                  >
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>{selectAll}</Table.Th>
+                        <Table.Th>模型 / 近七天执行</Table.Th>
+                        <Table.Th>账号范围</Table.Th>
+                        {cols.map((a) => (
+                          <Table.Th key={a.id}>
+                            <UnstyledButton
+                              className={styles.name}
+                              onClick={() => focusAccount(a.id)}
+                            >
+                              {label(a)}
+                            </UnstyledButton>
+                          </Table.Th>
+                        ))}
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {visible.map((m) => (
+                        <Table.Tr key={m.id}>
+                          <Table.Td>{selectModel(m)}</Table.Td>
+                          <Table.Td>
+                            <Text size="sm" fw={600} className={styles.model}>
+                              {m.id}
+                            </Text>
+                            <Text size="xs" c="dimmed">
+                              {traffic.data
+                                ? (counts.get(m.id) ?? 0) + " 次"
+                                : "—"}
+                            </Text>
+                          </Table.Td>
+                          <Table.Td>{editModel(m)}</Table.Td>
+                          {cols.map((a) => {
+                            return (
+                              <Table.Td key={a.id}>{cellButton(m, a)}</Table.Td>
+                            );
+                          })}
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </div>
+              )}
+              {!visible.length && (
+                <Text c="dimmed" size="sm">
+                  没有匹配的对话模型。
+                </Text>
+              )}
+              {!focus && traffic.message && (
+                <Text size="xs" c="dimmed">
+                  {traffic.message}
+                </Text>
+              )}
+              <details className={styles.hints}>
+                <summary>可选账号与发现状态说明</summary>
+                可选数按本地账号状态和冷却估算。未列出或未核实不阻止调度。图片模型沿用启动配置。
+              </details>
+            </>
+          )}
+        </Stack>
+      </Paper>
       {diagnose && (
         <Paper withBorder p="md">
           <Stack>
@@ -243,325 +635,6 @@ export function RoutingConsole({
           </Stack>
         </Paper>
       )}
-      <Paper withBorder p="md">
-        <Stack gap="md">
-          <Group justify="space-between">
-            <Title order={2} size="h4">
-              {diagnose ? "账号为什么没有流量？" : "对话模型路由"}
-            </Title>
-            {accountSelect}
-          </Group>
-          {!focus && diagnose && (
-            <Text size="sm">
-              选择一个账号查看模型覆盖和临时阻断。实际选路请到请求记录查看当时的证据。
-            </Text>
-          )}
-          {!focus && idle.length > 0 && (
-            <Alert color="blue" title="范围内有近期请求，账号尚无执行记录">
-              <Group gap="xs">
-                可核对会话绑定和调度策略。
-                {idle.map((a) => (
-                  <Button
-                    key={a.id}
-                    size="compact-sm"
-                    variant="subtle"
-                    onClick={() => {
-                      setFilter(a.id);
-                      setSearch("");
-                      setStatus(null);
-                    }}
-                  >
-                    {label(a)}
-                  </Button>
-                ))}
-              </Group>
-            </Alert>
-          )}
-          {!focus && gaps.length > 0 && (
-            <Alert color="orange" title="近期使用的模型限制了账号范围">
-              <Group gap="xs">
-                选择账号核对未加入的模型。
-                {gaps.map((a) => (
-                  <Button
-                    key={a.id}
-                    size="compact-sm"
-                    variant="subtle"
-                    onClick={() => {
-                      setFilter(a.id);
-                      setSearch("");
-                      setStatus("missing");
-                    }}
-                  >
-                    {label(a)} · {coverage(d, a.id, traffic).missed.length} 个
-                  </Button>
-                ))}
-              </Group>
-            </Alert>
-          )}
-          {!focus && (
-            <Group gap="xs">
-              <Badge color="gray" variant="light">
-                {d.active.length} 个模型
-              </Badge>
-              <Badge variant="light">{accounts.length} 个账号</Badge>
-              {none.length > 0 && (
-                <Button
-                  size="compact-sm"
-                  variant="light"
-                  color="red"
-                  onClick={() => {
-                    setStatus("none");
-                    setSearch("");
-                  }}
-                >
-                  {none.length} 个暂无可选账号
-                </Button>
-              )}
-              {single.length > 0 && (
-                <Button
-                  size="compact-sm"
-                  variant="light"
-                  color="orange"
-                  onClick={() => {
-                    setStatus("one");
-                    setSearch("");
-                  }}
-                >
-                  {single.length} 个仅一个可选账号
-                </Button>
-              )}
-              {d.active.some((m) => scopeOf(m).length > 0) && (
-                <Button
-                  size="compact-sm"
-                  variant="subtle"
-                  onClick={() => {
-                    setStatus("custom");
-                    setSearch("");
-                  }}
-                >
-                  检查指定范围
-                </Button>
-              )}
-            </Group>
-          )}
-          {focus && summary && (
-            <section className={styles.review} aria-label="当前账号路由">
-              <Stack gap="xs">
-                <Group gap="xs">
-                  <Text fw={650} className="wrap-anywhere">
-                    {label(focus)}
-                  </Text>
-                  <Badge
-                    variant="light"
-                    color={accountBlock(focus) ? "orange" : "teal"}
-                  >
-                    {accountBlock(focus) ?? "已启用"}
-                  </Badge>
-                  <Text size="xs">
-                    {!available(focus) && !accountBlock(focus)
-                      ? "额度受限"
-                      : focus.observability?.quota.state === "fresh" &&
-                          !focus.observability.quota.failure
-                        ? "已有额度观测"
-                        : "额度待核实"}
-                  </Text>
-                </Group>
-                <AccountCoverage
-                  account={focus}
-                  directory={d}
-                  traffic={traffic}
-                />
-                {!traffic.data?.truncated &&
-                  summary.requests === 0 &&
-                  summary.covered > 0 && (
-                    <Text size="sm">
-                      {routing?.effective === "priority"
-                        ? "主备模式下备用账号可能处于待命状态。"
-                        : "已有会话或负载差异可能影响分流，请模拟新请求核对。"}
-                    </Text>
-                  )}
-                <Group gap="xs">
-                  {!!summary.excluded.length && (
-                    <Button
-                      size="xs"
-                      disabled={busy}
-                      onClick={() => start(summary.excluded, focus)}
-                    >
-                      加入模型（{summary.excluded.length}）
-                    </Button>
-                  )}
-                  <Button
-                    size="xs"
-                    variant="default"
-                    disabled={
-                      busy ||
-                      focus.mode !== "enabled" ||
-                      focus.authorization !== "ready"
-                    }
-                    onClick={() => void refresh(focus)}
-                  >
-                    刷新模型列表
-                  </Button>
-                  {!masked && (
-                    <Button
-                      size="xs"
-                      variant="subtle"
-                      component={Link}
-                      to={"/usage?account=" + encodeURIComponent(focus.id)}
-                    >
-                      查看请求记录
-                    </Button>
-                  )}
-                </Group>
-              </Stack>
-            </section>
-          )}
-          <Group gap="xs">
-            <TextInput
-              aria-label="搜索模型"
-              placeholder="搜索模型"
-              value={search}
-              onChange={(e) => setSearch(e.currentTarget.value)}
-              className={styles.flex}
-            />
-            <Select
-              aria-label="路由筛选"
-              placeholder="全部状态"
-              clearable
-              value={status}
-              onChange={setStatus}
-              data={[
-                { value: "custom", label: "指定范围" },
-                { value: "none", label: "暂无可选账号" },
-                { value: "one", label: "仅一个可选账号" },
-                ...(focus ? [{ value: "missing", label: "未包含此账号" }] : []),
-              ]}
-            />
-            <Button
-              disabled={busy || !chosen.length}
-              onClick={() => start(chosen)}
-            >
-              批量配置（{chosen.length}）
-            </Button>
-          </Group>
-          <div className={styles.scroll}>
-            <Table verticalSpacing="sm" horizontalSpacing="sm" highlightOnHover>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>
-                    <Checkbox
-                      aria-label="全选当前模型"
-                      checked={
-                        !!visible.length && chosen.length === visible.length
-                      }
-                      indeterminate={
-                        chosen.length > 0 && chosen.length < visible.length
-                      }
-                      onChange={(e) =>
-                        setSelected(
-                          e.currentTarget.checked
-                            ? visible.map((m) => m.id)
-                            : [],
-                        )
-                      }
-                    />
-                  </Table.Th>
-                  <Table.Th>模型 / 近七天执行</Table.Th>
-                  <Table.Th>账号范围</Table.Th>
-                  {cols.map((a) => (
-                    <Table.Th key={a.id}>
-                      <UnstyledButton
-                        className={styles.name}
-                        onClick={() => {
-                          setFilter(a.id);
-                          setStatus(null);
-                        }}
-                      >
-                        {label(a)}
-                      </UnstyledButton>
-                    </Table.Th>
-                  ))}
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {visible.map((m) => (
-                  <Table.Tr key={m.id}>
-                    <Table.Td>
-                      <Checkbox
-                        aria-label={"选择 " + m.id}
-                        checked={selected.includes(m.id)}
-                        onChange={(e) =>
-                          setSelected(
-                            e.currentTarget.checked
-                              ? [...selected, m.id]
-                              : selected.filter((id) => id !== m.id),
-                          )
-                        }
-                      />
-                    </Table.Td>
-                    <Table.Td>
-                      <Text size="sm" fw={600} className={styles.model}>
-                        {m.id}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {traffic.data ? (counts.get(m.id) ?? 0) + " 次" : "—"}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
-                      <Button
-                        variant="subtle"
-                        size="compact-sm"
-                        disabled={busy}
-                        onClick={() => start([m])}
-                      >
-                        {["自动调度", "固定账号"][scopeOf(m).length] ??
-                          "指定账号"}
-                      </Button>
-                      <Text size="xs" c={ready(m) ? "dimmed" : "red"}>
-                        {ready(m)} 个可选
-                      </Text>
-                    </Table.Td>
-                    {cols.map((a) => {
-                      const allowed = includesAccount(m, a.id);
-                      const stop = block(a, m, now);
-                      const text = !allowed ? "已排除" : (stop ?? "可参与");
-                      return (
-                        <Table.Td key={a.id}>
-                          <UnstyledButton
-                            className={styles.cell}
-                            aria-label={[m.id, label(a), text].join(" ")}
-                            onClick={() => setCell({ model: m.id, id: a.id })}
-                          >
-                            <Text
-                              size="sm"
-                              fw={600}
-                              c={!allowed ? "dimmed" : stop ? "orange" : "teal"}
-                            >
-                              {text}
-                            </Text>
-                            <Text size="xs" c="dimmed">
-                              {discovery(d, a, m.id, now)?.[0] ?? "未核实"}
-                            </Text>
-                          </UnstyledButton>
-                        </Table.Td>
-                      );
-                    })}
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </div>
-          {!visible.length && (
-            <Text c="dimmed" size="sm">
-              没有匹配的对话模型。
-            </Text>
-          )}
-          <Text size="xs" c="dimmed">
-            {traffic.message && traffic.message + "。"}
-            点击账号范围编辑，点击单元格查看原因。可选数按本地账号状态和冷却估算。未列出或未核实不阻止调度。图片模型沿用启动配置。
-          </Text>
-        </Stack>
-      </Paper>
       {model && account && (
         <Modal
           opened

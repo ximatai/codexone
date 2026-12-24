@@ -98,9 +98,12 @@ test("account drawer saves a display name and the card owns the stop and force-s
   expect(writes).toBe(1);
   await drawer.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(drawer).not.toBeVisible();
-  await expect(
-    page.getByText(/停用后以下模型将没有可选账号.*demo-pinned/),
-  ).toBeVisible();
+  const impact = page.locator("details").filter({ hasText: "demo-pinned" });
+  await expect(impact.locator("summary")).toHaveText(
+    /停用后 .* 个模型将无可选账号/,
+  );
+  await impact.locator("summary").click();
+  await expect(impact).toContainText("demo-pinned");
   const toggle = page.getByRole("switch");
   await toggle.click();
   const remaining = page.getByText("正在等待 2 个请求结束");

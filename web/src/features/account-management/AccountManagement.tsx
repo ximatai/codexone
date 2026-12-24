@@ -16,7 +16,7 @@ import {
   AccountCoverage,
   RouteReview,
 } from "../model-directory/AccountCoverage";
-import { useRouteTraffic } from "../model-directory/routing";
+import { coverage, useRouteTraffic } from "../model-directory/routing";
 import { PoolConsole } from "./PoolConsole";
 import { Link, useSearchParams } from "react-router";
 import { localTime } from "../../shared/presentation";
@@ -62,7 +62,10 @@ export function AccountManagement({
     queryFn: ({ signal }) => fetchDirectory(signal),
     enabled: state.accounts.length > 0 && state.configured,
   });
-  const traffic = useRouteTraffic(!!directory.data && !embedded);
+  const [params, setParams] = useSearchParams();
+  const traffic = useRouteTraffic(
+    !!directory.data && (!embedded || params.has("account")),
+  );
   const review = state.accounts.find((a) => a.id === state.reviewId);
   function stopImpact(id: string) {
     if (!directory.data) return null;
@@ -80,13 +83,12 @@ export function AccountManagement({
       );
     });
     return affected.length ? (
-      <Alert color="yellow" mb="xs">
-        按当前状态，停用后以下模型将没有可选账号：
+      <details className={styles.stopImpact}>
+        <summary>停用后 {affected.length} 个模型将无可选账号</summary>
         {affected.map((m) => m.id).join("、")}
-      </Alert>
+      </details>
     ) : null;
   }
-  const [params, setParams] = useSearchParams();
   const [forceTarget, setForceTarget] = useState<api.Account | null>(null);
   const currentForceTarget = state.accounts.find(
     (item) =>
@@ -150,9 +152,6 @@ export function AccountManagement({
               <Title id="accounts-heading" order={1}>
                 订阅账号
               </Title>
-              <Text c="dimmed" size="sm" mt="xs">
-                管理订阅账号、额度与执行策略。
-              </Text>
             </div>
             <Group>
               {!state.flow && !account && (
@@ -192,6 +191,7 @@ export function AccountManagement({
               mb="md"
             >
               {state.notice}
+              <RetryDiscovery state={state} />
             </Alert>
           )}
           {state.busy && (
@@ -253,6 +253,13 @@ export function AccountManagement({
                               )
                             ? "额度观测已陈旧"
                             : null;
+                const missed =
+                  item.mode === "enabled" &&
+                  item.authorization === "ready" &&
+                  directory.data &&
+                  !traffic.data?.truncated
+                    ? coverage(directory.data, item.id, traffic).missed.length
+                    : 0;
                 return (
                   <Paper
                     withBorder
@@ -282,35 +289,6 @@ export function AccountManagement({
                         />
                       )}
                     </Group>
-                    {directory.data && (
-                      <Stack gap={4} mb="sm">
-                        <AccountCoverage
-                          account={item}
-                          directory={directory.data}
-                          traffic={traffic}
-                        />
-                        <Group gap="xs">
-                          <Button
-                            component={Link}
-                            variant="light"
-                            size="compact-sm"
-                            to="/models?view=routes"
-                            state={{ routeAccount: item.id }}
-                          >
-                            管理路由
-                          </Button>
-                          <Button
-                            component={Link}
-                            variant="subtle"
-                            size="compact-sm"
-                            to="/models?view=diagnosis"
-                            state={{ routeAccount: item.id }}
-                          >
-                            诊断流量
-                          </Button>
-                        </Group>
-                      </Stack>
-                    )}
                     {item.mode === "enabled" && stopImpact(item.id)}
                     {item.mode === "draining" && (
                       <Alert mb="sm" color="yellow" title="仅续接已有会话">
@@ -377,6 +355,20 @@ export function AccountManagement({
                       >
                         查看详情
                       </Button>
+                      {directory.data && !needsAuthorization(item) && (
+                        <Button
+                          component={Link}
+                          variant={missed ? "light" : "subtle"}
+                          color={missed ? "orange" : undefined}
+                          size="xs"
+                          to="/models?view=routes"
+                          state={{ routeAccount: item.id }}
+                        >
+                          {missed
+                            ? missed + " 个常用模型未覆盖 · 处理"
+                            : "管理路由"}
+                        </Button>
+                      )}
                       {needsAuthorization(item) && (
                         <Button
                           size="xs"
@@ -481,6 +473,36 @@ export function AccountManagement({
             <Text>目标账号已不存在或不在当前账号列表中。</Text>
           ))}
         {account?.mode === "enabled" && stopImpact(account.id)}
+        {account && directory.data && (
+          <details className={styles.routeDetails}>
+            <summary>模型覆盖与流量</summary>
+            <AccountCoverage
+              account={account}
+              directory={directory.data}
+              traffic={traffic}
+            />
+            <Group gap="xs">
+              <Button
+                component={Link}
+                size="xs"
+                variant="light"
+                to="/models?view=routes"
+                state={{ routeAccount: account.id }}
+              >
+                管理路由
+              </Button>
+              <Button
+                component={Link}
+                size="xs"
+                variant="subtle"
+                to="/models?view=diagnosis"
+                state={{ routeAccount: account.id }}
+              >
+                诊断流量
+              </Button>
+            </Group>
+          </details>
+        )}
         {account && (
           <AccountDetailPanels
             embedded={embedded}
@@ -515,18 +537,22 @@ export function AccountManagement({
                   {state.error}
                 </Alert>
               )}
-              <Button
-                variant="default"
-                disabled={state.busy}
-                onClick={() => void state.reread()}
-              >
-                重新读取账号
-              </Button>
-              <Text size="sm">
-                {state.flow.accountID
-                  ? "重新授权保持账号身份与使用策略。"
-                  : "新账号授权后默认禁用，核对后再启用。"}
-              </Text>
+              {(state.flowStatus?.status !== "completed" || state.error) && (
+                <Button
+                  variant="default"
+                  disabled={state.busy}
+                  onClick={() => void state.reread()}
+                >
+                  重新读取账号
+                </Button>
+              )}
+              {state.flowStatus?.status !== "completed" && (
+                <Text size="sm">
+                  {state.flow.accountID
+                    ? "重新授权保持账号身份与使用策略。"
+                    : "新账号授权后默认禁用，核对后再启用。"}
+                </Text>
+              )}
               {state.flow.method === "device" ||
               state.flowStatus?.status === "failed" ? (
                 <DeviceAuthorization state={state} />
@@ -1102,13 +1128,22 @@ function DeviceAuthorization({
       )}
       {result?.status === "completed" && (
         <>
-          <Alert color="green" role="status">
-            {state.flow?.accountID
-              ? "重新授权已完成，账号身份与使用策略保持不变。"
-              : completed?.mode === "enabled"
-                ? "账号已启用。请核对下方模型范围。"
-                : "授权已验证并保存，新账号默认禁用。"}
-          </Alert>
+          {completed?.mode === "enabled" &&
+          !state.flow?.accountID &&
+          state.retryDiscovery ? (
+            <Alert color="orange" role="alert">
+              {state.notice}
+              <RetryDiscovery state={state} />
+            </Alert>
+          ) : (
+            <Text c="teal" fw={600} role="status">
+              {state.flow?.accountID
+                ? "重新授权已完成，账号身份与使用策略保持不变。"
+                : completed?.mode === "enabled"
+                  ? "账号已启用。"
+                  : "授权已验证并保存，新账号默认禁用。"}
+            </Text>
+          )}
           {!state.flow?.accountID && completed && directory.data && (
             <RouteReview
               key={completed.id}
@@ -1130,13 +1165,6 @@ function DeviceAuthorization({
                 启用
               </Button>
             )}
-          {!state.flow?.accountID &&
-            completed?.mode === "enabled" &&
-            (state.noticeTone === "warning" ? (
-              <Alert color="orange">{state.notice}</Alert>
-            ) : (
-              <Text>账号已启用。</Text>
-            ))}
         </>
       )}
       {result?.status === "failed" && (
@@ -1164,4 +1192,18 @@ function DeviceAuthorization({
       )}
     </Stack>
   );
+}
+
+function RetryDiscovery({ state }: { state: ReturnType<typeof useAccounts> }) {
+  return state.retryDiscovery ? (
+    <Button
+      ml="xs"
+      size="compact-sm"
+      variant="subtle"
+      disabled={state.busy || state.locked}
+      onClick={state.retryDiscovery}
+    >
+      重试刷新
+    </Button>
+  ) : null;
 }

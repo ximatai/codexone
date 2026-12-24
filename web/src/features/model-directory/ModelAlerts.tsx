@@ -52,7 +52,8 @@ export function ModelAlerts({
       const pool = routeStatus(scopeOf(m), accounts, m.id, now);
       const issues = [];
       if (!pool.count) issues.push("没有可选账号（" + pool.reason + "）");
-      else if (pool.count === 1) issues.push("仅一个可选账号");
+      else if (pool.count === 1 && accounts.length > 1)
+        issues.push("仅一个可选账号");
       if (keys.isSuccess && !keys.data.some((k) => !keyBlock(k, m, now)))
         issues.push("没有匹配模型和档位的有效 Key");
       if (idle.isSuccess && idle.data.models.includes(m.id))

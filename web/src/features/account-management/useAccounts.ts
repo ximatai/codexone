@@ -28,7 +28,9 @@ export function useAccounts() {
   const [notice, setNoticeValue] = useState("");
   const [noticeTone, setNoticeTone] = useState("success");
   const [clock, setClock] = useState(performance.now());
-  function setNotice(text: string, tone = "success") {
+  const [retryId, setRetryId] = useState<string>();
+  function setNotice(text: string, tone = "success", retry?: string) {
+    setRetryId(retry);
     setNoticeValue(text);
     setNoticeTone(tone);
   }
@@ -273,7 +275,9 @@ export function useAccounts() {
   });
   async function mutation<T>(
     work: (csrf: string, signal?: AbortSignal) => Promise<T>,
-    success: string | ((result: T) => { text: string; warning: boolean }),
+    success:
+      | string
+      | ((result: T) => { text: string; warning: boolean; retry?: string }),
   ) {
     if (!session || busy || locked || managed.busy) return;
     waitingRead.current?.abort();
@@ -288,7 +292,11 @@ export function useAccounts() {
         if (typeof success === "string") setNotice(success);
         else {
           const notice = success(result);
-          setNotice(notice.text, notice.warning ? "warning" : "success");
+          setNotice(
+            notice.text,
+            notice.warning ? "warning" : "success",
+            notice.retry,
+          );
         }
       },
       typeof success === "string" ? success : "额度观测已完成。",
@@ -397,6 +405,8 @@ export function useAccounts() {
     );
   }
   async function cancel() {
+    if (flowStatus?.status === "completed" && noticeTone === "success")
+      setNotice("");
     const pending = flowRef.current;
     clearFlow();
     if (pending) {
@@ -413,34 +423,48 @@ export function useAccounts() {
     await cancel();
     await begin(target, "callback");
   }
+  async function discoverModels(
+    id: string,
+    csrf: string,
+    signal?: AbortSignal,
+  ) {
+    try {
+      parseDirectory(
+        await sessionAPI.request(
+          "/api/accounts/" + encodeURIComponent(id) + "/model-candidates",
+          { method: "POST", csrf, signal, timeout: 35000 },
+        ),
+      );
+      void client.invalidateQueries({ queryKey: ["model-directory"] });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function retryDiscovery(id: string) {
+    void mutation(
+      (csrf, signal) => discoverModels(id, csrf, signal),
+      (ok) => ({
+        text: ok ? "模型列表已刷新。" : "账号已启用，模型列表刷新失败。",
+        warning: !ok,
+        retry: ok ? undefined : id,
+      }),
+    );
+  }
   function setMode(account: Account, mode: AccountMode, discover = false) {
     void mutation(
       async (csrf, signal) => {
         const saved = await api.setMode(account, mode, csrf, signal);
         if (mode !== "enabled" || !discover || signal?.aborted)
-          return { saved, failed: false };
-        try {
-          parseDirectory(
-            await sessionAPI.request(
-              "/api/accounts/" +
-                encodeURIComponent(saved.id) +
-                "/model-candidates",
-              { method: "POST", csrf, signal, timeout: 35000 },
-            ),
-          );
-          void client.invalidateQueries({ queryKey: ["model-directory"] });
-          return { saved, failed: false };
-        } catch {
-          return { saved, failed: true };
-        }
+          return { failed: false };
+        return { failed: !(await discoverModels(saved.id, csrf, signal)) };
       },
-      ({ saved, failed }) => {
-        setReviewId(mode === "enabled" ? saved.id : null);
+      ({ failed }) => {
+        setReviewId(null);
         return {
-          text: failed
-            ? "账号已启用，模型列表刷新失败。可在路由配置中重试。"
-            : "账号策略已更新。",
+          text: failed ? "账号已启用，模型列表刷新失败。" : "账号策略已更新。",
           warning: failed,
+          retry: failed ? account.id : undefined,
         };
       },
     );
@@ -517,6 +541,10 @@ export function useAccounts() {
     begin,
     complete,
     cancel,
+    retryDiscovery:
+      retryId && accounts.some((a) => a.id === retryId && a.mode === "enabled")
+        ? () => retryDiscovery(retryId)
+        : undefined,
     setMode,
     forceStop,
     invalidate,

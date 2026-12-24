@@ -160,6 +160,14 @@ export function ModelDirectory() {
   const masked = usePrivacyMask();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
+  const [selection, setSelection] = useState<{
+    key: string;
+    id: string | null;
+  }>();
+  const routeAccount =
+    selection?.key === location.key
+      ? selection.id
+      : (location.state?.routeAccount ?? null);
   const tab =
     params.get("view") === "routes"
       ? "routes"
@@ -720,11 +728,12 @@ export function ModelDirectory() {
     <>
       <PageHeader
         title="模型与路由"
-        description="启用模型，选择承接新请求的账号，检查实际选路原因。"
         actions={
-          <Button component={Link} to="/keys" variant="default">
-            访问密钥
-          </Button>
+          tab === "catalog" && (
+            <Button component={Link} to="/keys" variant="default">
+              访问密钥
+            </Button>
+          )
         }
       />
       {!data &&
@@ -743,7 +752,9 @@ export function ModelDirectory() {
             value={tab}
             onChange={(next) => {
               if (next && !working) {
-                setParams(next === "catalog" ? {} : { view: next });
+                setParams(next === "catalog" ? {} : { view: next }, {
+                  state: next === "catalog" ? null : { routeAccount },
+                });
                 setNotice("");
                 setFailure("");
               }
@@ -809,7 +820,8 @@ export function ModelDirectory() {
                 accounts={accounts.data}
                 directory={data}
                 now={now}
-                initial={location.state?.routeAccount}
+                filter={routeAccount}
+                setFilter={(id) => setSelection({ key: location.key, id })}
                 simulationModel={location.state?.simulationModel}
                 diagnose={tab === "diagnosis"}
                 busy={!!working}

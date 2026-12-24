@@ -273,9 +273,15 @@ export function RouteSimulation({
   return (
     <Stack>
       <Text size="sm">
-        当前策略 · {names[directory.routing!.effective]}
-        。模拟全新请求，只读本地数据，不发起上游请求或占用额度。未解密或刷新凭证，未模拟会话亲和。并发变化和均衡时的请求标识会影响实际选择。
+        当前策略 · {names[directory.routing!.effective]}·
+        仅本地模拟，不消耗额度。
       </Text>
+      <details>
+        <summary>模拟范围</summary>
+        <Text size="sm" c="dimmed">
+          仅模拟新请求，不刷新凭证或模拟会话亲和。并发和请求标识会影响实际选择。
+        </Text>
+      </details>
       <div className={styles.previewGrid}>
         <Select
           label="模拟 Key"

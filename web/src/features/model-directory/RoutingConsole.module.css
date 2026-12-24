@@ -37,3 +37,29 @@
 .cell:focus-visible {
   background: var(--mantine-primary-color-light);
 }
+.hints {
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+}
+.hints summary,
+.mobileRow summary {
+  cursor: pointer;
+}
+.mobileRow,
+.mobileAccount {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--mantine-color-default-border);
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+.mobileRow summary {
+  min-height: 44px;
+}
+.mobileAccount {
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 6px 0;
+}

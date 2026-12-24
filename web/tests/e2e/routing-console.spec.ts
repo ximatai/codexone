@@ -80,15 +80,17 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
     return r.fulfill({ json: directory });
   });
   await page.goto("/#/accounts");
-  await expect(page.getByText(/涉及 90 次执行/).first()).toBeVisible();
+  const gap = page.getByRole("link", { name: /2 个常用模型未覆盖/ }).first();
+  await expect(gap).toBeVisible();
+  await expect(page.getByText(/涉及 90 次执行/)).toHaveCount(0);
   expect(reads).toBe(2);
-  await page.getByRole("link", { name: "管理路由" }).nth(1).click();
+  await gap.click();
   const review = page.getByRole("region", { name: "当前账号路由" });
   await expect(review).toContainText(second.displayName);
   await expect(review.getByText(/涉及 90 次执行/)).toBeVisible();
   const modal = page.getByRole("dialog");
   for (const n of [0, 1]) {
-    await review.getByRole("button", { name: "加入模型（3）" }).click();
+    await review.getByRole("button", { name: "选择要加入的模型" }).click();
     await expect(
       modal.getByRole("checkbox", { name: /demo-luna/ }),
     ).not.toBeChecked();
@@ -110,14 +112,30 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
     }
   }
   await expect(page.getByText(/已更新 2 个模型/)).toBeVisible();
-  await expect(review.getByText(/90 \/ 90/)).toBeVisible();
+  await expect(review.getByText(/90 \/ 90/)).toHaveCount(0);
   await expect(page.getByText(/模型覆盖率 0% → 100%/)).toBeVisible();
   await expect(page.getByText(/此账号可参与 2 \/ 2/)).toBeVisible();
-  await expect(page.getByText(/此账号近七天实际执行 0 次/)).toBeVisible();
+  await expect(review.getByText(/近七天执行 0 次/)).toBeVisible();
   await page.getByRole("link", { name: "模拟新请求" }).click();
   await expect(page.getByRole("combobox", { name: "模拟模型" })).toHaveValue(
     "demo-sol",
   );
+  await expect(
+    page.getByRole("button", { name: "选择要加入的模型" }),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("搜索模型")).toHaveCount(0);
+  await expect(review.getByText(/90 \/ 90/)).toBeVisible();
+  await page.getByRole("tab", { name: "路由配置" }).click();
+  await expect(review).toContainText(second.displayName);
+  await page.getByRole("tab", { name: "路由诊断" }).click();
+  await expect(review).toContainText(second.displayName);
+  await page.getByRole("link", { name: "查看请求记录" }).click();
+  await expect
+    .poll(() => new URLSearchParams(page.url().split("?")[1]).get("view"))
+    .toBe("records");
+  await expect
+    .poll(() => new URLSearchParams(page.url().split("?")[1]).get("account"))
+    .toBe(second.id);
   await page.goto("/#/models?view=routes");
   await page.reload();
   await expect(
@@ -131,6 +149,15 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
   await page.getByRole("button", { name: "截图隐私模式" }).click();
   await expect(page.getByText("合成新账号")).toHaveCount(0);
   await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoHorizontalOverflow(page);
+  await page.locator("summary").filter({ hasText: "demo-sol" }).click();
+  await expect(
+    page.getByRole("button", { name: "demo-sol 账号 2 可参与" }),
+  ).toBeVisible();
+  await page.getByRole("checkbox", { name: "选择 demo-sol" }).check();
+  await expect(
+    page.getByRole("button", { name: "批量配置（1）" }),
+  ).toBeEnabled();
   await expectNoHorizontalOverflow(page);
   await page.getByRole("tab", { name: "路由诊断" }).click();
   await expect(page.getByText("模拟新请求", { exact: true })).toBeVisible();
@@ -204,6 +231,7 @@ test("device onboarding saves the reviewed scope before enable and reports faile
   });
   await page.route("**/api/accounts/" + added.id + "/model-candidates", (r) => {
     writes.push("discover");
+    if (writes.length === 4) return r.fulfill({ json: directory });
     return r.fulfill({
       status: 503,
       json: { error: { code: "observation_unavailable" } },
@@ -225,6 +253,14 @@ test("device onboarding saves the reviewed scope before enable and reports faile
     page.getByRole("dialog").getByText(/账号已启用，模型列表刷新失败/),
   ).toBeVisible();
   expect(writes).toEqual(["scope", "enable", "discover"]);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/默认禁用/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "重试刷新" }).click();
+  await expect(dialog.getByText("账号已启用。", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/模型列表刷新失败/)).toHaveCount(0);
+  expect(writes).toEqual(["scope", "enable", "discover", "discover"]);
+  await dialog.getByRole("button", { name: "关闭保存结果" }).click();
+  await expect(dialog.getByText(/已更新 1 个模型/)).toHaveCount(0);
 });
 
 test("oversized join stays local and primary standby with no samples stays unclassified", async ({
@@ -266,7 +302,7 @@ test("oversized join stays local and primary standby with no samples stays uncla
     .click();
   await expect(page.getByText("近七天暂无请求", { exact: true })).toBeVisible();
   await expect(page.getByText(/近期使用的模型限制/)).toHaveCount(0);
-  await page.getByRole("button", { name: "加入模型（32）" }).click();
+  await page.getByRole("button", { name: "选择要加入的模型" }).click();
   const modal = page.getByRole("dialog");
   await expect(modal.getByText(/请手动选择模型/)).toBeVisible();
   await modal.getByRole("checkbox", { name: "全选模型" }).check();

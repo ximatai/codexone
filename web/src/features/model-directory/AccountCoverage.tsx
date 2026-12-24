@@ -8,13 +8,14 @@ import type { Directory } from "./api";
 import { coverage, type Traffic } from "./routing";
 import { ScopeResult, type SavedScope } from "./ScopeResult";
 import { ScopeEditor, joinEdit, type Edit } from "./ScopeEditor";
-import { discovery } from "./AvailabilityMatrix";
 
 export function AccountCoverage({
   account,
   directory,
   traffic,
+  hideCoverage = false,
 }: {
+  hideCoverage?: boolean;
   account: Account;
   directory: Directory;
   traffic: Traffic;
@@ -35,10 +36,10 @@ export function AccountCoverage({
             " 次"}
         {share !== undefined && " · 占比 " + (share * 100).toFixed(1) + "%"}
       </Text>
-      {c.total > 0 && !traffic.data?.truncated && (
+      {!hideCoverage && c.total > 0 && !traffic.data?.truncated && (
         <Text size="xs" c="dimmed">
-          按当前范围覆盖近七天已启用对话模型的 {c.covered} / {c.total} 次执行（
-          {Math.floor((c.covered / c.total) * 100)}%），不代表实际分流比例。
+          近七天模型覆盖 {c.covered} / {c.total} 次执行（
+          {Math.floor((c.covered / c.total) * 100)}%）
         </Text>
       )}
       {c.missed.length > 0 && (
@@ -75,31 +76,23 @@ export function RouteReview({
   const [saved, setSaved] = useState<SavedScope>();
   const [saving, setSaving] = useState(false);
   const { excluded, models } = coverage(directory, account.id, traffic);
-  const now = Date.now() / 1000;
-  const confirmed = models.filter(
-    (m) => discovery(directory, account, m.id, now)?.[0] === "已发现",
-  );
   return (
     <Stack gap="xs">
       <Text fw={600}>
         <PrivateName>{accountName(account.id, accounts)}</PrivateName>
       </Text>
-      <AccountCoverage
-        account={account}
-        directory={directory}
-        traffic={traffic}
-      />
       <Text size="sm">
-        账号模型列表已列出 {confirmed.length} 个范围内模型。
-        {excluded.length
-          ? "另有 " + excluded.length + " 个模型限制了账号范围。"
-          : "所有对话模型范围均包含此账号。"}
-        {account.mode === "disabled"
-          ? "启用后将刷新一次模型列表。刷新失败不影响启用结果。"
-          : ""}
+        范围内 {models.length} / {directory.active.length} 个模型
+        {account.mode === "disabled" ? " · 启用后刷新模型列表" : ""}
       </Text>
+      {traffic.message && (
+        <Text size="xs" c="dimmed">
+          {traffic.message}
+        </Text>
+      )}
       {saved && (
         <ScopeResult
+          close={() => setSaved(undefined)}
           saved={saved}
           directory={directory}
           accounts={accounts}
@@ -110,6 +103,7 @@ export function RouteReview({
         {excluded.length > 0 && (
           <Button
             disabled={blocked || saving}
+            variant={account.mode === "disabled" ? "light" : "filled"}
             size="xs"
             onClick={() =>
               setEdit(joinEdit(directory, excluded, account, traffic))
@@ -124,7 +118,7 @@ export function RouteReview({
             disabled={blocked || saving || account.authorization !== "ready"}
             onClick={enable}
           >
-            {saved ? "启用账号" : "保留范围并启用"}
+            {saved || !excluded.length ? "启用账号" : "保留范围并启用"}
           </Button>
         )}
         <Button
@@ -134,7 +128,7 @@ export function RouteReview({
           variant="subtle"
           size="xs"
         >
-          检查全部路由
+          查看路由详情
         </Button>
       </Group>
       {edit && (
