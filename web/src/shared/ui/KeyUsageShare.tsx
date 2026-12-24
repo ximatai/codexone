@@ -148,6 +148,12 @@ export function KeyUsageShare({
                 accessibilityLayer={false}
                 pieProps={{ isAnimationActive: false }}
               />
+              {compact && (
+                <span className={styles.keyCount}>
+                  {entries.length}
+                  <small>Key</small>
+                </span>
+              )}
             </div>
           )}
           <ul

@@ -1,3 +1,4 @@
+import { HeaderSlot } from "../shared/header-slot";
 import { AttentionNavigation } from "../shared/attention-navigation";
 import styles from "./Workspace.module.css";
 import { ActionIcon, Burger, Drawer, Group, Stack, Text } from "@mantine/core";
@@ -27,6 +28,7 @@ const links = [
 const sidebarPreference = "codexone.sidebar-collapsed";
 /** Static shell geometry avoids AppShell's unconditional inline media-style element under CSP. */
 export function WorkspaceFrame({ children }: { children: ReactNode }) {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [opened, setOpened] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -112,6 +114,7 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
               CodexOne
             </Text>
           </Group>
+          <div className={styles.slot} ref={setSlot} />
         </header>
         <aside id="workspace-sidebar" className={styles.sidebar}>
           <nav aria-label="控制台导航">{navigation}</nav>
@@ -152,7 +155,9 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
           <nav aria-label="控制台导航">{navigation}</nav>
           {githubLink}
         </Drawer>
-        <div className={styles.content}>{children}</div>
+        <HeaderSlot.Provider value={slot}>
+          <div className={styles.content}>{children}</div>
+        </HeaderSlot.Provider>
       </div>
     </AttentionNavigation.Provider>
   );

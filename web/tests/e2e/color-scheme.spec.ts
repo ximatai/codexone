@@ -23,11 +23,11 @@ test("theme applies before the app loads and persists across reloads", async ({
   await expect(root).toHaveCSS("color-scheme", "dark");
   await expect(page.locator("body")).toHaveCSS(
     "background-color",
-    "rgb(21, 22, 23)",
+    "rgb(15, 19, 26)",
   );
   await expect(page.getByRole("banner")).toHaveCSS(
     "background-color",
-    "rgb(34, 36, 38)",
+    "rgb(25, 31, 41)",
   );
   await expect(page.locator("style")).toHaveCount(0);
 

@@ -117,3 +117,21 @@
     width: 100%;
   }
 }
+.compactCard .keySharePlot {
+  position: relative;
+}
+.keyCount {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.15;
+}
+.keyCount small {
+  font-size: 10px;
+  color: var(--mantine-color-dimmed);
+  font-weight: 400;
+}

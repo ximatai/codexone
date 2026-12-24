@@ -1,3 +1,5 @@
+import { IconChevronRight } from "@tabler/icons-react";
+import { compareQuotaAccounts } from "./quota-order";
 import { overviewRead } from "./overview-reader";
 import { PrivateName } from "../../shared/privacy-mask";
 import { overviewQuery } from "./overview-source";
@@ -17,15 +19,7 @@ import { ActivityOverview } from "./ActivityOverview";
 import styles from "./overview.module.css";
 import { EmptyState } from "../../shared/ui/States";
 import { useQuery } from "@tanstack/react-query";
-import {
-  Drawer,
-  Anchor,
-  Paper,
-  Stack,
-  Text,
-  Title,
-  Skeleton,
-} from "@mantine/core";
+import { Drawer, Paper, Stack, Text, Title, Skeleton } from "@mantine/core";
 import { Link, useSearchParams } from "react-router";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useManagementSession } from "../../shared/session";
@@ -143,6 +137,7 @@ export function AdminOverview() {
   const protocolItems = (attention.data?.items ?? [])
     .filter((item) => item.kind === "client_protocol_extension")
     .sort((a, b) => (b.sinceUnixSeconds ?? 0) - (a.sinceUnixSeconds ?? 0));
+  const quotaAccounts = accounts.data?.slice().sort(compareQuotaAccounts);
   const eligibleAccounts = accounts.data?.filter(
     (account) =>
       account.mode === "enabled" &&
@@ -217,8 +212,8 @@ export function AdminOverview() {
                     : headroom.data?.capacities,
                 })}
               />
-              <Paper withBorder p="md">
-                <Title order={3} size="h5" mb="md">
+              <Paper withBorder p="lg">
+                <Title order={3} size="h5" mb={24}>
                   订阅额度
                   {accounts.isError && (
                     <Text component="span" size="xs" c="orange">
@@ -238,8 +233,14 @@ export function AdminOverview() {
                 {accounts.data?.length === 0 && (
                   <EmptyState>暂无订阅账号。</EmptyState>
                 )}
-                <Stack gap="md">
-                  {accounts.data?.map((account) => {
+                <Stack gap={26}>
+                  {quotaAccounts?.map((account) => {
+                    const capacity =
+                      headroom.isError || accounts.isError
+                        ? undefined
+                        : headroom.data?.accounts.find(
+                            (item) => item.id === account.id,
+                          );
                     const quota = account.observability?.quota;
                     const base = quota?.limits.find(
                       (limit) => limit.id === "codex",
@@ -270,19 +271,32 @@ export function AdminOverview() {
                             : null;
                     return (
                       <Stack
-                        gap="xs"
+                        gap={18}
                         key={account.id}
-                        className="wrap-anywhere"
+                        className={styles.quotaAccount}
                       >
-                        <div>
-                          <Anchor
-                            component={Link}
+                        <div className={styles.accountHeading}>
+                          <Link
+                            className={styles.quotaName}
                             to={`/?account=${encodeURIComponent(account.id)}`}
                           >
                             <PrivateName>
                               {accountName(account.id, [], account.displayName)}
                             </PrivateName>
-                          </Anchor>
+                            <IconChevronRight size={14} aria-hidden="true" />
+                          </Link>
+                          {capacity && (
+                            <Text
+                              size="xs"
+                              c="dimmed"
+                              className={styles.concurrency}
+                            >
+                              并发 {capacity.current}
+                              {capacity.blocking && capacity.limit > 0
+                                ? " / " + capacity.limit
+                                : ""}
+                            </Text>
+                          )}
                         </div>
                         {accountStatus && (
                           <Text

@@ -23,26 +23,26 @@
 }
 
 :root[data-mantine-color-scheme="dark"] {
-  --mantine-color-dark-0: #e4e6e9;
-  --mantine-color-dark-1: #c5c9ce;
-  --mantine-color-dark-2: #a7adb5;
-  --mantine-color-dark-3: #7e848b;
-  --mantine-color-dark-4: #3c4045;
-  --mantine-color-dark-5: #33363a;
-  --mantine-color-dark-6: #2c2e31;
-  --mantine-color-dark-7: #222426;
-  --mantine-color-dark-8: #1c1e20;
-  --mantine-color-dark-9: #151617;
-  --app-accent: #9bb5e4;
-  --app-chart-brand: #809ed0;
+  --mantine-color-dark-0: #e8ecf3;
+  --mantine-color-dark-1: #cfd6e1;
+  --mantine-color-dark-2: #a3afbf;
+  --mantine-color-dark-3: #7d899b;
+  --mantine-color-dark-4: #2c3542;
+  --mantine-color-dark-5: #28303d;
+  --mantine-color-dark-6: #212935;
+  --mantine-color-dark-7: #191f29;
+  --mantine-color-dark-8: #141922;
+  --mantine-color-dark-9: #0f131a;
+  --app-accent: #9db9e4;
+  --app-chart-brand: #76aaff;
   --app-chart-brand-strong: var(--app-chart-brand);
   --mantine-color-brand-text: var(--app-accent);
-  --mantine-color-brand-light: #2a3547;
+  --mantine-color-brand-light: #243247;
   --mantine-color-brand-light-hover: var(--mantine-color-brand-light);
   --mantine-color-brand-light-color: var(--app-accent);
   --mantine-color-brand-outline: var(--app-accent);
-  --mantine-color-brand-filled: #3c5277;
-  --mantine-color-brand-filled-hover: #324667;
+  --mantine-color-brand-filled: #394f71;
+  --mantine-color-brand-filled-hover: #304462;
 }
 
 body {

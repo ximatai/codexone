@@ -37,7 +37,7 @@
 }
 .sidebar {
   position: fixed;
-  top: var(--workspace-header-height);
+  top: calc(var(--workspace-header-height) + var(--status-height, 0px));
   bottom: 0;
   left: 0;
   width: var(--workspace-sidebar-width);
@@ -133,7 +133,7 @@
 }
 .content {
   margin-left: var(--workspace-sidebar-width);
-  padding: 96px 28px 48px;
+  padding: calc(96px + var(--status-height, 0px)) 28px 48px;
 }
 .content main {
   max-width: 1600px;
@@ -177,7 +177,7 @@
   }
   .content {
     margin-left: 0;
-    padding: 84px 14px 32px;
+    padding: calc(84px + var(--status-height, 0px)) 14px 32px;
   }
 }
 @media (max-width: 374px) {
@@ -192,4 +192,27 @@
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--mantine-color-red-filled);
+}
+
+/* Session actions occupy the trailing edge of the fixed header. */
+.slot:not(:empty) {
+  flex: 1;
+  min-width: 0;
+  margin-inline-end: 200px;
+}
+.header:has(.slot:not(:empty)) .brand {
+  width: auto;
+}
+@media (max-width: 1099px) {
+  .slot:not(:empty) {
+    position: absolute;
+    inset: 100% 0 auto;
+    margin: 0;
+    padding-inline: 12px;
+    background: var(--mantine-color-body);
+    border-bottom: 1px solid var(--mantine-color-default-border);
+  }
+  .workspace:has(.slot:not(:empty)) {
+    --status-height: 44px;
+  }
 }
