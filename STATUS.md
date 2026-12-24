@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.77](https://github.com/ximatai/codexone/releases/tag/v1.26.77)**（2026-12-23），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.78](https://github.com/ximatai/codexone/releases/tag/v1.26.78)**（2026-12-24），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.78 支持批量调整模型的账号范围，兼容 Codex 指令模板，并更新首页额度布局和管理台暗色主题。若已使用仅含新模板的模型资料，降级前请恢复兼容目录和私有快照。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.78)和[发布验证](https://github.com/ximatai/codexone/actions/runs/51593587303)。
 
 v1.26.77 更新内置兼容版本至 Codex CLI 0.180.0，修复 Responses SSE 空白心跳中断响应的问题，并细分流内账号限额和中断原因。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.77)、[发布验证](https://github.com/ximatai/codexone/actions/runs/51288401260)和[客户端协议跟踪](docs/development/client-protocol-watch.md)。
 
