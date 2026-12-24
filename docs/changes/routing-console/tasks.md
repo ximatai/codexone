@@ -18,3 +18,5 @@
 ## 相关文档
 
 [提案](proposal.md) · [管理面规范](../../reference/specs/control-plane.md)
+
+[路由矩阵与账号覆盖提醒（合成数据）](matrix.png)
