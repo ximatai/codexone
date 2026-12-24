@@ -605,8 +605,11 @@ impl DataPlane {
                 .expect("direct HTTP request")
                 .into_upstream_document(self.contract, false)?;
             let upstream_sse = !compact && document.get("stream") == Some(&JsonValue::Bool(true));
-            let payload =
+            let mut payload =
                 prepare_http_payload(document, staged.take(), &mut body_permit, deadline).await?;
+            if !compact && let Payload::Memory(bytes) = &mut payload {
+                body_permit.bind_large_upload(bytes);
+            }
             Some((upstream_sse, payload))
         } else {
             None

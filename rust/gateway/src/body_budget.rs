@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use codexone_responses::MAX_REQUEST_BYTES;
 use tokio::{
     sync::Notify,
@@ -256,7 +257,31 @@ pub struct BodyPermit {
     reservation: Reservation,
 }
 
+struct ReservedBytes {
+    bytes: Bytes,
+    _permit: BodyPermit,
+}
+
+impl AsRef<[u8]> for ReservedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl BodyPermit {
+    /// Keep large uploads charged through the last transport slice or 415 replay copy.
+    pub(crate) fn bind_large_upload(&mut self, bytes: &mut Bytes) {
+        if self.reservation.bytes > SMALL {
+            *bytes = Bytes::from_owner(ReservedBytes {
+                bytes: std::mem::take(bytes),
+                _permit: BodyPermit {
+                    budget: self.budget.clone(),
+                    reservation: std::mem::take(&mut self.reservation),
+                },
+            });
+        }
+    }
+
     pub(crate) fn release(&mut self) {
         if self.reservation.bytes != 0 {
             self.budget.state().replace(
@@ -294,6 +319,25 @@ mod tests {
     use futures_util::poll;
 
     use super::*;
+
+    #[tokio::test]
+    async fn large_upload_keeps_capacity_until_last_slice_drops() {
+        let budget = DataBodies::new(Duration::from_secs(10), Duration::from_secs(120));
+        let mut permit = budget.reserve_first(MAX_REQUEST_BYTES).await.unwrap();
+        let mut bytes = Bytes::from_static(b"encoded");
+        permit.bind_large_upload(&mut bytes);
+        let replay = bytes.clone();
+        let frame = bytes.split_to(2);
+        drop(bytes);
+        permit.release();
+        let mut next = Box::pin(budget.reserve_first(MAX_REQUEST_BYTES));
+        assert!(poll!(&mut next).is_pending());
+        drop(replay);
+        assert!(poll!(&mut next).is_pending());
+        assert_eq!(frame.as_ref(), b"en");
+        drop(frame);
+        assert!(poll!(&mut next).is_ready());
+    }
 
     #[tokio::test]
     async fn waiters_are_bounded_and_keep_shared_fifo_with_small_headroom() {
