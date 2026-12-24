@@ -33,7 +33,8 @@ import { discovery, routeStatus, scopeOf } from "./AvailabilityMatrix";
 import { type Directory, type Model, parse } from "./api";
 import { coverage, includesAccount, useRouteTraffic } from "./routing";
 import { AccountCoverage } from "./AccountCoverage";
-import { ScopeEditor, type Edit } from "./ScopeEditor";
+import { ScopeResult, type SavedScope } from "./ScopeResult";
+import { ScopeEditor, joinEdit, type Edit } from "./ScopeEditor";
 import styles from "./RoutingConsole.module.css";
 
 function block(a: Account, m: Model, now: number) {
@@ -53,6 +54,7 @@ export function RoutingConsole({
   now,
   diagnose,
   initial,
+  simulationModel,
   saving,
   busy,
 }: {
@@ -61,6 +63,7 @@ export function RoutingConsole({
   now: number;
   diagnose: boolean;
   initial?: string;
+  simulationModel?: string;
   saving: (b: boolean) => void;
   busy: boolean;
 }) {
@@ -72,6 +75,7 @@ export function RoutingConsole({
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [policy, setPolicy] = useState(false);
+  const [saved, setSaved] = useState<SavedScope>();
   const [notice, setNotice] = useState("");
   const [failure, setFailure] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -125,14 +129,18 @@ export function RoutingConsole({
   const single = d.active.filter((m) => ready(m) === 1);
   function start(models: Model[], target?: Account) {
     if (!models.length || busy) return;
+    setSaved(undefined);
     setNotice("");
     setFailure("");
     setCell(null);
-    setEdit({ directory: d, models, account: target });
+    setEdit(
+      target ? joinEdit(d, models, target, traffic) : { directory: d, models },
+    );
   }
   async function refresh(a: Account) {
     if (!owner.session || busy) return;
     saving(true);
+    setSaved(undefined);
     setNotice("");
     setFailure("");
     try {
@@ -162,6 +170,7 @@ export function RoutingConsole({
       value={focus?.id ?? null}
       data={accounts.map((a) => ({ value: a.id, label: label(a) }))}
       onChange={(v) => {
+        setSaved(undefined);
         setFilter(v);
         setStatus(null);
         setSelected([]);
@@ -170,6 +179,14 @@ export function RoutingConsole({
   );
   return (
     <Stack>
+      {saved && (
+        <ScopeResult
+          saved={saved}
+          directory={d}
+          accounts={accounts}
+          traffic={traffic}
+        />
+      )}
       {notice && (
         <Alert color="teal" role="status">
           {notice}
@@ -215,6 +232,7 @@ export function RoutingConsole({
             </Title>
             {routing ? (
               <RouteSimulation
+                initialModel={simulationModel}
                 key={d.revision}
                 accounts={accounts}
                 directory={d}
@@ -614,10 +632,10 @@ export function RoutingConsole({
           accounts={accounts}
           close={() => setEdit(null)}
           saving={saving}
-          done={(msg) => {
+          done={(result) => {
             setEdit(null);
             setSelected([]);
-            setNotice(msg);
+            setSaved(result);
           }}
         />
       )}

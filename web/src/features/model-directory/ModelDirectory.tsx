@@ -810,6 +810,7 @@ export function ModelDirectory() {
                 directory={data}
                 now={now}
                 initial={location.state?.routeAccount}
+                simulationModel={location.state?.simulationModel}
                 diagnose={tab === "diagnosis"}
                 busy={!!working}
                 saving={(v) => setWorking(v ? "maintenance" : null)}

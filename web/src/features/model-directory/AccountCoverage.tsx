@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { Alert, Button, Group, Stack, Text } from "@mantine/core";
+import { Button, Group, Stack, Text } from "@mantine/core";
 import { Link } from "react-router";
 import { accountName } from "../../shared/account-presentation";
 import { PrivateName } from "../../shared/privacy-mask";
 import type { Account } from "../account-management/api";
 import type { Directory } from "./api";
 import { coverage, type Traffic } from "./routing";
-import { ScopeEditor, type Edit } from "./ScopeEditor";
+import { ScopeResult, type SavedScope } from "./ScopeResult";
+import { ScopeEditor, joinEdit, type Edit } from "./ScopeEditor";
 import { discovery } from "./AvailabilityMatrix";
 
 export function AccountCoverage({
@@ -71,7 +72,7 @@ export function RouteReview({
   enable: () => void;
 }) {
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [saved, setSaved] = useState("");
+  const [saved, setSaved] = useState<SavedScope>();
   const [saving, setSaving] = useState(false);
   const { excluded, models } = coverage(directory, account.id, traffic);
   const now = Date.now() / 1000;
@@ -98,16 +99,21 @@ export function RouteReview({
           : ""}
       </Text>
       {saved && (
-        <Alert color="teal" role="status">
-          {saved}
-        </Alert>
+        <ScopeResult
+          saved={saved}
+          directory={directory}
+          accounts={accounts}
+          traffic={traffic}
+        />
       )}
       <Group gap="xs">
         {excluded.length > 0 && (
           <Button
             disabled={blocked || saving}
             size="xs"
-            onClick={() => setEdit({ directory, models: excluded, account })}
+            onClick={() =>
+              setEdit(joinEdit(directory, excluded, account, traffic))
+            }
           >
             选择要加入的模型
           </Button>
@@ -137,9 +143,9 @@ export function RouteReview({
           accounts={accounts}
           close={() => setEdit(null)}
           saving={setSaving}
-          done={(message) => {
+          done={(result) => {
             setEdit(null);
-            setSaved(message);
+            setSaved(result);
           }}
         />
       )}

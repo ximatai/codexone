@@ -12,12 +12,12 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
   second.displayName = "合成新账号";
   const directory = {
     revision: 4,
-    active: ["demo-astra", "demo-sol", "demo-luna"].map((id, i) => ({
+    active: ["demo-astra", "demo-sol", "demo-luna"].map((id) => ({
       id,
       state: "enabled",
       reasoningEfforts: ["high"],
       defaultReasoningEffort: "high",
-      routeAccounts: i === 2 ? [] : [first.id],
+      routeAccounts: [first.id],
     })),
     observations: {
       [first.id]: {
@@ -39,21 +39,27 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
     },
   };
   await page.route("**/api/models", (r) => r.fulfill({ json: directory }));
+  let reads = 0;
   await page.route("**/api/usage/performance?*", (r) =>
-    r.fulfill({
-      json: {
-        truncated: false,
-        overall: performanceGroup(null, 90),
-        models: {
-          count: 2,
-          rows: [
-            performanceGroup("demo-astra", 60),
-            performanceGroup("demo-sol", 30),
-          ],
-        },
-        accounts: { count: 1, rows: [performanceGroup(first.id, 90)] },
-      },
-    }),
+    ++reads === 1
+      ? r.fulfill({
+          status: 429,
+          json: { error: { code: "usage_query_capacity" } },
+        })
+      : r.fulfill({
+          json: {
+            truncated: false,
+            overall: performanceGroup(null, 90),
+            models: {
+              count: 2,
+              rows: [
+                performanceGroup("demo-astra", 30),
+                performanceGroup("demo-sol", 60),
+              ],
+            },
+            accounts: { count: 1, rows: [performanceGroup(first.id, 90)] },
+          },
+        }),
   );
   let writes = 0;
   await page.route("**/api/models/scopes", (r) => {
@@ -62,6 +68,7 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
       revision: directory.revision,
       changes: directory.active
         .slice(0, 2)
+        .reverse()
         .map((m) => ({ model: m.id, routeAccounts: [first.id, second.id] })),
     });
     directory.revision++;
@@ -73,13 +80,21 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
     return r.fulfill({ json: directory });
   });
   await page.goto("/#/accounts");
+  await expect(page.getByText(/涉及 90 次执行/).first()).toBeVisible();
+  expect(reads).toBe(2);
   await page.getByRole("link", { name: "管理路由" }).nth(1).click();
   const review = page.getByRole("region", { name: "当前账号路由" });
   await expect(review).toContainText(second.displayName);
   await expect(review.getByText(/涉及 90 次执行/)).toBeVisible();
   const modal = page.getByRole("dialog");
   for (const n of [0, 1]) {
-    await review.getByRole("button", { name: "加入模型（2）" }).click();
+    await review.getByRole("button", { name: "加入模型（3）" }).click();
+    await expect(
+      modal.getByRole("checkbox", { name: /demo-luna/ }),
+    ).not.toBeChecked();
+    await expect(modal.getByRole("checkbox").nth(1)).toHaveAccessibleName(
+      /demo-sol/,
+    );
     await modal.getByRole("button", { name: "预览变更（2）" }).click();
     expect(writes).toBe(n);
     await modal.getByRole("button", { name: "确认保存（2）" }).click();
@@ -96,6 +111,13 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
   }
   await expect(page.getByText(/已更新 2 个模型/)).toBeVisible();
   await expect(review.getByText(/90 \/ 90/)).toBeVisible();
+  await expect(page.getByText(/模型覆盖率 0% → 100%/)).toBeVisible();
+  await expect(page.getByText(/此账号可参与 2 \/ 2/)).toBeVisible();
+  await expect(page.getByText(/此账号近七天实际执行 0 次/)).toBeVisible();
+  await page.getByRole("link", { name: "模拟新请求" }).click();
+  await expect(page.getByRole("combobox", { name: "模拟模型" })).toHaveValue(
+    "demo-sol",
+  );
   await page.goto("/#/models?view=routes");
   await page.reload();
   await expect(
@@ -190,6 +212,11 @@ test("device onboarding saves the reviewed scope before enable and reports faile
   await page.goto("/#/accounts");
   await page.getByRole("button", { name: "发起账号授权" }).click();
   await page.getByRole("button", { name: "选择要加入的模型" }).click();
+  const join = page.getByRole("dialog").filter({ hasText: "请手动选择模型" });
+  await expect(
+    join.getByRole("button", { name: "预览变更（0）" }),
+  ).toBeDisabled();
+  await join.getByRole("checkbox", { name: /demo-sol/ }).check();
   await page.getByRole("button", { name: "预览变更（1）" }).click();
   expect(writes).toEqual([]);
   await page.getByRole("button", { name: "确认保存（1）" }).click();
@@ -241,6 +268,8 @@ test("oversized join stays local and primary standby with no samples stays uncla
   await expect(page.getByText(/近期使用的模型限制/)).toHaveCount(0);
   await page.getByRole("button", { name: "加入模型（32）" }).click();
   const modal = page.getByRole("dialog");
+  await expect(modal.getByText(/请手动选择模型/)).toBeVisible();
+  await modal.getByRole("checkbox", { name: "全选模型" }).check();
   await expect(modal.getByText(/超过 8 KiB/)).toBeVisible();
   await expect(modal.getByRole("button", { name: /预览变更/ })).toBeDisabled();
   await modal.getByRole("radio", { name: /改为自动调度/ }).check();

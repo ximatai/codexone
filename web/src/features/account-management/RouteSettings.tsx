@@ -209,7 +209,11 @@ export function RouteSettings({
   );
 }
 
-export function RouteSimulation({ directory, accounts }: Props) {
+export function RouteSimulation({
+  directory,
+  accounts,
+  initialModel,
+}: Props & { initialModel?: string }) {
   const session = useManagementSession();
   const masked = usePrivacyMask();
   const keys = useQuery({
@@ -221,7 +225,9 @@ export function RouteSimulation({ directory, accounts }: Props) {
   const [key, setKey] = useState<string | null>(null);
   const [kind, setKind] = useState("text");
   const [model, setModel] = useState<string | null>(
-    directory.active[0]?.id ?? null,
+    directory.active.find((m) => m.id === initialModel)?.id ??
+      directory.active[0]?.id ??
+      null,
   );
   const [selection, setEffort] = useState<string | null>();
   const [run, setRun] = useState(0);

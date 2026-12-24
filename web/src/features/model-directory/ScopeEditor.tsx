@@ -17,10 +17,41 @@ import { ManagementError, request } from "../../shared/management";
 import type { Account } from "../account-management/api";
 import { parse, type Directory, type Model } from "./api";
 import { scopeOf, discovery, routeStatus } from "./AvailabilityMatrix";
-import { includesAccount } from "./routing";
+import type { SavedScope } from "./ScopeResult";
+import { includesAccount, type Traffic } from "./routing";
 import { ScopeFields } from "./ModelScope";
 
-export type Edit = { directory: Directory; models: Model[]; account?: Account };
+export type Edit = {
+  directory: Directory;
+  models: Model[];
+  account?: Account;
+  counts?: Map<string | null, number>;
+};
+
+// Freeze eligibility when the dialog opens. A late response must never
+// change a selection the operator has already reviewed.
+export function joinEdit(
+  directory: Directory,
+  models: Model[],
+  account: Account,
+  traffic: Traffic,
+): Edit {
+  const data = traffic.data;
+  const counts =
+    data && !data.truncated && data.overall.requests > 0
+      ? new Map(data.models.rows.map((row) => [row.name, row.requests]))
+      : undefined;
+  return {
+    directory,
+    account,
+    counts,
+    models: counts
+      ? [...models].sort(
+          (a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0),
+        )
+      : models,
+  };
+}
 export function ScopeEditor({
   edit,
   accounts,
@@ -32,9 +63,9 @@ export function ScopeEditor({
   accounts: Account[];
   close: () => void;
   saving: (value: boolean) => void;
-  done: (message: string) => void;
+  done: (result: SavedScope) => void;
 }) {
-  const { directory, models, account } = edit;
+  const { directory, models, account, counts } = edit;
   const session = useManagementSession();
   const client = useQueryClient();
   const masked = usePrivacyMask();
@@ -42,7 +73,11 @@ export function ScopeEditor({
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [selected, setSelected] = useState(models.map((m) => m.id));
+  const [selected, setSelected] = useState(() =>
+    models
+      .filter((m) => !account || (!masked && counts?.get(m.id)))
+      .map((m) => m.id),
+  );
   const [action, setAction] = useState(
     account ? "join" : models.length === 1 ? "edit" : "auto",
   );
@@ -106,9 +141,12 @@ export function ScopeEditor({
       );
       void client.invalidateQueries({ queryKey: ["key-options"] });
       void client.invalidateQueries({ queryKey: ["overview"] });
-      done(
-        "已更新 " + changes.length + " 个模型的路由。已有会话仍使用原账号。",
-      );
+      done({
+        before: directory,
+        revision: data.revision,
+        models: changes.map((c) => c.model),
+        accountId: account?.id,
+      });
     } catch (e) {
       const status = e instanceof ManagementError ? e.status : 0;
       setError(
@@ -185,6 +223,11 @@ export function ScopeEditor({
           <>
             {account && (
               <>
+                <Text size="sm" c="dimmed">
+                  {counts && !masked
+                    ? "按近七天执行次数排序，仅预选有执行记录的模型。可调整选择。"
+                    : "没有可用于推荐的完整流量数据，请手动选择模型。"}
+                </Text>
                 <Checkbox
                   label="全选模型"
                   checked={selected.length === models.length}
@@ -209,7 +252,13 @@ export function ScopeEditor({
                           (discovery(directory, account, m.id, now)?.[0] ??
                             "未核实")
                         }
-                        description={"目前使用 " + names(scopeOf(m))}
+                        description={
+                          (counts && !masked
+                            ? "近七天 " + (counts.get(m.id) ?? 0) + " 次 · "
+                            : "") +
+                          "目前使用 " +
+                          names(scopeOf(m))
+                        }
                       />
                     ))}
                   </Stack>
