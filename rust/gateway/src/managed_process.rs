@@ -1010,6 +1010,20 @@ fn websocket_pool_keeps_connection_owner_and_force_stops_active_and_idle_work() 
     );
     assert_eq!(status, 201, "{issued}");
     let key = issued["secret"].as_str().unwrap();
+    let set_scope = |revision, ids: &[&str]| {
+        let (status, result) = request(
+            admin,
+            "PUT",
+            "/api/models/scopes",
+            Some(ADMIN),
+            Some(
+                json!({"revision":revision,"changes":[{"model":"synth-text","routeAccounts":ids}]}),
+            ),
+        );
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["active"][0]["routeAccounts"], json!(ids));
+    };
+    set_scope(0, &["account-a"]);
     let mut active_socket = dial_ws(data, key);
     assert!(
         requests.try_recv().is_err(),
@@ -1045,13 +1059,20 @@ fn websocket_pool_keeps_connection_owner_and_force_stops_active_and_idle_work() 
 
     let revision_a = mode_for(admin, "account-a", "draining", 1);
     let revision_b = mode_for(admin, "account-b", "enabled", 1);
-    let (status, bridged) = request(
-        data,
-        "POST",
-        "/v1/responses",
-        Some(key),
-        Some(json!({"model": "synth-text", "input": "bridge"})),
-    );
+    // A drains existing work. Only the expanded range lets a new request reach B.
+    let bridge = || {
+        request(
+            data,
+            "POST",
+            "/v1/responses",
+            Some(key),
+            Some(json!({"model": "synth-text", "input": "bridge"})),
+        )
+    };
+    assert_eq!(bridge().0, 503);
+    assert!(requests.try_recv().is_err());
+    set_scope(1, &["account-a", "account-b"]);
+    let (status, bridged) = bridge();
     assert_eq!(status, 200, "{bridged}");
     assert_eq!(
         requests.recv_timeout(WAIT).unwrap(),
@@ -2110,10 +2131,36 @@ fn model_scopes_commit_once_and_reject_the_entire_batch_on_failure() {
         first["routeAccounts"]
     );
     drop(db);
-    let (status, updated) = put(json!({"revision":1,"changes":[clear,second]}));
-    assert_eq!(status, 200);
+    // Race two different complete drafts against the same revision.
+    let drafts = [
+        json!({"revision":1,"changes":[clear,second]}),
+        json!({"revision":1,"changes":[
+            {"model":"synth-a","routeAccounts":["account-b"]},
+            {"model":"synth-b","routeAccounts":[]}
+        ]}),
+    ];
+    let barrier = std::sync::Barrier::new(2);
+    let race = |i: usize| {
+        barrier.wait();
+        put(drafts[i].clone())
+    };
+    let results = thread::scope(|scope| {
+        let other = scope.spawn(|| race(1));
+        [race(0), other.join().unwrap()]
+    });
+    let winner = usize::from(results[0].0 != 200);
+    assert_eq!(results[winner].0, 200);
+    assert_eq!(results[1 - winner].0, 409);
+    let updated = &results[winner].1;
+    for i in 0..2 {
+        assert_eq!(
+            updated["active"][i]["routeAccounts"],
+            drafts[winner]["changes"][i]["routeAccounts"]
+        );
+    }
+    assert_eq!(&get("/api/models"), updated);
     assert_eq!(updated["revision"], 2);
-    assert_eq!(updated["active"][0]["routeAccounts"], json!([]));
+
     gateway.terminate();
 
     let (mut gateway, _, admin) = launch(root, port);
