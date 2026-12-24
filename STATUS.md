@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.79](https://github.com/ximatai/codexone/releases/tag/v1.26.79)**（2026-12-24），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.80](https://github.com/ximatai/codexone/releases/tag/v1.26.80)**（2026-12-24），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.80 在发布前用声明的正式来源镜像验证备份、升级和同卷回退。已启用空闲升级的标准安装可从 v1.26.79 自动切换，更早版本需按[升级指南](docs/guide/backup-upgrade.md)显式升级。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.80)和[发布验证](https://github.com/ximatai/codexone/actions/runs/51621987761)。
 
 v1.26.79 在直连 HTTP 大请求上传完成后归还共享正文额度，让长时间生成期间的其他请求可以使用这部分容量。管理台更新图表、图标、路由和数据查询依赖。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.79)和[发布验证](https://github.com/ximatai/codexone/actions/runs/51610858385)。
 
