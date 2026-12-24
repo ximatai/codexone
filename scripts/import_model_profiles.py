@@ -26,8 +26,14 @@ def convert(source, models, source_label, revision, client_versions):
     result = []
     for model in models:
         entry = indexed[model]
-        guidance = entry.get('base_instructions')
-        if not isinstance(guidance, str) or not guidance.strip() or len(json.dumps(entry, ensure_ascii=False, allow_nan=False, separators=(',', ':')).replace('/', r'\/').encode()) > 262144 or len(model.encode()) > 128:
+        messages = entry.get('model_messages')
+        legacy = entry.get('base_instructions')
+        if ((messages is not None and not isinstance(messages, dict))
+                or (legacy is not None and not isinstance(legacy, str))):
+            raise ValueError('Invalid profile')
+        template = (messages or {}).get('instructions_template')
+        guidance = legacy if template is None else template
+        if not isinstance(guidance, str) or not guidance.replace('\u200b', '').strip() or len(json.dumps(entry, ensure_ascii=False, allow_nan=False, separators=(',', ':')).replace('/', r'\/').encode()) > 262144 or len(model.encode()) > 128:
             raise ValueError('Invalid profile')
         result.append(dict(id=model, upstream=entry))
     return dict(version=1, source=source_label, revision=revision,

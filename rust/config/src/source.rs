@@ -175,6 +175,14 @@ impl ModelReasoningSettings {
 }
 
 impl Model {
+    /// Loading a legacy record does not make its template suitable for discovery.
+    pub fn has_usable_instructions(&self) -> bool {
+        match &self.upstream {
+            Some(profile) => valid_instructions(profile),
+            None => has_instructions(self.catalog.as_ref()),
+        }
+    }
+
     pub fn supported_reasoning_efforts(&self) -> Vec<&str> {
         let supported = self
             .catalog
@@ -610,15 +618,29 @@ pub fn valid_models(models: &[Model]) -> bool {
         })
 }
 
+fn valid_instructions(profile: &Value) -> bool {
+    let messages = &profile["model_messages"];
+    let legacy = &profile["base_instructions"];
+    if !(messages.is_null() || messages.is_object()) || !(legacy.is_null() || legacy.is_string()) {
+        return false;
+    }
+    // The CLI uses the legacy field only when the template is absent or null.
+    let template = &messages["instructions_template"];
+    let effective = if template.is_null() { legacy } else { template };
+    effective
+        .as_str()
+        .is_some_and(|value| !trim(value).is_empty())
+}
+
 fn valid_model_profile(id: &str, catalog: Option<&Catalog>, upstream: Option<&Value>) -> bool {
     match upstream {
         Some(upstream) => {
             catalog.is_none()
                 && upstream.is_object()
-                && upstream
-                    .get("base_instructions")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !trim(value).is_empty())
+                // Old snapshots and persisted directories (including retired rows)
+                // required only base_instructions. Keep them loadable on upgrade.
+                && (valid_instructions(upstream)
+                    || upstream["base_instructions"].as_str().is_some_and(|s| !trim(s).is_empty()))
                 && upstream.get("slug").is_none_or(|value| {
                     value
                         .as_str()
@@ -828,5 +850,28 @@ pub(crate) mod integer {
         integral.push_str(&digits[..retained]);
         integral.extend(std::iter::repeat_n('0', zeros.max(0) as usize));
         integral.parse().ok()
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn instruction_template_precedence_matches_client_fallback() {
+        let legacy = json!({"base_instructions":"Legacy"});
+        assert!(valid_instructions(&legacy));
+        assert!(valid_instructions(
+            &json!({"model_messages":{"instructions_template":"New"}})
+        ));
+        let mut both = legacy;
+        both["model_messages"] = json!({"instructions_template":null});
+        assert!(valid_instructions(&both));
+        for invalid in [json!(" \u{200b}"), json!(false), json!([])] {
+            both["model_messages"]["instructions_template"] = invalid;
+            assert!(!valid_instructions(&both));
+        }
+        assert!(!valid_instructions(&json!({"model_messages":{}})));
     }
 }

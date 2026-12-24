@@ -412,7 +412,8 @@ def web_smoke(port, state):
 
 
 def verify_model_profiles(binary):
-    for supplied in (False, True, "upstream"):
+    for supplied in (False, True, "upstream", "legacy-invalid-template"):
+        complete = bool(supplied) and supplied != "legacy-invalid-template"
         with tempfile.TemporaryDirectory(prefix="codexone-catalog-") as temporary:
             root = Path(temporary)
             model = {"id": "synthetic-text", "inputMicrosPerMillion": 0, "outputMicrosPerMillion": 0}
@@ -424,7 +425,9 @@ def verify_model_profiles(binary):
                 input_modalities=["text", "image"], prefer_websockets=True, priority=91,
                 unknown={"nested": [True, None]}, shell_type="synthetic-shell")
             extra = {}
-            if supplied == "upstream":
+            if supplied == "legacy-invalid-template":
+                upstream["model_messages"] = {"instructions_template": "   "}
+            if supplied in ("upstream", "legacy-invalid-template"):
                 snapshot.write_text(json.dumps(dict(version=1, source="synthetic", revision="v1",
                     capturedAtUnixSeconds=1, clientVersions=["0.163.0"],
                     models=[dict(id="synthetic-text", upstream=upstream)])))
@@ -442,14 +445,15 @@ def verify_model_profiles(binary):
                         status, body = connect(ports["data"], "GET", prefix + "/models" + query)
                         document = json.loads(body)
                         assert status == 200 and document["data"][0]["id"] == "synthetic-text"
-                        assert ("models" in document) == bool(supplied)
+                        assert ("models" in document) == complete
                     for query in ("?client_version=0.163.0", "?client_version", "?client_version=1&client_version=2",
                                   "?%63lient_version=1", "?client_version=%ZZ"):
                         status, body = connect(ports["data"], "GET", prefix + "/models" + query)
-                        if supplied:
+                        if complete:
                             assert status == 200 and json.loads(body)["models"][0]["base_instructions"]
                             if supplied == "upstream":
                                 actual = json.loads(body)["models"][0]
+                                assert len(actual.pop("model_etag")) == 64
                                 assert actual.pop("codexone_profile")["source"] == "synthetic"
                                 assert actual == {**upstream, "priority": 0, "input_modalities": ["text"], "prefer_websockets": False}
                         else:

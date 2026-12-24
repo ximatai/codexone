@@ -28,6 +28,18 @@ def main():
         run(command, False)
         assert output.read_bytes() == before
         output.unlink()
+        modern = dict(slug='synthetic-text', model_messages=dict(instructions_template='Synthetic template',
+                      instructions_variables={'placeholder': 'example'}))
+        for valid in (modern, {**modern, **entry}, dict(entry, model_messages={'instructions_template': None})):
+            source.write_text(json.dumps(dict(models=[valid])))
+            run(command, True)
+            assert json.loads(output.read_text())['models'][0]['upstream'] == valid
+            output.unlink()
+        for invalid in (None, [], 1, '', '  ', '\u200b'):
+            source.write_text(json.dumps(dict(models=[dict(modern, model_messages={'instructions_template': invalid})])))
+            run(command, False)
+            assert not output.exists()
+        source.write_text(json.dumps(dict(models=[entry])))
         missing = command.copy(); missing[missing.index('synthetic-text')] = 'missing'
         run(missing, False)
         run(command + ['--model', 'synthetic-text'], False)

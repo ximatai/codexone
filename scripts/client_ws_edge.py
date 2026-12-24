@@ -35,6 +35,8 @@ def observe_edge(gateway_port, provider=None, *, prefix='/backend-api/codex'):
                     assert response.status == 200 and len(data) <= 1024 * 1024
                     self.send_response(response.status)
                     self.send_header('Content-Type', response.getheader('Content-Type'))
+                    if response.getheader('ETag'):
+                        self.send_header('ETag', response.getheader('ETag'))
                     self.send_header('Content-Length', str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)

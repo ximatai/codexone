@@ -228,7 +228,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 `PUT /api/models` 启用时也可提交 routeAccounts，省略则新模型自动、已有模型保留原范围。重新启用不携带 candidateRevision 时复用已保存资料；携带时核验当前候选和账号，保留原费率和图片工具开关。停用不删除范围。使用多账号后回退前须先改回单选或自动，见[回退说明](../../guide/backup-upgrade.md)。
 
-刷新候选后，已启用或已停用模型如有完整且不同的上游 profile，管理 DTO 的 active 或 retired 项附可选 profileUpdate 预览。管理员可选任一有效账号提供资料，单独更新资料不改变路由。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整或失效的资料不能通过资料更新接口提交。沿用目录持久化和备份，无 schema 变更。
+刷新候选后，比较模型资料时忽略顶层 `model_etag` 的增删和变化，仍比较其他字段及嵌套成员。已启用或已停用模型如有完整且不同的上游 profile，管理 DTO 的 active 或 retired 项附可选 profileUpdate 预览。管理员可选任一有效账号提供资料，单独更新资料不改变路由。上下文窗口、最大窗口、支持档位及视觉输入展示前后变化，其他能力和基础指导随完整 profile 更新。PUT /api/models/profile 接受 model、revision、candidateRevision 和可选 resetReasoningSettings=true。写入要求候选仍在十五分钟有效期内、目录及账号 revision 一致、账号已启用且授权 ready，事务内复核账号状态。费率及图片工具启用设置保留，兼容的推理设置保留；不兼容时须显式确认重置。无变化、不完整或失效的资料不能通过资料更新接口提交。沿用目录持久化和备份，无 schema 变更。
 
 已启用的对话模型可通过 `PUT /api/models/reasoning` 保存推理设置，请求包含 `model`、`revision`、`allowedReasoningEfforts` 和 `defaultReasoningEffort`。范围用非空、无重复的受支持档位数组，`null` 跟随模型支持的全部档位。默认值可选范围内的档位，`null` 优先沿用模型资料的默认值。若默认值不在收窄后的范围内，取模型资料顺序中的首个允许档位。模型重新启用时保留设置，如新资料不兼容，须明确确认重置。
 
