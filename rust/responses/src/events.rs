@@ -723,6 +723,15 @@ pub fn sanitize_client_output(value: &mut JsonValue) {
     let Some(fields) = value.as_object_mut() else {
         return;
     };
+    // Provider catalog hints refer to an unfiltered directory, not the client's view.
+    if fields.get("type").and_then(JsonValue::as_str) == Some("codex.response.metadata")
+        && let Some(headers) = fields.get_mut("headers").and_then(JsonValue::as_object_mut)
+    {
+        headers.retain(|name, _| {
+            !name.eq_ignore_ascii_case("x-model-etag")
+                && !name.eq_ignore_ascii_case("x-models-etag")
+        });
+    }
     if let Some(response) = fields.get_mut("response") {
         sanitize_client_output(response);
     }

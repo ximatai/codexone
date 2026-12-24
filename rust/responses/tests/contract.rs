@@ -799,3 +799,17 @@ fn nonempty_generated_deltas_survive_stream_aggregation_as_timing_facts_only() {
         assert!(delivery.document.is_none());
     }
 }
+
+#[test]
+fn catalog_hints_are_local_but_turn_state_and_unrelated_metadata_survive() {
+    let mut event = json(
+        r#"{"type":"codex.response.metadata","headers":{"X-Models-ETag":"provider","x-model-etag":"row","x-codex-turn-state":"turn","extra":true},"nested":{"x-model-etag":42}}"#,
+    );
+    sanitize_client_output(&mut event);
+    assert_eq!(
+        event,
+        json(
+            r#"{"type":"codex.response.metadata","headers":{"x-codex-turn-state":"turn","extra":true},"nested":{"x-model-etag":42}}"#
+        )
+    );
+}

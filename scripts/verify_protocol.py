@@ -450,6 +450,7 @@ def verify_model_profiles(binary):
                             assert status == 200 and json.loads(body)["models"][0]["base_instructions"]
                             if supplied == "upstream":
                                 actual = json.loads(body)["models"][0]
+                                assert len(actual.pop("model_etag")) == 64
                                 assert actual.pop("codexone_profile")["source"] == "synthetic"
                                 assert actual == {**upstream, "priority": 0, "input_modalities": ["text"], "prefer_websockets": False}
                         else:

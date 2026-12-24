@@ -114,9 +114,9 @@ impl Session {
         protocol_extensions: Arc<ClientProtocolExtensions>,
         headers: &HeaderMap,
         connection_id: &str,
-    ) -> Result<Self, ResponseError> {
+    ) -> Result<(Self, Option<execution::AuthenticatedKey>), ResponseError> {
         let bearer = headers::values(headers, "authorization");
-        let (authorization, key_id) = match managed {
+        let (authorization, key_id, key) = match managed {
             Some(route) => {
                 let key = execution.authenticate(&bearer).await?;
                 let mut value = headers
@@ -124,12 +124,16 @@ impl Session {
                     .expect("authenticated bearer")
                     .clone();
                 value.set_sensitive(true);
-                (Authorization::Managed(route, value), key.id().to_owned())
+                (
+                    Authorization::Managed(route, value),
+                    key.id().to_owned(),
+                    Some(key),
+                )
             }
             None => {
                 let auth = execution.authenticate_static(&bearer)?;
                 let id = auth.key_id().to_owned();
-                (Authorization::Static(auth), id)
+                (Authorization::Static(auth), id, None)
             }
         };
         let config = images.configuration();
@@ -140,23 +144,26 @@ impl Session {
             &config.models,
             Some(&protocol_extensions),
         )?;
-        Ok(Self {
-            images,
-            connector,
-            execution,
-            authorization,
-            key_id,
-            forwarded,
-            protocol_extensions,
-            client: Client::inspect(headers),
-            request_client: headers::request_client(headers, execution::Transport::Websocket),
-            connection_id: connection_id.to_owned(),
-            trace_ingress: diagnostics::sample_websocket_ingress(),
-            traced_prepare: AtomicBool::new(false),
-            traced_admission: AtomicBool::new(false),
-            first_attempt: OnceLock::new(),
-            previous_turns: Mutex::default(),
-        })
+        Ok((
+            Self {
+                images,
+                connector,
+                execution,
+                authorization,
+                key_id,
+                forwarded,
+                protocol_extensions,
+                client: Client::inspect(headers),
+                request_client: headers::request_client(headers, execution::Transport::Websocket),
+                connection_id: connection_id.to_owned(),
+                trace_ingress: diagnostics::sample_websocket_ingress(),
+                traced_prepare: AtomicBool::new(false),
+                traced_admission: AtomicBool::new(false),
+                first_attempt: OnceLock::new(),
+                previous_turns: Mutex::default(),
+            },
+            key,
+        ))
     }
 
     pub fn trace_ingress(&self) -> bool {

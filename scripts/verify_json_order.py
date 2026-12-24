@@ -174,10 +174,12 @@ def main():
                     root = Path(temporary) / (contract + '-' + transport)
                     root.mkdir(mode=0o700)
                     config = root / 'identity.json'
+                    model = dict(id='synthetic-order', inputMicrosPerMillion=0, outputMicrosPerMillion=0)
+                    if contract == 'codex-subscription':
+                        model['catalog'] = {'baseInstructions': 'Synthetic'}
                     config.write_text(json.dumps(dict(principal='synthetic-order', keyID='synthetic-key',
                         keySHA256=hashlib.sha256(TOKEN.encode()).hexdigest(), namespace='synthetic-order',
-                        identity='synthetic-identity', models=[dict(id='synthetic-order', inputMicrosPerMillion=0,
-                        outputMicrosPerMillion=0)], reservedMicros=1,
+                        identity='synthetic-identity', models=[model], reservedMicros=1,
                         upstreamBaseURL=f'http://127.0.0.1:{server.server_port}/v1',
                         upstreamTransport=transport, upstreamContract=contract)))
                     config.chmod(0o600)
@@ -186,13 +188,24 @@ def main():
                     for restart in range(2):
                         process, ports = start(str(args.binary.resolve()), config, root)
                         try:
+                            connection = http.client.HTTPConnection('127.0.0.1', ports['data'], timeout=8)
+                            connection.request('GET', '/v1/models', headers={'Authorization': 'Bearer ' + TOKEN})
+                            catalog = connection.getresponse()
+                            assert catalog.status == 200
+                            body = catalog.read()
+                            tag = catalog.getheader('etag')
+                            connection.close()
+                            expected_tag = '"' + hashlib.sha256(body).hexdigest() + '"' if contract == 'codex-subscription' else None
+                            assert tag == expected_tag
                             routes = ['json', 'sse', 'compact'] + (['native'] if transport == 'websocket' else [])
                             for route in routes:
                                 for repeat in range(3):
                                     request = {**REQUEST, 'stream': route in ('sse', 'native')}
                                     before = len(server.captured)
                                     if route == 'native':
-                                        with dial(ports['data'], headers=HEADERS) as client:
+                                        handshake = {}
+                                        with dial(ports['data'], headers=HEADERS, response_headers=handshake) as client:
+                                            assert handshake.get('x-models-etag') == tag
                                             send(client, wire({'type': 'response.create', **request}), masked=True)
                                             opcode, body = receive(client)
                                             assert opcode == 1 and body == wire(expected_event), body
@@ -206,7 +219,8 @@ def main():
                                         assert reply_headers.get('openai-model') == (
                                             'synthetic-actual-model'
                                             if transport == 'http' and route != 'compact' else None)
-                                        assert 'x-models-etag' not in reply_headers and 'set-cookie' not in reply_headers
+                                        assert reply_headers.get('x-models-etag') == (tag if route == 'sse' else None)
+                                        assert 'set-cookie' not in reply_headers
                                         if route == 'compact':
                                             assert body == wire(COMPACT), body
                                         elif route == 'sse':

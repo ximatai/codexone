@@ -2,8 +2,63 @@ use bytes::Bytes;
 use codexone_config::{Model, REASONING_EFFORTS, ResponsesConfiguration, UpstreamTransport};
 use codexone_execution::AuthenticatedKey;
 use codexone_responses::ProtocolError;
-use http::Uri;
+use http::{HeaderValue, Uri};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::VecDeque, sync::Mutex};
+
+// Store only validators, never instructions, credentials or catalog bodies.
+// Revisions are local to this DataPlane. A provenance age transition also
+// changes the serialized catalog even when no administrator writes to it.
+#[derive(Default)]
+pub(crate) struct Validators(Mutex<VecDeque<(View, Option<HeaderValue>)>>);
+
+#[derive(PartialEq)]
+struct View {
+    directory: Option<i64>,
+    key: Option<(String, i64)>,
+    stale_count: usize,
+}
+
+impl Validators {
+    pub fn hint(
+        &self,
+        config: &ResponsesConfiguration,
+        snapshot: Option<&crate::model_directory::Snapshot>,
+        key: Option<&AuthenticatedKey>,
+    ) -> Option<HeaderValue> {
+        let active = snapshot.map_or(config.models.as_slice(), |s| &s.active);
+        let now = crate::unix_time();
+        let view = View {
+            directory: snapshot.map(|s| s.revision),
+            key: key.map(|k| (k.id().to_owned(), k.revision())),
+            stale_count: active
+                .iter()
+                .filter_map(|m| m.profile_provenance.as_ref())
+                .filter(|p| p.captured_at_unix_seconds < now - 2_592_000)
+                .count(),
+        };
+        if let Some((_, tag)) = self.0.lock().unwrap().iter().find(|(v, _)| *v == view) {
+            return tag.clone();
+        }
+        let mut doc = document(config, active, &Uri::from_static("/models"), key).ok()?;
+        let tag = doc["models"]
+            .is_array()
+            .then(|| validator(&encode(&mut doc)));
+        let mut entries = self.0.lock().unwrap();
+        if entries.len() >= 32 {
+            entries.pop_front();
+        }
+        entries.push_back((view, tag.clone()));
+        tag
+    }
+}
+
+pub fn validator(body: &[u8]) -> HeaderValue {
+    format!("\"{:x}\"", Sha256::digest(body))
+        .parse()
+        .expect("ASCII catalog digest")
+}
 
 pub fn document(
     config: &ResponsesConfiguration,
@@ -64,8 +119,22 @@ pub fn document(
     Ok(result)
 }
 
-pub fn encode(document: &Value) -> Bytes {
-    Bytes::from(document.to_string())
+pub fn encode(document: &mut Value) -> Bytes {
+    let body = document.to_string();
+    // Optional refresh hints must not push a discoverable catalog over the
+    // CLI limit. Keep every model and its full instructions.
+    if body.len() > AUTOMATIC_LIMIT_BYTES
+        && let Some(rows) = document["models"].as_array_mut()
+    {
+        drop(body);
+        for row in rows {
+            if let Some(fields) = row.as_object_mut() {
+                fields.shift_remove("model_etag");
+            }
+        }
+        return Bytes::from(document.to_string());
+    }
+    Bytes::from(body)
 }
 
 fn visible_models<'a>(
@@ -106,13 +175,30 @@ fn profile(
     let vision = vision_allowed && model.vision_input == Some(true);
     let mut entry = if let Some(profile) = &model.upstream {
         let mut entry = profile.clone();
-        if !vision
-            && let Some(modalities) = entry
-                .get_mut("input_modalities")
-                .and_then(Value::as_array_mut)
-        {
-            modalities.retain(|modality| modality != "image");
+        // Missing modalities default to text AND image in the CLI. Never
+        // advertise a capability that admission would reject.
+        let mut modalities = Vec::new();
+        if let Some(items) = entry["input_modalities"].as_array() {
+            for item in items.iter().filter_map(Value::as_str) {
+                let kind = item
+                    .trim()
+                    .split('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if (matches!(kind.as_str(), "text" | "audio") || (vision && kind == "image"))
+                    && !modalities.contains(&kind)
+                {
+                    modalities.push(kind);
+                }
+            }
+        } else {
+            modalities.push("text".to_string());
+            if vision {
+                modalities.push("image".to_string());
+            }
         }
+        entry["input_modalities"] = json!(modalities);
         if transport != UpstreamTransport::WebSocket {
             entry["prefer_websockets"] = json!(false);
         }
@@ -203,6 +289,9 @@ fn profile(
             "stale": provenance.captured_at_unix_seconds < crate::unix_time() - 2_592_000,
         });
     }
+    // An upstream tag cannot describe a locally filtered model.
+    entry.as_object_mut()?.shift_remove("model_etag");
+    entry["model_etag"] = json!(format!("{:x}", Sha256::digest(entry.to_string())));
     Some(entry)
 }
 
@@ -213,9 +302,11 @@ pub(crate) fn compatibility(
 ) -> Result<Value, ProtocolError> {
     // The plain request yields the exact same body for complete catalogs and
     // lets us identify incomplete profiles without treating the 503 as a body.
-    let document = document(config, active, &Uri::from_static("/models"), Some(key))?;
+    let mut document = document(config, active, &Uri::from_static("/models"), Some(key))?;
+    let size = document["models"]
+        .is_array()
+        .then(|| encode(&mut document).len());
     let profiles = document["models"].as_array();
-    let size = profiles.map(|_| encode(&document).len());
     let visible = visible_models(active, Some(key));
     let models: Vec<_> = visible
         .enumerate()
@@ -309,14 +400,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn model_tag_tracks_visible_modalities_without_changing_the_source() {
+        let mut model: Model = serde_json::from_value(json!({
+            "id": "synthetic", "inputMicrosPerMillion": 0, "outputMicrosPerMillion": 0,
+            "visionInput": true, "upstream": {"model_etag":"provider","base_instructions":"Synthetic"}
+        })).unwrap();
+        let row = |model: &Model, vision| {
+            profile(0, model, vision, UpstreamTransport::Http, None).unwrap()
+        };
+        let text = row(&model, false);
+        let image = row(&model, true);
+        assert_eq!(text["input_modalities"], json!(["text"]));
+        assert_eq!(image["input_modalities"], json!(["text", "image"]));
+        assert_ne!(text["model_etag"], image["model_etag"]);
+        let raw = model.upstream.as_mut().unwrap();
+        assert_eq!(raw["model_etag"], "provider");
+        raw["model_etag"] = json!("another-provider");
+        raw["input_modalities"] = json!(["text/plain", "image/png", "image", "video/mp4"]);
+        assert_eq!(row(&model, false), text);
+        assert_eq!(row(&model, true), image);
+        model.vision_input = Some(false);
+        assert_eq!(row(&model, true), text);
+    }
+
+    #[test]
     fn automatic_limit_counts_actual_json_bytes_and_warns_in_advance() {
         let mut document = json!({"models":[{"base_instructions":"汉\n"}]});
-        let fixed = encode(&document).len();
+        let fixed = encode(&mut document).len();
         document["models"][0]["base_instructions"] =
             json!(format!("汉\n{}", "a".repeat(AUTOMATIC_LIMIT_BYTES - fixed)));
-        assert_eq!(encode(&document).len(), AUTOMATIC_LIMIT_BYTES);
-        assert_eq!(size_status(encode(&document).len()), "near_limit");
-        assert_eq!(size_status(encode(&document).len() + 1), "over_limit");
+        document["models"][0]["model_etag"] = json!("optional");
+        assert_eq!(encode(&mut document).len(), AUTOMATIC_LIMIT_BYTES);
+        assert!(document["models"][0].get("model_etag").is_none());
+        assert_eq!(size_status(encode(&mut document).len()), "near_limit");
+        assert_eq!(size_status(encode(&mut document).len() + 1), "over_limit");
         assert_eq!(
             size_status(AUTOMATIC_LIMIT_BYTES * 9 / 10 - 1),
             "within_limit"

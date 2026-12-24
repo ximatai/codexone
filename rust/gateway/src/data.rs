@@ -31,6 +31,7 @@ use crate::{
 };
 
 pub struct DataPlane {
+    validators: catalog::Validators,
     images: Arc<NativeImages>,
     generation_url: Uri,
     compact_url: Uri,
@@ -143,6 +144,7 @@ impl DataPlane {
             Duration::from_secs(configuration.request_body_total_timeout_seconds),
         );
         Ok(Self {
+            validators: catalog::Validators::default(),
             images: Arc::new(NativeImages::new(
                 configuration,
                 base.parse().map_err(|_| ())?,
@@ -233,7 +235,7 @@ impl DataPlane {
             if let Some(connector) = &self.websocket
                 && let Some(mut response) = codexone_websocket::upgrade_response(&request, true)?
             {
-                let session = ws::Session::new(
+                let (session, key) = ws::Session::new(
                     self.images.clone(),
                     connector.clone(),
                     execution.clone(),
@@ -243,6 +245,13 @@ impl DataPlane {
                     &request_id,
                 )
                 .await?;
+                let snapshot = self.managed.as_deref().and_then(ManagedRoute::snapshot);
+                if let Some(tag) =
+                    self.validators
+                        .hint(self.configuration(), snapshot.as_deref(), key.as_ref())
+                {
+                    response.headers_mut().insert("x-models-etag", tag);
+                }
                 let sampled = session.trace_ingress();
                 let upgrade = ws::Upgrade::new(
                     hyper::upgrade::on(&mut request),
@@ -347,19 +356,18 @@ impl DataPlane {
                 models,
                 None,
             )?;
-            let document = catalog::document(
+            let mut document = catalog::document(
                 configuration,
                 models,
                 incoming.uri(),
                 authorization.as_ref(),
             )?;
-            return Ok(reply::json(
-                StatusCode::OK,
-                catalog::encode(&document),
-                HeaderMap::new(),
-                request_id,
-                None,
-            ));
+            let body = catalog::encode(&mut document);
+            let mut headers = HeaderMap::new();
+            if document.get("models").is_some() {
+                headers.insert(header::ETAG, catalog::validator(&body));
+            }
+            return Ok(reply::json(StatusCode::OK, body, headers, request_id, None));
         }
         if endpoint == "/models" || incoming.method() != Method::POST {
             return Err(ProtocolError::new(405, "method_not_allowed").into());
@@ -603,6 +611,20 @@ impl DataPlane {
         } else {
             None
         };
+        let hint = if client_sse && !stream_compaction {
+            self.validators
+                .hint(configuration, snapshot.as_deref(), authorization.as_ref())
+        } else {
+            None
+        };
+        let with_hint = |mut reply: Reply| {
+            if reply.status().is_success()
+                && let Some(tag) = hint
+            {
+                reply.headers_mut().insert("x-models-etag", tag);
+            }
+            reply
+        };
         let (mut lease, provider) =
             if let (Some(managed), Some(key)) = (&self.managed, authorization) {
                 let key_id = key.id().to_owned();
@@ -668,7 +690,7 @@ impl DataPlane {
             )
             .await
             {
-                ws::BridgeResult::Reply(reply) => return Ok(reply),
+                ws::BridgeResult::Reply(reply) => return Ok(with_hint(reply)),
                 ws::BridgeResult::Fallback(admitted, permit) => {
                     lease = *admitted;
                     lease.note_http_fallback();
@@ -775,24 +797,26 @@ impl DataPlane {
         let exchange = self
             .uploads
             .send(&self.upstream, outbound, options, zstd_minimum);
-        Ok(response::forward(
-            exchange,
-            Transfer {
-                compact,
-                client_sse,
-                upstream_sse,
-                size_fallback: self.websocket.is_some() && !compact,
-                protocol_extensions: Some(self.protocol_extensions.clone()),
-                usage,
-                began,
-            },
-            lease,
-            provider,
-            request_id.to_owned(),
-            pending,
-            body_permit,
-        )
-        .await)
+        Ok(with_hint(
+            response::forward(
+                exchange,
+                Transfer {
+                    compact,
+                    client_sse,
+                    upstream_sse,
+                    size_fallback: self.websocket.is_some() && !compact,
+                    protocol_extensions: Some(self.protocol_extensions.clone()),
+                    usage,
+                    began,
+                },
+                lease,
+                provider,
+                request_id.to_owned(),
+                pending,
+                body_permit,
+            )
+            .await,
+        ))
     }
 }
 
