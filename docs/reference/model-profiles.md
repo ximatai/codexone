@@ -17,7 +17,7 @@
     "id": "synthetic-text",
     "upstream": {
       "slug": "synthetic-text",
-      "base_instructions": "Synthetic guidance",
+      "model_messages": {"instructions_template": "Synthetic guidance"},
       "input_modalities": ["text", "image"],
       "prefer_websockets": true,
       "unknown_member": {"nested": true}
@@ -30,7 +30,11 @@ source/revision/clientVersions是1—64字符的ASCII标签（字母、数字、
 
 只有部署models已明确选择的模型会导入profile；缺对应模型拒绝新启动，不新增路由、价格、视觉/生成权限或宿主映射。可显式提供内联catalog作**整体覆盖**，须有完整非空baseInstructions，不把指导和其他字段逐项混合；有效元数据及来源摘要参与策略版本，价格版本保持独立。contextWindow与maxContextWindow分别表达默认与最大上下文（最大2000000），不扩大网络正文、输入项和本地容量限制；提供者声明也不证明真实能力。
 
-`upstream` 必须为 JSON 对象，含非空字符串 `base_instructions`；`slug` 若存在须等于条目 id。每个 upstream 序列化后最多256 KiB。它与旧 `catalog` 互斥；catalog 保留为兼容合成路径（baseInstructions 最多32 KiB）。内联 catalog 整体覆盖 upstream 后也使用旧合成路径。upstream 的任意未知嵌套成员保留；输出仅覆盖 slug、priority，无视觉权限时移除 input_modalities 中的 image，未启用原生 websocket 时设置 prefer_websockets=false，并附加来源信息。内容和快照哈希进入策略版本，计价版本不变。
+`upstream` 使用 `model_messages.instructions_template`。新模板缺失或为 null 时，兼容旧字段 `base_instructions`。不要用空字符串占位。若两者并存，应检查内容是否一致，避免不同版本的客户端采用不同指导。slug 若存在须等于条目 id。每个 upstream 序列化后最多 256 KiB，与旧 catalog 互斥。内联 catalog 仍整体覆盖快照，baseInstructions 最多 32 KiB。
+
+原始资料不改写。网关按 Key 和模型权限生成客户端目录，明确列出允许的输入类型。完整目录提供本地版本标识，支持该提示的客户端可在版本变化后重新读取目录。原生 WebSocket 在握手时接收提示，长期连接需要重新连接才能收到新版本。详见[受控模型目录](specs/protocol.md#p16受控模型目录)。
+
+**回退提醒**　旧版本要求 base_instructions。导入或启用仅含新模板的模型前请备份。降级时须恢复兼容的私有配置、模型目录和历史记录，包括停用模型。仅停用模型不能恢复旧版本兼容性。
 
 离线导入管理员已保存的提供者目录（对象含 models 数组，每项有唯一 slug）：
 
