@@ -240,3 +240,27 @@ it("hides the anomaly panel in privacy mode and starts fresh after leaving it", 
     screen.getByRole("region", { name: "Key 异常提醒" }),
   ).toHaveTextContent("正在积累本页观测");
 });
+
+it("does not escalate short, unobserved or paused waits", async () => {
+  vi.mocked(management.fetchSession).mockResolvedValue({
+    csrf: "synthetic-csrf",
+  });
+  vi.mocked(api.fetchDaily).mockResolvedValue(dailyReport([]));
+  vi.mocked(api.fetchKeySummary).mockResolvedValue(keyReport([]));
+  vi.mocked(api.fetchInFlight).mockResolvedValue(
+    [5, null, 31].map((elapsedSeconds, i) => ({
+      id: "synthetic-" + i,
+      keyID: "key-" + i,
+      displayName: "合成客户端 " + i,
+      accountID: null,
+      mode: "generation",
+      elapsedSeconds,
+      hasFirstEvent: false,
+    })),
+  );
+  renderPrivate(
+    <ActivityOverview refresh={{ active: false, interval: false }} />,
+  );
+  expect(await screen.findAllByText("等待响应")).toHaveLength(3);
+  expect(screen.queryByRole("img", { name: "等待较久" })).toBeNull();
+});

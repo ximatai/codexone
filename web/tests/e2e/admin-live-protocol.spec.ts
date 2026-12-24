@@ -475,6 +475,7 @@ test("a new server epoch replaces the in-flight snapshot", async ({
   ).toHaveCount(1);
   const todayBounds = (await todayTrend.boundingBox())!;
   expect(todayBounds.x + todayBounds.width).toBeLessThanOrEqual(320);
+  await todayTrend.scrollIntoViewIfNeeded();
   const [beforeGap, afterGap] = await todayTrend
     .locator('circle.recharts-dot[r="2"]')
     .evaluateAll((dots) =>

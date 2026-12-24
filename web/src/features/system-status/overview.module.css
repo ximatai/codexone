@@ -1,6 +1,11 @@
 .overview {
+  --app-chart-brand: light-dark(var(--mantine-color-brand-5), #85aff7);
+  --app-chart-brand-strong: light-dark(var(--app-accent), #85aff7);
   --overview-gap: 16px;
   --overview-card-height: 200px;
+  --mantine-color-teal-6: light-dark(#148278, #52bcaa);
+  --mantine-color-grape-6: light-dark(#905dbb, #ad93dc);
+  --mantine-color-orange-6: light-dark(#c38234, #e4ae72);
 }
 .connectionNotice {
   min-width: 0;
@@ -188,12 +193,22 @@
   container-type: inline-size;
 }
 
+.metricCard:last-child .metricIcon {
+  color: var(--app-chart-brand);
+  background: color-mix(in srgb, var(--app-chart-brand) 13%, transparent);
+}
+.metricCard:last-child {
+  --app-chart-brand: light-dark(#b56525, #deab78);
+}
+.sparkline {
+  margin-block-start: 10px;
+}
 .metricRow {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 4px;
-  margin-block-start: var(--mantine-spacing-xs);
+  margin-block-start: 14px;
 }
 
 .metricNote {
@@ -260,23 +275,31 @@
   min-width: 0;
   overflow-wrap: anywhere;
   min-block-size: 6rem;
+  grid-template-columns: minmax(0, 1fr);
+  background: light-dark(var(--mantine-color-gray-0), #262a30);
   display: grid;
   gap: 6px;
+}
+.requestCard > div,
+.requestCard > div > :first-child {
+  min-width: 0;
+}
+.requestCard svg {
+  flex-shrink: 0;
 }
 .requestEffort {
   flex-shrink: 0;
   max-inline-size: 45%;
 }
 .requestFooter {
-  border-block-start: 1px solid var(--mantine-color-default-border);
-  padding-block-start: 6px;
+  padding-block-start: 4px;
 }
 .requestDuration,
 .requestElapsed {
   flex-shrink: 0;
 }
 .requestDuration {
-  inline-size: 5em;
+  white-space: nowrap;
   text-align: end;
 }
 .requestEmpty {
@@ -570,23 +593,178 @@
   fill-opacity: 0.16;
 }
 
-.summaryEvents {
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
+.summary {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.65vw, 28px);
+  padding-inline-start: 20px;
+  border-inline-start: 1px solid var(--mantine-color-default-border);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.summaryGrid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+.ready {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ready::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mantine-color-dimmed);
+}
+.ready[data-ready="true"]::before {
+  background: var(--mantine-color-teal-6);
+}
+.ready[data-ready="false"]::before {
+  background: var(--mantine-color-red-6);
+}
+.stat {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+.statLabel {
+  color: var(--mantine-color-dimmed);
+}
+.stat strong {
+  font-weight: 500;
+}
+a.stat:hover {
+  text-decoration: underline;
+}
+.detailsButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
+  gap: 4px;
+  min-width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font: inherit;
+  border: 0;
+  color: var(--mantine-color-dimmed);
+  background: transparent;
+  cursor: pointer;
+}
+.detailsButton:hover {
+  background: var(--app-subtle-surface);
+}
+.detailsButton[data-alert] {
+  background: var(--mantine-color-orange-light);
+  color: var(--mantine-color-orange-light-color);
+  font-weight: 600;
+}
+.alertText {
+  margin-inline-start: 3px;
+}
+@media (max-width: 1199px) {
+  .alertText {
+    display: none;
+  }
 }
 @media (max-width: 1099px) {
-  .summaryGrid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .summary {
+    height: 44px;
+    padding: 0;
+    border: 0;
+    justify-content: center;
+    gap: 2vw;
+  }
+  .detailsButton {
+    min-width: 44px;
   }
 }
-@media (max-width: 560px) {
-  .summaryGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 740px) {
+  .summary {
+    justify-content: space-between;
+    gap: 4px;
   }
+  .stat:nth-child(n + 4) {
+    display: none;
+  }
+}
+@media (max-width: 479px) {
+  .summary {
+    font-size: 12px;
+  }
+  .stat {
+    gap: 4px;
+  }
+}
+.accountHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.accountHeading a {
+  min-width: 0;
+}
+.concurrency {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.elapsed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.elapsed[data-slow] {
+  color: var(--mantine-color-orange-light-color);
+  font-weight: 600;
+}
+.keyDetails {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--overview-gap);
+  min-width: 0;
+}
+@media (max-width: 991px) {
+  .content .main {
+    display: contents;
+  }
+  .content .keyDetails {
+    order: 1;
+  }
+}
+
+.statusDetails {
+  max-height: calc(100dvh - 132px);
+  overflow-y: auto;
+}
+@container (width < 180px) {
+  .sparkline {
+    margin-block-start: 0;
+  }
+}
+@media (max-width: 359px) {
+  .metricCard .metricIcon {
+    width: 24px;
+    min-width: 24px;
+    height: 24px;
+  }
+  .metricCard .metricIcon svg {
+    width: 16px;
+  }
+  .metricCard .metricHeader {
+    gap: 4px;
+  }
+}
+.overview .quotaWindows {
+  --mantine-color-green-filled: light-dark(#218367, #52bc9f);
+}
+.overview :global(.mantine-Paper-root) {
+  border-radius: 12px;
+}
+.outputRatePlot :global(.recharts-cartesian-grid) line {
+  stroke-dasharray: 3 4;
+  opacity: 0.65;
 }

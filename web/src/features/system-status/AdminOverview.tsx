@@ -240,6 +240,12 @@ export function AdminOverview() {
                 )}
                 <Stack gap="md">
                   {accounts.data?.map((account) => {
+                    const capacity =
+                      headroom.isError || accounts.isError
+                        ? undefined
+                        : headroom.data?.accounts.find(
+                            (item) => item.id === account.id,
+                          );
                     const quota = account.observability?.quota;
                     const base = quota?.limits.find(
                       (limit) => limit.id === "codex",
@@ -274,7 +280,7 @@ export function AdminOverview() {
                         key={account.id}
                         className="wrap-anywhere"
                       >
-                        <div>
+                        <div className={styles.accountHeading}>
                           <Anchor
                             component={Link}
                             to={`/?account=${encodeURIComponent(account.id)}`}
@@ -283,6 +289,18 @@ export function AdminOverview() {
                               {accountName(account.id, [], account.displayName)}
                             </PrivateName>
                           </Anchor>
+                          {capacity && (
+                            <Text
+                              size="xs"
+                              c="dimmed"
+                              className={styles.concurrency}
+                            >
+                              并发 {capacity.current}
+                              {capacity.blocking && capacity.limit > 0
+                                ? " / " + capacity.limit
+                                : ""}
+                            </Text>
+                          )}
                         </div>
                         {accountStatus && (
                           <Text

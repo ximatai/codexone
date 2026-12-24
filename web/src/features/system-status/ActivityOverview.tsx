@@ -24,7 +24,7 @@ import {
 } from "@mantine/core";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { IconBolt } from "@tabler/icons-react";
+import { IconBolt, IconClockExclamation } from "@tabler/icons-react";
 import { isFastTier } from "../../shared/service-tier";
 import { ErrorState } from "../../shared/ui/States";
 import styles from "./overview.module.css";
@@ -111,11 +111,13 @@ const outputRateFormat = new Intl.NumberFormat("zh-CN", {
 function Elapsed({
   seconds,
   sampledAt,
-  running = true,
+  running,
+  waiting,
 }: {
   seconds: number | null | undefined;
   sampledAt: number;
-  running?: boolean;
+  running: boolean;
+  waiting: boolean;
 }) {
   const [basis, setBasis] = useState(() => ({
     sampledAt,
@@ -134,14 +136,21 @@ function Elapsed({
   const duration =
     seconds == null
       ? null
-      : String(
-          Math.floor(
-            seconds + (running ? Math.max(0, now - basis.at) / 1000 : 0),
-          ),
+      : Math.floor(
+          seconds + (running ? Math.max(0, now - basis.at) / 1000 : 0),
         );
+  // Elapsed time includes upload. This is a visual hint, not a provider deadline.
+  const slow = waiting && running && duration != null && duration >= 30;
   return (
-    <span key={duration?.length} style={{ fontVariantNumeric: "tabular-nums" }}>
-      {duration === null ? "耗时未知" : `${duration} 秒`}
+    <span
+      className={styles.elapsed}
+      data-slow={slow || undefined}
+      title={slow ? "等待首事件已达 30 秒（含上传）" : undefined}
+    >
+      {slow && (
+        <IconClockExclamation size={14} role="img" aria-label="等待较久" />
+      )}
+      {duration === null ? "耗时未知" : duration + " 秒"}
     </span>
   );
 }
@@ -465,6 +474,7 @@ export function ActivityOverview({
                         </Text>
                         <Text size="xs" className={styles.requestDuration}>
                           <Elapsed
+                            waiting={row.hasFirstEvent === false}
                             seconds={row.elapsedSeconds}
                             sampledAt={flight.dataUpdatedAt}
                             running={
@@ -555,67 +565,72 @@ export function ActivityOverview({
                 })}
             </div>
           </Paper>
-          <KeyResults
-            query={keySummary}
-            oldWindow={oldWindow}
-            fastMode={{
-              disabled:
-                keysLocked || fastMode.busy || keySummary.isError || oldWindow,
-              reconcile:
-                keysLocked && !fastMode.busy
-                  ? async () => {
-                      if (await refreshKeys()) owner.lock("keys", false);
-                    }
-                  : undefined,
-              change: (keyID, revision, enabled) => {
-                void fastMode.run(
-                  async (csrf, signal) => {
-                    const updated = await setFastMode(
-                      { id: keyID, revision },
-                      enabled,
-                      csrf,
-                      signal,
-                    );
-                    if (signal.aborted) return;
-                    await queryClient.cancelQueries({
-                      queryKey: overviewKeys,
-                      exact: true,
-                    });
-                    if (signal.aborted) return;
-                    queryClient.setQueryData<KeySummaryReport>(
-                      overviewKeys,
-                      (report) =>
-                        report && {
-                          ...report,
-                          keys: report.keys.map((row) =>
-                            row.keyID === updated.id
-                              ? {
-                                  ...row,
-                                  revision: updated.revision,
-                                  fastMode: updated.fastMode,
-                                }
-                              : row,
-                          ),
-                        },
-                    );
-                  },
-                  enabled ? "Fast 已开启。" : "Fast 已关闭。",
-                );
-              },
-            }}
-          />
-          {!masked &&
-            control.active &&
-            keyReport &&
-            !oldWindow &&
-            !keySummary.isError && (
-              <KeyAnomalyReminders
-                key={keyReport.startUnixSeconds}
-                report={keyReport}
-                sampledAt={keySummary.dataUpdatedAt / 1000}
-                now={Date.now() / 1000}
-              />
-            )}
+          <div className={styles.keyDetails}>
+            <KeyResults
+              query={keySummary}
+              oldWindow={oldWindow}
+              fastMode={{
+                disabled:
+                  keysLocked ||
+                  fastMode.busy ||
+                  keySummary.isError ||
+                  oldWindow,
+                reconcile:
+                  keysLocked && !fastMode.busy
+                    ? async () => {
+                        if (await refreshKeys()) owner.lock("keys", false);
+                      }
+                    : undefined,
+                change: (keyID, revision, enabled) => {
+                  void fastMode.run(
+                    async (csrf, signal) => {
+                      const updated = await setFastMode(
+                        { id: keyID, revision },
+                        enabled,
+                        csrf,
+                        signal,
+                      );
+                      if (signal.aborted) return;
+                      await queryClient.cancelQueries({
+                        queryKey: overviewKeys,
+                        exact: true,
+                      });
+                      if (signal.aborted) return;
+                      queryClient.setQueryData<KeySummaryReport>(
+                        overviewKeys,
+                        (report) =>
+                          report && {
+                            ...report,
+                            keys: report.keys.map((row) =>
+                              row.keyID === updated.id
+                                ? {
+                                    ...row,
+                                    revision: updated.revision,
+                                    fastMode: updated.fastMode,
+                                  }
+                                : row,
+                            ),
+                          },
+                      );
+                    },
+                    enabled ? "Fast 已开启。" : "Fast 已关闭。",
+                  );
+                },
+              }}
+            />
+            {!masked &&
+              control.active &&
+              keyReport &&
+              !oldWindow &&
+              !keySummary.isError && (
+                <KeyAnomalyReminders
+                  key={keyReport.startUnixSeconds}
+                  report={keyReport}
+                  sampledAt={keySummary.dataUpdatedAt / 1000}
+                  now={Date.now() / 1000}
+                />
+              )}
+          </div>
         </Stack>
         {sidebar && (
           <aside className={styles.sidebar} aria-label="订阅额度与系统状态">

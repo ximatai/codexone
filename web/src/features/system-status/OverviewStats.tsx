@@ -97,15 +97,21 @@ function Sparkline({
             );
           },
         }}
-        withDots={false}
+        withDots
         withLegend={false}
         gridAxis="none"
         connectNulls={false}
-        fillOpacity={0.2}
+        fillOpacity={0.22}
         areaProps={{
           isAnimationActive: motion,
           animationDuration: 250,
           activeDot: false,
+          dot: ({ index, cx, cy, stroke }) =>
+            index === values.length - 1 && values[index] != null ? (
+              <Dot key={index} cx={cx} cy={cy} r={2.5} fill={stroke} />
+            ) : (
+              <g key={index} />
+            ),
         }}
         curveType="monotone"
       />
@@ -426,7 +432,7 @@ export function OverviewStats({
                   variant="light"
                   size={40}
                   radius="xl"
-                  color={index === 3 ? "red" : "brand"}
+                  color={index === 3 ? "orange" : "brand"}
                 >
                   {index === 0 ? (
                     <IconSend size={22} />
@@ -456,7 +462,7 @@ export function OverviewStats({
                 <Text
                   className={styles.metricValue}
                   size="28px"
-                  fw={700}
+                  fw={600}
                   lh={1.2}
                   title={card.exact}
                   tabIndex={card.exact ? 0 : undefined}
