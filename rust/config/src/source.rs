@@ -175,6 +175,14 @@ impl ModelReasoningSettings {
 }
 
 impl Model {
+    /// Loading a legacy record does not make its template suitable for discovery.
+    pub fn has_usable_instructions(&self) -> bool {
+        match &self.upstream {
+            Some(profile) => valid_instructions(profile),
+            None => has_instructions(self.catalog.as_ref()),
+        }
+    }
+
     pub fn supported_reasoning_efforts(&self) -> Vec<&str> {
         let supported = self
             .catalog
@@ -629,7 +637,10 @@ fn valid_model_profile(id: &str, catalog: Option<&Catalog>, upstream: Option<&Va
         Some(upstream) => {
             catalog.is_none()
                 && upstream.is_object()
-                && valid_instructions(upstream)
+                // Old snapshots and persisted directories (including retired rows)
+                // required only base_instructions. Keep them loadable on upgrade.
+                && (valid_instructions(upstream)
+                    || upstream["base_instructions"].as_str().is_some_and(|s| !trim(s).is_empty()))
                 && upstream.get("slug").is_none_or(|value| {
                     value
                         .as_str()

@@ -113,6 +113,8 @@ Responses Lite允许在input原位置使用additional_tools包，包与其中工
 
 受信私有快照条目可提供 `upstream` JSON 对象，与 `catalog` 互斥。模型发现、离线导入与快照读取优先检查 `model_messages.instructions_template`，仅在缺失或为 null 时使用 `base_instructions`。有效指令须为非空、非全空白字符串。非 null 的 model_messages 须为对象，非 null 的旧字段须为字符串。若存在 slug 必须等于配置模型 ID。单条序列化上限 256 KiB，快照文件上限 4 MiB。原始资料和未知嵌套成员保留，两种指令不互相复制。
 
+为兼容旧版本，加载私有快照和持久目录（含停用项）时，旧指令有效但新模板无效的资料仍允许启动。该资料视为不完整。若在可见范围内，普通模型列表仍可用，显式请求 Codex 目录返回 503。离线导入、新候选启用和资料更新均拒绝此类混合输入。
+
 目录输出按配置覆盖 slug 和 priority，按模型与 Key 的有效权限调整档位和视觉输入。缺失输入类型时显式列出 text，双方都允许视觉输入时才包含 image。已有数组只输出 CLI 识别的 text、image、audio，按类别归一 MIME 名称并去重。发现环节仍仅凭明确的 image 声明识别视觉许可，MIME 别名不扩大授权。非 WebSocket 传输设置 prefer_websockets=false。快照来源沿用 codexone_profile。
 
 完整目录的每个 Codex 条目以最终可见字段（排除 model_etag 自身）的 SHA-256 生成本地 `model_etag`。若加入单行标识后目录超过 1 MiB，则省略全部单行标识，保留模型及完整指令。两个 GET 入口以完整响应字节的 SHA-256 生成带引号的 `ETag`，保留 no-store 和完整响应语义。成功的普通生成 SSE（含 HTTP→WS 桥接）和原生 WS 握手以 `x-models-etag` 提示相同版本。已建立的 WS 不主动广播目录变化。目录不完整时无标识或提示。不采用上游同名版本，移除 `codex.response.metadata` 的 headers 中的 `x-models-etag` 与 `x-model-etag`，保留轮次状态和其他成员。数据面按目录修订、Key 标识与修订、过期快照数量缓存最多 32 条提示，先进先出，随数据面释放。刷新提示不参与授权和计费。

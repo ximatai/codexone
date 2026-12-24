@@ -172,6 +172,9 @@ fn profile(
     transport: UpstreamTransport,
     key_range: Option<&[String]>,
 ) -> Option<Value> {
+    if !model.has_usable_instructions() {
+        return None;
+    }
     let vision = vision_allowed && model.vision_input == Some(true);
     let mut entry = if let Some(profile) = &model.upstream {
         let mut entry = profile.clone();
@@ -312,17 +315,14 @@ pub(crate) fn compatibility(
         .enumerate()
         .map(|(index, model)| {
             let entry = profiles.and_then(|profiles| profiles.get(index));
-            let complete = model.upstream.is_some()
-                || model
-                    .catalog
-                    .as_ref()
-                    .is_some_and(|catalog| catalog.base_instructions.is_some());
-            let source = match (model.profile_provenance.as_ref(), model.upstream.is_some(), complete) {
-                (Some(info), _, _) if info.overridden => "inline_override",
-                (Some(_), _, _) => "snapshot",
-                (None, true, _) => "discovery",
-                (None, false, true) => "inline",
-                _ => "missing",
+            let source = if !model.has_usable_instructions() {
+                "missing"
+            } else if let Some(info) = &model.profile_provenance {
+                if info.overridden { "inline_override" } else { "snapshot" }
+            } else if model.upstream.is_some() {
+                "discovery"
+            } else {
+                "inline"
             };
             let raw_default = entry.and_then(|entry| entry.get("default_reasoning_level"));
             let default = raw_default

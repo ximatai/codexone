@@ -2278,6 +2278,16 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     assert_eq!(found["candidates"][0]["state"], "candidate");
     assert_eq!(found["candidates"][1]["state"], "incomplete");
     assert_eq!(found["candidates"].as_array().unwrap().len(), 2);
+    let (status, _) = manage(
+        "PUT",
+        "/api/models",
+        Some(json!({
+            "revision": 0, "model": "synth-incomplete", "enabled": true,
+            "candidateRevision": found["candidateRevision"],
+            "inputMicrosPerMillion": 1, "outputMicrosPerMillion": 1,
+        })),
+    );
+    assert_eq!(status, 400);
     let (status, enabled) = manage(
         "PUT",
         "/api/models",
@@ -2934,7 +2944,7 @@ fn serve_directory(
               "model_messages": {"instructions_template":"Synthetic provider guidance","persistent_instructions":"Synthetic guidance",
                 "persistent_turn_budget":{"instructions":"Synthetic","deadline_template":"{{ deadline }}","budget_seconds":900,"refresh_interval_seconds":60}},
               "supported_reasoning_levels": levels, "default_reasoning_level": "low"},
-            {"slug":"synth-incomplete"}, {"slug":"synth-hidden","visibility":"hide"}
+            {"slug":"synth-incomplete", "base_instructions":"Legacy", "model_messages":{"instructions_template":" "}}, {"slug":"synth-hidden","visibility":"hide"}
         ]});
         write_response(&mut socket, "200 OK", "application/json", &body.to_string());
     } else if head.starts_with("POST /backend-api/codex/responses ") {

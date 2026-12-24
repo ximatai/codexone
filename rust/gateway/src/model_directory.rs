@@ -588,7 +588,9 @@ impl Directory {
                     return None;
                 }
                 let model = from_candidate(id, entry, 0, 0);
-                let state = if valid_models(std::slice::from_ref(&model)) {
+                let state = if model.has_usable_instructions()
+                    && valid_models(std::slice::from_ref(&model))
+                {
                     "candidate"
                 } else {
                     "incomplete"
@@ -1019,6 +1021,9 @@ fn change_enabled(
 
         from_candidate(id, entry, input, output)
     };
+    if discovery.is_some() && !model.has_usable_instructions() {
+        return Err(Error::InvalidCommand);
+    }
     if body.contains_key("allowedReasoningEfforts") || body.contains_key("defaultReasoningEffort") {
         model.reasoning_settings = settings(body, &model)?;
     }
@@ -1026,10 +1031,38 @@ fn change_enabled(
     Ok(discovery.map(|entry| (entry.account.clone(), entry.account_revision)))
 }
 
+// The provider's row validator is replaced on output. A rotation on its own
+// should not prompt an administrator to accept an otherwise identical profile.
+fn same_profile(saved: &Value, candidate: &Value) -> bool {
+    let (Some(a), Some(b)) = (saved.as_object(), candidate.as_object()) else {
+        return false;
+    };
+    a.len() - usize::from(a.contains_key("model_etag"))
+        == b.len() - usize::from(b.contains_key("model_etag"))
+        && a.iter()
+            .all(|(name, value)| name == "model_etag" || b.get(name) == Some(value))
+}
+
+#[test]
+fn only_the_provider_row_validator_is_ignored_on_refresh() {
+    let saved = json!({"slug":"test", "model_etag":"old", "extra":{"model_etag":"nested"}});
+    let mut candidate = json!({"extra":{"model_etag":"nested"}, "slug":"test"});
+    assert!(same_profile(&saved, &candidate));
+    candidate["model_etag"] = json!("new");
+    assert!(same_profile(&saved, &candidate));
+    candidate["extra"]["model_etag"] = json!("changed");
+    assert!(!same_profile(&saved, &candidate));
+    assert!(!same_profile(&saved, &json!({"slug":"test"})));
+}
+
 fn refreshed_profile(old: &Model, discovery: Option<&Discovery>, now: i64) -> Option<Model> {
     let discovery = discovery.filter(|entry| entry.fresh(now))?;
     let entry = discovery.entry(&old.id)?;
-    if old.upstream.as_ref() == Some(entry) {
+    if old
+        .upstream
+        .as_ref()
+        .is_some_and(|saved| same_profile(saved, entry))
+    {
         return None;
     }
     let mut model = from_candidate(
@@ -1039,7 +1072,7 @@ fn refreshed_profile(old: &Model, discovery: Option<&Discovery>, now: i64) -> Op
         old.output_micros_per_million,
     );
     model.image_generation = old.image_generation;
-    if !valid_models(std::slice::from_ref(&model)) {
+    if !model.has_usable_instructions() || !valid_models(std::slice::from_ref(&model)) {
         return None;
     }
     model.reasoning_settings = old.reasoning_settings.clone();
