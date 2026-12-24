@@ -179,6 +179,8 @@
 }
 
 .keyIdentity {
+  /* Reserve the badge height so live activity never moves the Fast switch. */
+  min-block-size: 1.25rem;
   max-inline-size: 100%;
 }
 .keyTokenLine {
