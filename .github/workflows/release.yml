@@ -9,6 +9,10 @@ on:
         required: true
         default: main
         type: string
+      test_upgrade_from:
+        description: 'Optional exact stable version for a dry-run upgrade and rollback, without v'
+        required: false
+        type: string
       build_cache:
         description: 'Reuse optimized build layers (disable for a cold-build measurement)'
         default: true
@@ -277,6 +281,11 @@ jobs:
       - name: Verify actual private installation
         if: matrix.suite == 'installation'
         run: python3 scripts/verify_installation.py --image "$(cat artifacts/image-id.txt)"
+      - name: Verify declared upgrade and same-volume rollback
+        if: matrix.suite == 'installation'
+        env:
+          TEST_UPGRADE_FROM: ${{ inputs.test_upgrade_from }}
+        run: python3 scripts/test_compose_upgrade.py --release-dir artifacts --image "$(cat artifacts/image-id.txt)"
       - name: Verify backup retention with systemd on the isolated candidate
         if: matrix.suite == 'installation'
         run: sudo -n /usr/bin/python3 -B scripts/test_backup_systemd.py "$(cat artifacts/image-id.txt)"

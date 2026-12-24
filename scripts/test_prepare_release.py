@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from prepare_release import changelog_section, validate_revision, version_from_tag
+from prepare_release import changelog_section, upgrade_source, validate_revision, version_from_tag
 
 SCRIPT = Path(__file__).with_name('prepare_release.py').resolve()
 
@@ -46,6 +46,22 @@ class ReleasePolicyTests(unittest.TestCase):
                                  ('## 0.26.1\n\n### 升级注意\n', '0.26.1')):
             with self.subTest(text=invalid), self.assertRaises(ValueError):
                 changelog_section(invalid, version)
+
+    def test_upgrade_source_is_exact_and_cannot_be_overridden(self):
+        notes = '### 升级注意\n\nVerify backup.\n'
+        marker = '<!-- auto-upgrade-from: 1.26.9 -->\n'
+        self.assertEqual(upgrade_source(notes, '1.26.10'), '')
+        self.assertEqual(upgrade_source(notes, '1.26.10', '1.26.9'), '1.26.9')
+        self.assertEqual(upgrade_source(notes + marker, '1.26.10'), '1.26.9')
+        for invalid in (marker * 2, '### Changes\n' + marker, ' ' + marker,
+                        marker + '### 升级注意\n', marker.replace('1.26.9', '1.26.9-rc.1')):
+            with self.assertRaises(ValueError):
+                changelog_section('## 1.26.10\n' + notes + invalid, '1.26.10')
+        for target in ('1.26.9', '1.26.8', '1.26.10-rc.1'):
+            with self.assertRaises(ValueError):
+                upgrade_source(notes + marker, target)
+        with self.assertRaises(ValueError):
+            upgrade_source(notes + marker, '1.26.10', '1.26.8')
 
     def test_real_git_ancestry_and_tag_target(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {
