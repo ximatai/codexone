@@ -24,6 +24,15 @@ test("backup attention opens storage details with last success on desktop and mo
       "/api/session": { authenticated: true, csrf: "ac1_" + "a".repeat(43) },
       "/api/system": { service: "codexone", ready: true, checks: [] },
       "/api/accounts": { accounts: [], nextCursor: null },
+      "/api/usage/headroom": {
+        capacities: [],
+        accounts: [],
+        unknownReconciliation: {
+          count: 0,
+          beforeUnixSeconds: lastSuccess,
+          periodSeconds: 86400,
+        },
+      },
       "/api/usage/keys": {
         timezone: "UTC",
         startUnixSeconds: 0,
@@ -114,7 +123,10 @@ test("backup attention opens storage details with last success on desktop and mo
   await expectNoHorizontalOverflow(page);
   mode = "disabled";
   await page.reload();
-  await expect(page.getByLabel("概览连接状态")).toContainText("运行提醒");
+  // Four busy-reader retries can spend 5s in backoff alone, before rendering.
+  await expect(page.getByLabel("概览连接状态")).toContainText("运行提醒", {
+    timeout: 10_000,
+  });
   await expect(reminders.getByText("在线定时备份未启用。")).toBeVisible();
   mode = "normal";
   await page.reload();

@@ -75,6 +75,11 @@ COPY --from=rust-probe /output/RustGatewayProbe /''' in dockerfile, (
         assert f'name: {artifact}\n' in jobs['verify'] and f'name: {artifact}\n' in jobs['publish'], (
             'Only the successful gate may hand verified artifacts to publish')
         assert f'name: {artifact}\n' not in jobs['build'], 'Build artifacts are still candidates'
+    assert """if: matrix.suite == 'installation'
+        env:
+          TEST_UPGRADE_FROM: ${{ inputs.test_upgrade_from }}
+        run: python3 scripts/test_compose_upgrade.py --release-dir artifacts --image "$(cat artifacts/image-id.txt)"
+""" in jobs['image-checks'], 'Verify declared upgrade sources with the exact candidate'
     assert "--image \"$(cat artifacts/image-id.txt)\"" in jobs['image-checks'], 'Install the exact candidate image'
     assert 'verify_tls_proxy.py --binary /output/codexone' in jobs['image-checks'], 'Retain TLS checks'
     for limit in ('--network none', '--read-only --user 10001:10001', '--cap-drop ALL',

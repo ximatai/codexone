@@ -18,6 +18,27 @@ def version_from_tag(tag):
     return match[1]
 
 
+def upgrade_source(notes, version, rehearsal=''):
+    """Manual rehearsals can add coverage, never override a published edge."""
+    sections = notes.split('\n### ')
+    if 'auto-upgrade-from' in notes:
+        markers = re.findall(r'^<!-- auto-upgrade-from: ([^\r\n]+) -->$', sections[0], re.M)
+        if (len(markers) != 1 or notes.count('auto-upgrade-from') != 1
+                or not notes.startswith('### 升级注意\n')
+                or any(section.split('\n', 1)[0].strip() == '升级注意' for section in sections[1:])):
+            raise ValueError('Expected one exact auto-upgrade-from line in 升级注意')
+        source = markers[0]
+        if rehearsal and rehearsal != source:
+            raise ValueError('Rehearsal conflicts with declared upgrade source')
+    else:
+        source = rehearsal
+    if source:
+        if ('-rc.' in version or not re.fullmatch(r'[01]\.[0-9]{2}\.[1-9][0-9]{0,8}', source)
+                or tuple(map(int, source.split('.'))) >= tuple(map(int, version.split('.')))):
+            raise ValueError('Automatic upgrades require an older stable source and stable target')
+    return source
+
+
 def changelog_section(text, version, dry_run=False):
     headings = list(re.finditer(r'^## (.+)$', text, re.MULTILINE))
     matches = [(index, heading) for index, heading in enumerate(headings)
@@ -31,6 +52,7 @@ def changelog_section(text, version, dry_run=False):
     notes = text[heading.end():end].strip()
     if not re.match(r'### 升级注意[^\S\n]*\n\s*[^#\s]', notes):
         raise ValueError('Release notes must start with a nonempty 升级注意 section')
+    upgrade_source(notes, version)
     # Notes are rendered on GitHub, outside the source tree.
     notes = re.sub(r'(?<=\]\()((?:docs/|deploy/)[^\s)]+)(?=\))',
                    lambda match: f'https://github.com/ximatai/codexone/blob/v{version}/{match[0]}', notes)

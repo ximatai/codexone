@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 import tempfile
 import time
 
-from verify_installation import initialize, run
+from prepare_release import upgrade_source
+from verify_installation import REPO, initialize, run
 
 
 def docker(*args):
@@ -130,7 +132,7 @@ def fail_readiness(root, image):
         template.write_text(text)
 
 
-def verify(previous, image):
+def verify(previous, image, *, require_idle=False):
     with tempfile.TemporaryDirectory(prefix='codexone-switch-') as directory:
         empty = Path(directory) / 'empty'
         with isolated(empty, image, ready=False) as container:
@@ -157,10 +159,17 @@ def verify(previous, image):
                 return record
 
             control(root, 'check', '--image', image)
-            control(root, 'upgrade', '--image', image, refused='--traffic-stopped')
-            assert container() == original and (root / '.env').read_bytes() == env
-            print('PASS legacy gateway requires explicit traffic isolation', flush=True)
-            control(root, 'upgrade', '--image', image, '--traffic-stopped')
+            help_text = docker('exec', original, '/usr/local/bin/codexone', '--help')
+            if '--drain-status' in help_text:
+                if require_idle:
+                    assert '--drain-if-idle' in help_text
+                control(root, 'upgrade', '--image', image)
+            else:
+                assert not require_idle, 'Automatic upgrades require idle drain on the source'
+                control(root, 'upgrade', '--image', image, refused='--traffic-stopped')
+                assert container() == original and (root / '.env').read_bytes() == env
+                print('PASS legacy gateway requires explicit traffic isolation', flush=True)
+                control(root, 'upgrade', '--image', image, '--traffic-stopped')
             record = check(image)
             status = api(root, container(), 'runtime/maintenance')
             assert status['drain'] == dict(adminPaused=False, hostPaused=False, pending=0)
@@ -188,9 +197,29 @@ def verify(previous, image):
             print('PASS failed candidate readiness recovered the old image, config, Key and rollback record', flush=True)
 
 
+def release_source(directory, image):
+    metadata = json.loads((directory / 'release.json').read_text())
+    rehearsal = os.environ.get('TEST_UPGRADE_FROM', '') if metadata['dry_run'] else ''
+    version = metadata['version']
+    source = upgrade_source((directory / 'release-notes.md').read_text(), version, rehearsal)
+    if not source:
+        print('No automatic upgrade declared. Explicit image upgrade only.')
+        return None
+    ctl = runpy.run_path(str(REPO / 'deploy/codexone-ctl.py'))
+    candidate = ctl['Build'].inspect(image)
+    assert (candidate.version, candidate.revision) == (version, metadata['revision'])
+    official = ctl['Release'].official(source)
+    previous = ctl['Build'].inspect(official.pin, pull=True)
+    assert (previous.version, previous.revision) == (source, official.revision)
+    print(f'Verified source {source} {official.pin} -> {version} {image}', flush=True)
+    return docker('image', 'inspect', '--format', '{{.Id}}', official.pin)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--previous', required=True, help='Locally cached pre-drain GHCR digest or local image ID')
+    origin = parser.add_mutually_exclusive_group(required=True)
+    origin.add_argument('--previous', help='Locally cached GHCR digest or local image ID')
+    origin.add_argument('--release-dir', type=Path, help='Verified release metadata and notes')
     parser.add_argument('--image', required=True, help='Newer local immutable image ID')
     args = parser.parse_args()
     if not __debug__:
@@ -198,11 +227,15 @@ def main():
     context = docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}')
     assert context.startswith('unix://') and os.environ.get('DOCKER_HOST', context).startswith('unix://'), \
         'Use a local Docker Engine'
-    assert re.fullmatch(r'(?:ghcr\.io/ximatai/codexone@)?sha256:[0-9a-f]{64}', args.previous)
     assert re.fullmatch('sha256:[0-9a-f]{64}', args.image)
+    if args.release_dir:
+        args.previous = release_source(args.release_dir, args.image)
+        if not args.previous:
+            return
+    assert re.fullmatch(r'(?:ghcr\.io/ximatai/codexone@)?sha256:[0-9a-f]{64}', args.previous)
     for pin in (args.previous, args.image):
         assert docker('image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', pin) == 'linux/amd64'
-    verify(args.previous, args.image)
+    verify(args.previous, args.image, require_idle=bool(args.release_dir))
 
 
 if __name__ == '__main__':
