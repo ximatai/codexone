@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.78](https://github.com/ximatai/codexone/releases/tag/v1.26.78)**（2026-12-24），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.79](https://github.com/ximatai/codexone/releases/tag/v1.26.79)**（2026-12-24），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.79 在直连 HTTP 大请求上传完成后归还共享正文额度，让长时间生成期间的其他请求可以使用这部分容量。管理台更新图表、图标、路由和数据查询依赖。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.79)和[发布验证](https://github.com/ximatai/codexone/actions/runs/51610858385)。
 
 v1.26.78 支持批量调整模型的账号范围，兼容 Codex 指令模板，并更新首页额度布局和管理台暗色主题。若已使用仅含新模板的模型资料，降级前请恢复兼容目录和私有快照。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.78)和[发布验证](https://github.com/ximatai/codexone/actions/runs/51593587303)。
 
