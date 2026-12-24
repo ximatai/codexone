@@ -65,6 +65,7 @@ export function QuotaWindowBar({
       <Progress
         aria-label={`${title}${showUsed ? "已用" : "剩余"}比例`}
         value={showUsed ? 100 - remaining : remaining}
+        size={showUsed ? 6 : undefined}
         color={remaining > 30 ? "green" : remaining > 10 ? "yellow" : "red"}
       />
       {pace != null && (
@@ -128,25 +129,20 @@ export function QuotaWindowBar({
     );
   return (
     <Stack
-      gap={trend ? 8 : 3}
-      mb={trend ? 0 : "xs"}
-      className={`${styles.quotaWindow}${trend ? ` ${styles.overviewQuotaWindow}` : ""}`}
+      gap={showUsed ? 6 : 3}
+      mb={showUsed ? 0 : "xs"}
+      className={showUsed ? styles.overviewQuotaWindow : styles.quotaWindow}
     >
-      {trend && remaining !== null ? (
-        <>
-          <div className={styles.quotaSummary}>
-            <Text size="xs" fw={600}>
-              {title}
-            </Text>
-            <div className={styles.quotaMetrics}>
-              <Text size="xl" fw={700}>
-                {usage}
-              </Text>
-              <Text size="xs" c="dimmed">
-                剩余 {Number(remaining.toFixed(2))}%
-              </Text>
-            </div>
-            {track}
+      {showUsed ? (
+        <div className={styles.quotaSummary}>
+          <Text size="xs" c="dimmed">
+            {title.replace(/额度$/, "")}
+          </Text>
+          <Text size="sm" fw={600}>
+            {usage}
+          </Text>
+          {track}
+          {trend && remaining !== null && (
             <button
               type="button"
               className={styles.quotaTrendTrigger}
@@ -161,12 +157,12 @@ export function QuotaWindowBar({
                 <IconChevronDown size={14} stroke={1.75} />
               </span>
             </button>
-          </div>
-        </>
+          )}
+        </div>
       ) : (
         <>
           <Text size="xs">{title}</Text>
-          <Text size={showUsed ? "sm" : "xl"} fw={700}>
+          <Text size="xl" fw={700}>
             {usage}
           </Text>
           {track}
@@ -175,6 +171,11 @@ export function QuotaWindowBar({
       {trend ? (
         <div>
           <div className={styles.quotaMetrics}>
+            {remaining !== null && (
+              <Text size="xs" c="dimmed">
+                剩余 {Number(remaining.toFixed(2))}%
+              </Text>
+            )}
             <Text size="xs" c="dimmed" title={timeTitle(reset)}>
               {decimalCountdown ?? countdown}
             </Text>

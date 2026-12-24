@@ -8,7 +8,8 @@ test("long request names yield to timers, Fast and status at desktop and phone w
   const state = await reviewFixture(page);
   state.alerts = 0;
   state.accounts.splice(1);
-  state.accounts[0].displayName = "主账号";
+  const alias = "合成团队 " + "LongAccount".repeat(3);
+  state.accounts[0].displayName = alias;
   const name = "合成工作站-" + "Unbroken".repeat(18);
   const account = "合成主账号".repeat(24);
   await page.route("**/api/usage/in-flight", (route) =>
@@ -57,6 +58,14 @@ test("long request names yield to timers, Fast and status at desktop and phone w
   for (const width of [1440, 1024, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await expectNoHorizontalOverflow(page);
+    const link = page.getByRole("link", { name: alias, exact: true });
+    const concurrency = page.getByText("并发 3 / 16");
+    const [nameBox, loadBox] = await Promise.all([
+      link.boundingBox(),
+      concurrency.boundingBox(),
+    ]);
+    expect(nameBox!.x + nameBox!.width).toBeLessThanOrEqual(loadBox!.x);
+    expect(Math.abs(nameBox!.y - loadBox!.y)).toBeLessThan(8);
     expect(
       await grid.evaluate((el) =>
         Array.from(el.children).every((card) => {

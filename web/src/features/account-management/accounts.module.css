@@ -261,11 +261,15 @@
 .quotaSummary {
   position: relative;
   display: grid;
-  gap: 7px;
+  grid-template-columns: minmax(3.5rem, max-content) minmax(0, 1fr) 3.25rem;
+  align-items: baseline;
+  gap: 6px 8px;
 }
-
-.quotaSummary > :first-child {
-  padding-inline-end: 80px;
+.quotaSummary .quotaTrack {
+  grid-column: 1/-1;
+}
+.quotaMetrics > * {
+  white-space: nowrap;
 }
 
 .quotaMetrics {
@@ -280,7 +284,6 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }

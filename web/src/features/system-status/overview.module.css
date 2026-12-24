@@ -140,7 +140,32 @@
 
 .quotaWindows {
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.quotaAccount {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.quotaAccount + .quotaAccount {
+  border-block-start: 1px solid var(--mantine-color-default-border);
+  padding-block-start: var(--mantine-spacing-md);
+}
+.quotaName {
+  min-width: 0;
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mantine-color-text);
+}
+.quotaName svg {
+  vertical-align: -2px;
+  margin-inline-start: 4px;
+  color: var(--app-accent);
+}
+.quotaName:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  color: var(--app-accent);
 }
 
 @media (max-width: 750px) {
@@ -703,10 +728,8 @@ a.stat:hover {
   justify-content: space-between;
   gap: 8px;
 }
-.accountHeading a {
-  min-width: 0;
-}
 .concurrency {
+  white-space: nowrap;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
