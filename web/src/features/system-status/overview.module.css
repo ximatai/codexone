@@ -141,7 +141,7 @@
 .quotaWindows {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 24px;
 }
 .quotaAccount {
   min-width: 0;
@@ -149,7 +149,7 @@
 }
 .quotaAccount + .quotaAccount {
   border-block-start: 1px solid var(--mantine-color-default-border);
-  padding-block-start: var(--mantine-spacing-md);
+  padding-block-start: 24px;
 }
 .quotaName {
   min-width: 0;
@@ -303,7 +303,10 @@
   overflow-wrap: anywhere;
   min-block-size: 6rem;
   grid-template-columns: minmax(0, 1fr);
-  background: light-dark(var(--mantine-color-gray-0), #262a30);
+  background: light-dark(
+    var(--mantine-color-gray-0),
+    var(--mantine-color-dark-6)
+  );
   display: grid;
   gap: 6px;
 }

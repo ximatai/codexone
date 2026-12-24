@@ -6,6 +6,7 @@ import {
   IconArrowDown,
   IconArrowUp,
   IconChevronDown,
+  IconClock,
 } from "@tabler/icons-react";
 import type { QuotaWindow } from "./observation-api";
 import { resetIn, timeTitle } from "../../shared/presentation";
@@ -94,7 +95,7 @@ export function QuotaWindowBar({
         remaining === null
           ? "比例未提供"
           : showUsed
-            ? `${value?.usedPercent}% 已用`
+            ? `已用 ${value?.usedPercent}%`
             : `剩余 ${remaining}%`
       }
     />
@@ -127,58 +128,41 @@ export function QuotaWindowBar({
         {countdown}
       </Text>
     );
+  if (!showUsed)
+    return (
+      <Stack gap={3} mb="xs" className={styles.quotaWindow}>
+        <Text size="xs">{title}</Text>
+        <Text size="xl" fw={700}>
+          {usage}
+        </Text>
+        {track}
+        {resetDetails}
+      </Stack>
+    );
+
   return (
-    <Stack
-      gap={showUsed ? 6 : 3}
-      mb={showUsed ? 0 : "xs"}
-      className={showUsed ? styles.overviewQuotaWindow : styles.quotaWindow}
-    >
-      {showUsed ? (
-        <div className={styles.quotaSummary}>
-          <Text size="xs" c="dimmed">
+    <div className={styles.overviewQuotaWindow}>
+      <div className={styles.quotaSummary}>
+        <div className={styles.quotaMetrics}>
+          <Text size="sm" fw={600}>
             {title.replace(/额度$/, "")}
           </Text>
-          <Text size="sm" fw={600}>
-            {usage}
-          </Text>
-          {track}
-          {trend && remaining !== null && (
-            <button
-              type="button"
-              className={styles.quotaTrendTrigger}
-              aria-label={`${trend.expanded ? "收起" : "查看"}${title}趋势`}
-              aria-expanded={trend.expanded}
-              aria-controls={trend.controls}
-              title={`剩余 ${Number(remaining.toFixed(2))}%`}
-              onClick={trend.toggle}
-            >
-              <span aria-hidden="true">
-                趋势
-                <IconChevronDown size={14} stroke={1.75} />
-              </span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <>
-          <Text size="xs">{title}</Text>
-          <Text size="xl" fw={700}>
-            {usage}
-          </Text>
-          {track}
-        </>
-      )}
-      {trend ? (
-        <div>
-          <div className={styles.quotaMetrics}>
-            {remaining !== null && (
-              <Text size="xs" c="dimmed">
-                剩余 {Number(remaining.toFixed(2))}%
-              </Text>
-            )}
-            <Text size="xs" c="dimmed" title={timeTitle(reset)}>
+          {trend && (
+            <Text className={styles.quotaCountdown} title={timeTitle(reset)}>
+              <IconClock size={14} stroke={1.7} aria-hidden="true" />
               {decimalCountdown ?? countdown}
             </Text>
+          )}
+        </div>
+        <div className={styles.quotaMetrics}>
+          <Text>{usage}</Text>
+          {trend && remaining !== null && (
+            <Text>剩余 {Number(remaining.toFixed(2))}%</Text>
+          )}
+        </div>
+        {track}
+        {trend && remaining !== null ? (
+          <div className={styles.quotaMetrics}>
             {!trend.stale &&
               pace !== null &&
               deviation !== null &&
@@ -196,17 +180,32 @@ export function QuotaWindowBar({
                     aria-label={deviationLabel}
                     tabIndex={0}
                   >
+                    进度偏差{" "}
                     <DeviationIcon size={13} stroke={1.75} aria-hidden="true" />
                     {deviationAmount}
                   </Text>
                 </Tooltip>
               )}
+            <button
+              type="button"
+              className={styles.quotaTrendTrigger}
+              aria-label={`${trend.expanded ? "收起" : "查看"}${title}趋势`}
+              aria-expanded={trend.expanded}
+              aria-controls={trend.controls}
+              title={`剩余 ${Number(remaining.toFixed(2))}%`}
+              onClick={trend.toggle}
+            >
+              <span aria-hidden="true">
+                趋势
+                <IconChevronDown size={14} stroke={1.75} />
+              </span>
+            </button>
           </div>
-          {trend.details}
-        </div>
-      ) : (
-        resetDetails
-      )}
-    </Stack>
+        ) : (
+          resetDetails
+        )}
+      </div>
+      {trend?.details}
+    </div>
   );
 }

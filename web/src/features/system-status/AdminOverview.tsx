@@ -212,8 +212,8 @@ export function AdminOverview() {
                     : headroom.data?.capacities,
                 })}
               />
-              <Paper withBorder p="md">
-                <Title order={3} size="h5" mb="md">
+              <Paper withBorder p="lg">
+                <Title order={3} size="h5" mb={24}>
                   订阅额度
                   {accounts.isError && (
                     <Text component="span" size="xs" c="orange">
@@ -233,7 +233,7 @@ export function AdminOverview() {
                 {accounts.data?.length === 0 && (
                   <EmptyState>暂无订阅账号。</EmptyState>
                 )}
-                <Stack gap="md">
+                <Stack gap={26}>
                   {quotaAccounts?.map((account) => {
                     const capacity =
                       headroom.isError || accounts.isError
@@ -271,7 +271,7 @@ export function AdminOverview() {
                             : null;
                     return (
                       <Stack
-                        gap="xs"
+                        gap={18}
                         key={account.id}
                         className={styles.quotaAccount}
                       >

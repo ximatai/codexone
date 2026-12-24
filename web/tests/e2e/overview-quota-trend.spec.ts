@@ -53,12 +53,13 @@ for (const width of [1440, 390]) {
     expect(reads).toBe(0);
     const panelID = await open.getAttribute("aria-controls");
     const panel = page.locator(`[id="${panelID}"]`);
-    await expect(page.getByText("88% 已用")).toBeVisible();
+    await expect(page.getByText("已用 88%")).toBeVisible();
+    await expect(page.getByText("剩余 12%", { exact: true })).toBeVisible();
     await expect(page.getByText("1 小时后重置", { exact: true })).toBeVisible();
     const deviation = page.getByRole("img", {
       name: "比参考进度超前 8.0 个百分点",
     });
-    await expect(deviation).toHaveText("8.0");
+    await expect(deviation).toHaveText("进度偏差 8.0");
     await deviation.focus();
     await expect(page.getByRole("tooltip")).toContainText("参考进度 80.0%");
     await open.focus();
@@ -157,9 +158,13 @@ test("quota trend spans the full cycle without inventing early history", async (
   expect(await chart.locator("polyline").count()).toBe(3);
 
   await expect(page.getByText(/^(预测|历史)$/)).toHaveText(["预测", "历史"]);
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
   await expect(
     page.getByRole("img", { name: "比参考进度滞后 0.7 个百分点" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: /收起.*额度趋势/ }),
   ).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByText("预测", { exact: true })).toBeFocused();

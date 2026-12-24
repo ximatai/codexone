@@ -20,7 +20,9 @@ test("overview opens account details in place and preserves scroll, navigation a
   const link = page
     .getByLabel("订阅额度与系统状态")
     .getByRole("link", { name: "合成账号 3", exact: true });
-  await link.scrollIntoViewIfNeeded();
+  await link.evaluate((el) =>
+    el.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
   const top = await page.evaluate(() => scrollY);
   expect(top).toBeGreaterThan(0);
   await link.click();
