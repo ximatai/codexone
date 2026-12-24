@@ -18,7 +18,7 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 
 | 包 | 版本 | 声明许可 | 核验与来源 |
 |---|---|---|---|
-| `@formkit/auto-animate` | 0.10.0 | MIT | 正文已读：`LICENSE`（2026-11-04） |
+| `@formkit/auto-animate` | 0.10.2 | MIT | 正文已读：`LICENSE` |
 | `@adobe/css-tools` | 4.5.0 | MIT | 正文已读：`LICENSE` |
 | `@babel/code-frame` | 7.29.7 | MIT | 正文已读：`LICENSE` |
 | `@babel/helper-validator-identifier` | 7.29.7 | MIT | 正文已读：`LICENSE` |
@@ -29,37 +29,37 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `@floating-ui/react` | 0.27.20 | MIT | 正文已读：`LICENSE` |
 | `@floating-ui/react-dom` | 2.1.9 | MIT | 正文已读：`LICENSE` |
 | `@floating-ui/utils` | 0.2.12 | MIT | 正文已读：`LICENSE` |
-| `@jridgewell/resolve-uri` | 3.1.2 | MIT | 正文已读：`LICENSE` |
+| `@jridgewell/resolve-uri` | 3.1.3 | MIT | 正文已读：`LICENSE` |
 | `@jridgewell/sourcemap-codec` | 1.6.0 | MIT | 正文已读：`LICENSE` |
 | `@jridgewell/trace-mapping` | 0.3.31 | MIT | 正文已读：`LICENSE` |
-| `@mantine/charts` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fcharts/9.8.0)（2026-11-18） |
-| `@mantine/core` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fcore/9.8.0)（2026-11-18） |
-| `@mantine/dates` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fdates/9.8.0)（2026-11-18） |
-| `@mantine/form` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fform/9.8.0)（2026-11-18） |
-| `@mantine/hooks` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fhooks/9.8.0)（2026-11-18） |
-| `@mantine/notifications` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fnotifications/9.8.0)（2026-11-18） |
-| `@mantine/store` | 9.8.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40mantine%2Fstore/9.8.0)（2026-11-18） |
+| `@mantine/charts` | 9.8.1 | MIT | 正文已读：`LICENSE` |
+| `@mantine/core` | 9.8.1 | MIT | 正文已读：`LICENSE` |
+| `@mantine/dates` | 9.8.1 | MIT | 正文已读：`LICENSE` |
+| `@mantine/form` | 9.8.1 | MIT | 正文已读：`LICENSE` |
+| `@mantine/hooks` | 9.8.1 | MIT | 正文已读：`LICENSE` |
+| `@mantine/notifications` | 9.8.1 | MIT | 正文已读：`LICENSE` |
+| `@mantine/store` | 9.8.1 | MIT | 正文已读：`LICENSE` |
 | `@oxc-project/types` | 0.156.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxc-project%2Ftypes/0.156.0)（2026-11-18） |
-| `@oxlint/binding-android-arm-eabi` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-android-arm-eabi/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-android-arm64` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-android-arm64/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-darwin-arm64` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-darwin-arm64/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-darwin-x64` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-darwin-x64/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-freebsd-x64` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-freebsd-x64/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-arm-gnueabihf` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm-gnueabihf/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-arm-musleabihf` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm-musleabihf/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-arm64-gnu` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm64-gnu/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-arm64-musl` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm64-musl/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-ppc64-gnu` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-ppc64-gnu/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-riscv64-gnu` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-riscv64-gnu/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-riscv64-musl` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-riscv64-musl/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-s390x-gnu` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-s390x-gnu/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-x64-gnu` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-x64-gnu/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-linux-x64-musl` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-x64-musl/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-openharmony-arm64` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-openharmony-arm64/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-win32-arm64-msvc` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-arm64-msvc/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-win32-ia32-msvc` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-ia32-msvc/1.89.0)；正文未在本地安装 |
-| `@oxlint/binding-win32-x64-msvc` | 1.89.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-x64-msvc/1.89.0)；正文未在本地安装 |
-| `@playwright/test` | 1.65.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
+| `@oxlint/binding-android-arm-eabi` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-android-arm-eabi/1.94.0)（2026-12-24） |
+| `@oxlint/binding-android-arm64` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-android-arm64/1.94.0)（2026-12-24） |
+| `@oxlint/binding-darwin-arm64` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-darwin-arm64/1.94.0)（2026-12-24） |
+| `@oxlint/binding-darwin-x64` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-darwin-x64/1.94.0)（2026-12-24） |
+| `@oxlint/binding-freebsd-x64` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-freebsd-x64/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-arm-gnueabihf` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm-gnueabihf/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-arm-musleabihf` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm-musleabihf/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-arm64-gnu` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm64-gnu/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-arm64-musl` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-arm64-musl/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-ppc64-gnu` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-ppc64-gnu/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-riscv64-gnu` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-riscv64-gnu/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-riscv64-musl` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-riscv64-musl/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-s390x-gnu` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-s390x-gnu/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-x64-gnu` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-x64-gnu/1.94.0)（2026-12-24） |
+| `@oxlint/binding-linux-x64-musl` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-linux-x64-musl/1.94.0)（2026-12-24） |
+| `@oxlint/binding-openharmony-arm64` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-openharmony-arm64/1.94.0)（2026-12-24） |
+| `@oxlint/binding-win32-arm64-msvc` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-arm64-msvc/1.94.0)（2026-12-24） |
+| `@oxlint/binding-win32-ia32-msvc` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-ia32-msvc/1.94.0)（2026-12-24） |
+| `@oxlint/binding-win32-x64-msvc` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-x64-msvc/1.94.0)（2026-12-24） |
+| `@playwright/test` | 1.66.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
 | `@reduxjs/toolkit` | 2.13.0 | MIT | 正文已读：`LICENSE` |
 | `immer` | 11.2.9 | MIT | 正文已读：`LICENSE` |
 | `@remix-run/route-pattern` | 0.22.1 | MIT | 正文已读：`LICENSE` |
@@ -81,12 +81,12 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `@rolldown/pluginutils` | 1.0.1 | MIT | 正文已读：`LICENSE` |
 | `@standard-schema/spec` | 1.1.0 | MIT | 正文已读：`LICENSE` |
 | `@standard-schema/utils` | 0.3.0 | MIT | 正文已读：`LICENSE` |
-| `@tabler/icons` | 3.50.0 | MIT | 正文已读：`LICENSE`, `icons/outline/license-off.svg`, `icons/outline/license.svg` |
-| `@tabler/icons-react` | 3.50.0 | MIT | 正文已读：`LICENSE` |
-| `@tanstack/query-core` | 5.107.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40tanstack%2Fquery-core/5.107.1)（2026-11-18） |
-| `@tanstack/react-query` | 5.107.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40tanstack%2Freact-query/5.107.1)（2026-11-18） |
+| `@tabler/icons` | 3.52.0 | MIT | 正文已读：`LICENSE` |
+| `@tabler/icons-react` | 3.52.0 | MIT | 正文已读：`LICENSE` |
+| `@tanstack/query-core` | 5.108.0 | MIT | 正文已读：`LICENSE` |
+| `@tanstack/react-query` | 5.108.0 | MIT | 正文已读：`LICENSE` |
 | `@testing-library/dom` | 10.4.2 | MIT | 正文已读：`LICENSE` |
-| `@testing-library/jest-dom` | 7.0.1 | MIT | 正文已读：`LICENSE` |
+| `@testing-library/jest-dom` | 8.0.0 | MIT | 正文已读：`LICENSE` |
 | `dom-accessibility-api` | 0.6.3 | MIT | 正文已读：`LICENSE.md` |
 | `@testing-library/react` | 16.3.3 | MIT | 正文已读：`LICENSE` |
 | `@types/aria-query` | 5.0.4 | MIT | 正文已读：`LICENSE` |
@@ -101,8 +101,8 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `@types/d3-time` | 3.0.4 | MIT | 正文已读：`LICENSE` |
 | `@types/d3-timer` | 3.0.2 | MIT | 正文已读：`LICENSE` |
 | `@types/deep-eql` | 4.0.2 | MIT | 正文已读：`LICENSE` |
-| `@types/estree` | 1.0.10 | MIT | 正文已读：`LICENSE` |
-| `@types/node` | 22.20.5 | MIT | 正文已读：`LICENSE` |
+| `@types/estree` | 1.0.11 | MIT | 正文已读：`LICENSE` |
+| `@types/node` | 26.6.6 | MIT | 正文已读：`LICENSE` |
 | `@types/react` | 19.3.0 | MIT | 正文已读：`LICENSE` |
 | `@types/react-dom` | 19.3.0 | MIT | 正文已读：`LICENSE` |
 | `@types/use-sync-external-store` | 0.0.6 | MIT | 正文已读：`LICENSE` |
@@ -127,8 +127,8 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `@typescript/typescript-win32-arm64` | 7.0.2 | Apache-2.0 | [registry 声明已核验](https://registry.npmjs.org/%40typescript%2Ftypescript-win32-arm64/7.0.2)；正文未在本地安装 |
 | `@typescript/typescript-win32-x64` | 7.0.2 | Apache-2.0 | [registry 声明已核验](https://registry.npmjs.org/%40typescript%2Ftypescript-win32-x64/7.0.2)；正文未在本地安装 |
 | `@vitejs/plugin-react` | 6.2.1 | MIT | 正文已读：`LICENSE` |
-| `@vitest/mocker` | 5.1.0 | MIT | 正文已读：`LICENSE` |
-| `@vitest/spy` | 5.1.0 | MIT | 正文已读：`LICENSE` |
+| `@vitest/mocker` | 5.1.2 | MIT | 正文已读：`LICENSE` |
+| `@vitest/spy` | 5.1.2 | MIT | 正文已读：`LICENSE` |
 | `ansi-regex` | 5.0.1 | MIT | 正文已读：`license` |
 | `ansi-styles` | 5.2.0 | MIT | 正文已读：`license` |
 | `aria-query` | 5.3.0 | Apache-2.0 | 正文已读：`LICENSE` |
@@ -152,6 +152,7 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `data-urls` | 8.0.0 | MIT | 正文已读：`LICENSE.txt` |
 | `decimal.js` | 10.6.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/decimal.js/10.6.0)；正文未在本地安装 |
 | `decimal.js-light` | 2.5.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/decimal.js-light/2.5.1)；正文未在本地安装 |
+| `dayjs` | 1.11.23 | MIT | 正文已读：`LICENSE` |
 | `dequal` | 2.0.3 | MIT | 正文已读：`license` |
 | `detect-libc` | 2.1.2 | Apache-2.0 | 正文已读：`LICENSE` |
 | `detect-node-es` | 1.1.0 | MIT | 正文已读：`LICENSE` |
@@ -168,7 +169,7 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `fsevents` | 2.3.3 | MIT | 正文已读：`LICENSE` |
 | `get-nonce` | 1.0.1 | MIT | 正文已读：`LICENSE` |
 | `html-encoding-sniffer` | 7.0.0 | MIT | 正文已读：`LICENSE.txt` |
-| `immer` | 10.2.0 | MIT | 正文已读：`LICENSE` |
+| `immer` | 11.2.9 | MIT | 正文已读：`LICENSE` |
 | `indent-string` | 4.0.0 | MIT | 正文已读：`license` |
 | `internmap` | 2.0.3 | ISC | 正文已读：`LICENSE` |
 | `is-potential-custom-element-name` | 1.0.1 | MIT | 正文已读：`LICENSE-MIT.txt` |
@@ -190,17 +191,17 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `loose-envify` | 1.4.0 | MIT | 正文已读：`LICENSE` |
 | `lru-cache` | 11.5.3 | BlueOak-1.0.0 | 正文已读：`LICENSE.md` |
 | `lz-string` | 1.5.0 | MIT | 正文已读：`LICENSE` |
-| `magic-string` | 1.4.5 | MIT | 正文已读：`LICENSE` |
+| `magic-string` | 1.5.1 | MIT | 正文已读：`LICENSE` |
 | `min-indent` | 1.0.1 | MIT | 正文已读：`license` |
 | `nanoid` | 3.3.20 | MIT | 正文已读：`LICENSE` |
 | `object-assign` | 4.1.1 | MIT | 正文已读：`license` |
 | `obug` | 3.0.0 | MIT | 正文已读：`LICENSE` |
-| `oxlint` | 1.89.0 | MIT | 正文已读：`LICENSE` |
+| `oxlint` | 1.94.0 | MIT | 正文已读：`LICENSE` |
 | `parse5` | 8.1.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/parse5/8.1.1)（2026-11-18） |
 | `picocolors` | 1.1.1 | ISC | 正文已读：`LICENSE` |
 | `picomatch` | 4.0.7 | MIT | 正文已读：`LICENSE` |
-| `playwright` | 1.65.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
-| `playwright-core` | 1.65.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
+| `playwright` | 1.66.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
+| `playwright-core` | 1.66.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
 | `postcss` | 8.5.32 | MIT | [registry 声明已核验](https://registry.npmjs.org/postcss/8.5.32)（2026-11-18） |
 | `prettier` | 3.10.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/prettier/3.10.1)（2026-11-18） |
 | `pretty-format` | 27.5.1 | MIT | 正文已读：`LICENSE` |
@@ -214,10 +215,10 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `react-redux` | 9.3.1 | MIT | 正文已读：`LICENSE.md` |
 | `react-remove-scroll` | 2.7.2 | MIT | 正文已读：`LICENSE` |
 | `react-remove-scroll-bar` | 2.3.8 | MIT | 正文已读：`react-remove-scroll-bar/LICENSE` |
-| `react-router` | 8.5.1 | MIT | 正文已读：`LICENSE.md` |
+| `react-router` | 8.5.2 | MIT | 正文已读：`LICENSE.md` |
 | `react-style-singleton` | 2.2.3 | MIT | 正文已读：`LICENSE` |
 | `react-transition-group` | 4.4.5 | BSD-3-Clause | 正文已读：`LICENSE` |
-| `recharts` | 3.9.0 | MIT | 正文已读：`LICENSE` |
+| `recharts` | 3.11.0 | MIT | 正文已读：`LICENSE` |
 | `redent` | 3.0.0 | MIT | 正文已读：`license` |
 | `redux` | 5.0.1 | MIT | 正文已读：`LICENSE.md` |
 | `redux-thunk` | 3.1.0 | MIT | 正文已读：`LICENSE.md` |
@@ -231,7 +232,7 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `tabbable` | 6.5.0 | MIT | 正文已读：`LICENSE` |
 | `tagged-tag` | 1.0.0 | MIT | 正文已读：`license` |
 | `tiny-invariant` | 1.3.3 | MIT | 正文已读：`LICENSE` |
-| `tinybench` | 6.2.2 | MIT | 正文已读：`LICENSE` |
+| `tinybench` | 6.2.4 | MIT | 正文已读：`LICENSE` |
 | `tinyexec` | 1.3.1 | MIT | 正文已读：`LICENSE` |
 | `tinyglobby` | 0.2.17 | MIT | 正文已读：`LICENSE` |
 | `tldts` | 7.4.19 | MIT | 正文已读：`LICENSE` |
@@ -242,13 +243,13 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `type-fest` | 5.10.0 | (MIT OR CC0-1.0) | 正文已读：`license-cc0`, `license-mit` |
 | `typescript` | 7.0.2 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE.txt`, `vendor/vscode-jsonrpc/License.txt` |
 | `undici` | 8.12.3 | MIT | 正文已读：`LICENSE`, `lib/web/fetch/LICENSE`, `lib/milo/LICENSE.md` |
-| `undici-types` | 6.21.0 | MIT | 正文已读：`LICENSE` |
+| `undici-types` | 8.9.0 | MIT | 正文已读：`LICENSE` |
 | `use-callback-ref` | 1.3.3 | MIT | 正文已读：`LICENSE` |
 | `use-sidecar` | 1.1.3 | MIT | 正文已读：`LICENSE` |
 | `use-sync-external-store` | 1.7.0 | MIT | 正文已读：`LICENSE` |
 | `victory-vendor` | 37.4.1 | MIT AND ISC AND BSD-3-Clause | 正文已读：`LICENSE.txt`, `lib-vendor/d3-format/LICENSE`, `lib-vendor/d3-shape/LICENSE`, `lib-vendor/d3-array/LICENSE`, `lib-vendor/d3-scale/LICENSE`, `lib-vendor/d3-color/LICENSE`, `lib-vendor/d3-timer/LICENSE`, `lib-vendor/d3-time-format/LICENSE`, `lib-vendor/d3-interpolate/LICENSE`, `lib-vendor/d3-time/LICENSE`, `lib-vendor/d3-path/LICENSE`, `lib-vendor/d3-voronoi/LICENSE`, `lib-vendor/d3-ease/LICENSE`, `lib-vendor/internmap/LICENSE` |
 | `vite` | 8.3.8 | MIT | [registry 声明已核验](https://registry.npmjs.org/vite/8.3.8)（2026-11-18） |
-| `vitest` | 5.1.0 | MIT | 正文已读：`LICENSE.md` |
+| `vitest` | 5.1.2 | MIT | 正文已读：`LICENSE.md` |
 | `w3c-xmlserializer` | 6.0.0 | MIT | 正文已读：`LICENSE.md` |
 | `webidl-conversions` | 8.0.1 | BSD-2-Clause | 正文已读：`LICENSE.md` |
 | `whatwg-mimetype` | 5.0.0 | MIT | 正文已读：`LICENSE.txt` |
