@@ -28,15 +28,16 @@ import {
 } from "../model-directory/api";
 import type { Account } from "./api";
 
-const names: Record<Strategy, string> = {
+export const names: Record<Strategy, string> = {
   inherit: "继承服务配置",
   balanced: "均衡分配",
   soonest_reset: "最早重置优先",
   priority: "主备模式",
 };
-const descriptions: Record<Strategy, string> = {
+export const descriptions: Record<Strategy, string> = {
   inherit: "使用服务启动时的配置。升级后未设置策略的网关默认沿用该配置。",
-  balanced: "优先使用在途请求最少的账号，负载相同则按请求标识分配。",
+  balanced:
+    "优先使用在途请求最少的账号，负载相同时优先考虑近期成功或列表列出的账号，再按请求标识分配。",
   soonest_reset:
     "负载相同的纯文本对话优先使用有余额且重置更早的账号。有任何候选缺少可信额度时整组退回均衡分配。",
   priority:

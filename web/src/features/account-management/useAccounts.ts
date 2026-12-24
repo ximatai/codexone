@@ -1,4 +1,6 @@
 import { knownAuthorizationFailureMessage } from "./authorization-failure";
+import { useQueryClient } from "@tanstack/react-query";
+import { parse as parseDirectory } from "../model-directory/api";
 import { useManagedMutation } from "../../shared/useManagedMutation";
 import { useManagementSession } from "../../shared/session";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -10,11 +12,13 @@ class AuthorizationCompletionError extends sessionAPI.ManagementError {}
 
 export function useAccounts() {
   const owner = useManagementSession();
+  const client = useQueryClient();
   const [session, setSession] = useState<sessionAPI.AdminSession | null>(
     owner.session,
   );
   const [checking, setChecking] = useState(true);
   const proof = useRef<string | null>(owner.session?.csrf ?? null);
+  const [reviewId, setReviewId] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [readAt, setReadAt] = useState<number | null>(null);
   const [configured, setConfigured] = useState(true);
@@ -70,6 +74,7 @@ export function useAccounts() {
             .discardAuthorization(pending.flowID, pending.csrf)
             .catch(() => {});
         clearFlow();
+        setReviewId(null);
         setNotice("管理会话已更新，请重新发起需要的授权流程。");
       }
       proof.current = fresh.csrf;
@@ -382,7 +387,13 @@ export function useAccounts() {
       },
       pending.accountID
         ? "重新授权已完成，账号身份与使用策略保持不变。"
-        : "授权已验证并保存，新账号默认禁用。",
+        : (saved) => {
+            setReviewId(saved.id);
+            return {
+              text: "授权已验证并保存，新账号默认禁用。",
+              warning: false,
+            };
+          },
     );
   }
   async function cancel() {
@@ -402,10 +413,36 @@ export function useAccounts() {
     await cancel();
     await begin(target, "callback");
   }
-  function setMode(account: Account, mode: AccountMode) {
+  function setMode(account: Account, mode: AccountMode, discover = false) {
     void mutation(
-      (csrf, signal) => api.setMode(account, mode, csrf, signal),
-      "账号策略已更新。",
+      async (csrf, signal) => {
+        const saved = await api.setMode(account, mode, csrf, signal);
+        if (mode !== "enabled" || !discover || signal?.aborted)
+          return { saved, failed: false };
+        try {
+          parseDirectory(
+            await sessionAPI.request(
+              "/api/accounts/" +
+                encodeURIComponent(saved.id) +
+                "/model-candidates",
+              { method: "POST", csrf, signal, timeout: 35000 },
+            ),
+          );
+          void client.invalidateQueries({ queryKey: ["model-directory"] });
+          return { saved, failed: false };
+        } catch {
+          return { saved, failed: true };
+        }
+      },
+      ({ saved, failed }) => {
+        setReviewId(mode === "enabled" ? saved.id : null);
+        return {
+          text: failed
+            ? "账号已启用，模型列表刷新失败。可在路由配置中重试。"
+            : "账号策略已更新。",
+          warning: failed,
+        };
+      },
     );
   }
   function forceStop(account: Account) {
@@ -458,6 +495,8 @@ export function useAccounts() {
   }
   return {
     accounts,
+    reviewId,
+    setReviewId,
     readAt,
     configured,
     checking,

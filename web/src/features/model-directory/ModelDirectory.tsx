@@ -13,9 +13,11 @@ import {
   Stack,
   Text,
   Title,
+  Tabs,
 } from "@mantine/core";
 import { ModelMaintenance } from "./ModelMaintenance";
-import { Link, useLocation } from "react-router";
+import { RoutingConsole } from "./RoutingConsole";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { ManagementError, request } from "../../shared/management";
 import { useManagementSession } from "../../shared/session";
 import { usePrivacyMask } from "../../shared/privacy-mask";
@@ -157,6 +159,13 @@ export function ModelDirectory() {
   const queryClient = useQueryClient();
   const masked = usePrivacyMask();
   const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const tab =
+    params.get("view") === "routes"
+      ? "routes"
+      : params.get("view") === "diagnosis"
+        ? "diagnosis"
+        : "catalog";
   const focus = location.state?.diagnose as
     { model?: string; keyId?: string; past?: string } | undefined;
   const [account, setAccount] = useState<string | null>(null);
@@ -710,8 +719,8 @@ export function ModelDirectory() {
   return (
     <>
       <PageHeader
-        title="模型目录"
-        description="管理可以分配给 Key 的模型。"
+        title="模型与路由"
+        description="启用模型，选择承接新请求的账号，检查实际选路原因。"
         actions={
           <Button component={Link} to="/keys" variant="default">
             访问密钥
@@ -730,6 +739,28 @@ export function ModelDirectory() {
         ))}
       {data && (
         <Stack>
+          <Tabs
+            value={tab}
+            onChange={(next) => {
+              if (next && !working) {
+                setParams(next === "catalog" ? {} : { view: next });
+                setNotice("");
+                setFailure("");
+              }
+            }}
+          >
+            <Tabs.List>
+              {[
+                ["catalog", "模型管理"],
+                ["routes", "路由配置"],
+                ["diagnosis", "路由诊断"],
+              ].map(([value, label]) => (
+                <Tabs.Tab key={value} value={value} disabled={!!working}>
+                  {label}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+          </Tabs>
           {failure && (
             <Alert color="red" role="alert">
               {failure}
@@ -758,115 +789,142 @@ export function ModelDirectory() {
               </Button>
             </Alert>
           )}
-          <CatalogCompatibility
-            key={location.key}
-            focus={focus}
-            directory={data}
-            accounts={accounts.data ?? []}
-            csrf={owner.session.csrf}
-          />
-          {!masked && accounts.data && (
-            <ModelMaintenance
-              onSaving={(active) => setWorking(active ? "maintenance" : null)}
-              onFailure={(message) => {
-                setNotice("");
-                setFailure(message);
-              }}
-              onSaved={(message) => {
-                setFailure("");
-                setNotice(message);
-              }}
-              key={[data.revision, data.candidateRevision].join("/")}
+          {(tab === "catalog" || focus) && (
+            <CatalogCompatibility
+              key={location.key}
+              focus={focus}
               directory={data}
-              accounts={accounts.data}
+              accounts={accounts.data ?? []}
               csrf={owner.session.csrf}
-              now={now}
-              busy={!!working}
             />
           )}
-          {accounts.data && accounts.data.length > 0 && (
-            <AvailabilityMatrix directory={data} accounts={accounts.data} />
-          )}
-          <Paper withBorder>
-            <Group p="md" justify="space-between" align="flex-start">
-              <Stack gap={4}>
-                <Title order={2} size="h4">
-                  账号发现
-                </Title>
-                <Text c="dimmed" size="sm">
-                  {data.fetchedAt
-                    ? [observed, localTime(data.fetchedAt)]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : "刷新账号可见的模型候选"}
-                </Text>
-              </Stack>
-              <Group gap="xs">
-                <Select
-                  aria-label="发现账号"
-                  placeholder="没有可选账号"
-                  data={labels}
-                  value={chosen}
-                  onChange={setAccount}
-                  disabled={working !== null || !labels.length}
-                />
-                <Button
-                  loading={working === "refresh"}
-                  disabled={!chosen || working === "save"}
-                  onClick={() => void refresh()}
-                >
-                  刷新候选
-                </Button>
-              </Group>
-            </Group>
-            {accounts.isError && (
-              <Text px="md" pb="md" c="red">
-                无法读取订阅账号。
-              </Text>
-            )}
-            {data.candidates.length ? (
-              data.candidates.map(row)
+          {tab !== "catalog" ? (
+            accounts.isError ? (
+              <ErrorState retry={() => void accounts.refetch()}>
+                无法读取账号。
+              </ErrorState>
+            ) : accounts.data ? (
+              <RoutingConsole
+                key={location.key}
+                accounts={accounts.data}
+                directory={data}
+                now={now}
+                initial={location.state?.routeAccount}
+                diagnose={tab === "diagnosis"}
+                busy={!!working}
+                saving={(v) => setWorking(v ? "maintenance" : null)}
+              />
             ) : (
-              <Text size="sm" c="dimmed" px="md" pb="md">
-                {data.fetchedAt
-                  ? "没有新增候选。"
-                  : "选择账号并刷新后，可审核新增模型。"}
-              </Text>
-            )}
-          </Paper>
-          <Paper withBorder>
-            <Stack p="md" gap={4}>
-              <Title order={2} size="h4">
-                网关模型
-              </Title>
-              <Text c="dimmed" size="sm">
-                对话 {data.active.length} 个已启用 · 图片{" "}
-                {data.imageModels.length} 个已启用
-              </Text>
-            </Stack>
-            {[...data.active, ...data.retired].map(row)}
-            {data.imageModels.map((id) => (
-              <Group
-                key={id}
-                px="md"
-                py="sm"
-                justify="space-between"
-                className={styles.row}
-              >
-                <Stack gap={4}>
-                  <Text size="sm" fw={650}>
-                    {id}
+              <LoadingState />
+            )
+          ) : (
+            <>
+              {!masked && accounts.data && (
+                <ModelMaintenance
+                  onSaving={(active) =>
+                    setWorking(active ? "maintenance" : null)
+                  }
+                  onFailure={(message) => {
+                    setNotice("");
+                    setFailure(message);
+                  }}
+                  onSaved={(message) => {
+                    setFailure("");
+                    setNotice(message);
+                  }}
+                  key={[data.revision, data.candidateRevision].join("/")}
+                  directory={data}
+                  accounts={accounts.data}
+                  csrf={owner.session.csrf}
+                  now={now}
+                  busy={!!working}
+                />
+              )}
+              {accounts.data && accounts.data.length > 0 && (
+                <AvailabilityMatrix directory={data} accounts={accounts.data} />
+              )}
+              <Paper withBorder>
+                <Group p="md" justify="space-between" align="flex-start">
+                  <Stack gap={4}>
+                    <Title order={2} size="h4">
+                      账号发现
+                    </Title>
+                    <Text c="dimmed" size="sm">
+                      {data.fetchedAt
+                        ? [observed, localTime(data.fetchedAt)]
+                            .filter(Boolean)
+                            .join(" · ")
+                        : "刷新账号可见的模型候选"}
+                    </Text>
+                  </Stack>
+                  <Group gap="xs">
+                    <Select
+                      aria-label="发现账号"
+                      placeholder="没有可选账号"
+                      data={labels}
+                      value={chosen}
+                      onChange={setAccount}
+                      disabled={working !== null || !labels.length}
+                    />
+                    <Button
+                      loading={working === "refresh"}
+                      disabled={!chosen || working === "save"}
+                      onClick={() => void refresh()}
+                    >
+                      刷新候选
+                    </Button>
+                  </Group>
+                </Group>
+                {accounts.isError && (
+                  <Text px="md" pb="md" c="red">
+                    无法读取订阅账号。
                   </Text>
-                  <Text c="dimmed" size="xs">
-                    图片生成与参考图编辑
+                )}
+                {data.candidates.length ? (
+                  data.candidates.map(row)
+                ) : (
+                  <Text size="sm" c="dimmed" px="md" pb="md">
+                    {data.fetchedAt
+                      ? "没有新增候选。"
+                      : "选择账号并刷新后，可审核新增模型。"}
+                  </Text>
+                )}
+              </Paper>
+              <Paper withBorder>
+                <Stack p="md" gap={4}>
+                  <Title order={2} size="h4">
+                    网关模型
+                  </Title>
+                  <Text c="dimmed" size="sm">
+                    对话 {data.active.length} 个已启用 · 图片{" "}
+                    {data.imageModels.length} 个已启用
                   </Text>
                 </Stack>
-                <Badge color="green" variant="light">
-                  已启用
-                </Badge>
-              </Group>
-            ))}
-          </Paper>
+                {[...data.active, ...data.retired].map(row)}
+                {data.imageModels.map((id) => (
+                  <Group
+                    key={id}
+                    px="md"
+                    py="sm"
+                    justify="space-between"
+                    className={styles.row}
+                  >
+                    <Stack gap={4}>
+                      <Text size="sm" fw={650}>
+                        {id}
+                      </Text>
+                      <Text c="dimmed" size="xs">
+                        图片生成与参考图编辑
+                      </Text>
+                    </Stack>
+                    <Badge color="green" variant="light">
+                      已启用
+                    </Badge>
+                  </Group>
+                ))}
+              </Paper>
+            </>
+          )}
         </Stack>
       )}
       <Modal

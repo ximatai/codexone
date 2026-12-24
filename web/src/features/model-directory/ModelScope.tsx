@@ -43,7 +43,7 @@ export function ScopeFields({
   value: ScopeDraft;
   onChange: (v: ScopeDraft) => void;
   accounts?: Account[];
-  model: string;
+  model?: string;
   directory: Directory;
   now: number;
 }) {
@@ -53,13 +53,19 @@ export function ScopeFields({
     label:
       (masked ? `账号 ${i + 1}` : a.displayName || a.id) +
       " · " +
-      (accountBlock(a) ?? discovery(directory, a, model, now)?.[0] ?? "未核实"),
+      (accountBlock(a) ??
+        (model
+          ? (discovery(directory, a, model, now)?.[0] ?? "未核实")
+          : "状态正常")),
   }));
   for (const id of value.ids)
     if (!choices.some((c) => c.value === id))
       choices.push({ value: id, label: "原账号（未读取）" });
   const ids = value.automatic ? [] : value.ids;
-  const status = accounts && routeStatus(ids, accounts, model, now);
+  const status =
+    accounts && model !== undefined
+      ? routeStatus(ids, accounts, model, now)
+      : undefined;
   return (
     <Stack gap="xs">
       <Radio.Group

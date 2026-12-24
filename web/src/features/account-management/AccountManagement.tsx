@@ -12,6 +12,11 @@ import { EmptyState, ErrorState, LoadingState } from "../../shared/ui/States";
 import { useState } from "react";
 import { fetchDirectory } from "../model-directory/api";
 import { routeStatus, scopeOf } from "../model-directory/AvailabilityMatrix";
+import {
+  AccountCoverage,
+  RouteReview,
+} from "../model-directory/AccountCoverage";
+import { useRouteTraffic } from "../model-directory/routing";
 import { PoolConsole } from "./PoolConsole";
 import { Link, useSearchParams } from "react-router";
 import { localTime } from "../../shared/presentation";
@@ -57,6 +62,8 @@ export function AccountManagement({
     queryFn: ({ signal }) => fetchDirectory(signal),
     enabled: state.accounts.length > 0 && state.configured,
   });
+  const traffic = useRouteTraffic(!!directory.data && !embedded);
+  const review = state.accounts.find((a) => a.id === state.reviewId);
   function stopImpact(id: string) {
     if (!directory.data) return null;
     const now = Date.now() / 1000;
@@ -113,6 +120,29 @@ export function AccountManagement({
       className={embedded ? styles.overlayHost : styles.workspace}
       aria-labelledby={embedded ? undefined : "accounts-heading"}
     >
+      {review && !state.flow && directory.data && (
+        <Alert
+          mb="md"
+          color={review.mode === "enabled" ? "teal" : "blue"}
+          title={
+            review.mode === "enabled"
+              ? "账号已启用，请核对路由"
+              : "授权完成，请先核对路由"
+          }
+          withCloseButton
+          onClose={() => state.setReviewId(null)}
+        >
+          <RouteReview
+            key={review.id}
+            account={review}
+            accounts={state.accounts}
+            directory={directory.data}
+            traffic={traffic}
+            blocked={blocked}
+            enable={() => state.setMode(review, "enabled", true)}
+          />
+        </Alert>
+      )}
       {!embedded && (
         <>
           <Group justify="space-between" mb="xl">
@@ -252,6 +282,35 @@ export function AccountManagement({
                         />
                       )}
                     </Group>
+                    {directory.data && (
+                      <Stack gap={4} mb="sm">
+                        <AccountCoverage
+                          account={item}
+                          directory={directory.data}
+                          traffic={traffic}
+                        />
+                        <Group gap="xs">
+                          <Button
+                            component={Link}
+                            variant="light"
+                            size="compact-sm"
+                            to="/models?view=routes"
+                            state={{ routeAccount: item.id }}
+                          >
+                            管理路由
+                          </Button>
+                          <Button
+                            component={Link}
+                            variant="subtle"
+                            size="compact-sm"
+                            to="/models?view=diagnosis"
+                            state={{ routeAccount: item.id }}
+                          >
+                            诊断流量
+                          </Button>
+                        </Group>
+                      </Stack>
+                    )}
                     {item.mode === "enabled" && stopImpact(item.id)}
                     {item.mode === "draining" && (
                       <Alert mb="sm" color="yellow" title="仅续接已有会话">
@@ -995,6 +1054,12 @@ function DeviceAuthorization({
   const completed = state.accounts.find(
     (item) => item.id === result?.accountID,
   );
+  const directory = useQuery({
+    queryKey: ["model-directory"],
+    queryFn: ({ signal }) => fetchDirectory(signal),
+    enabled: !!completed,
+  });
+  const traffic = useRouteTraffic(!!completed);
   const pending = !result || result.status === "pending";
   return (
     <Stack gap="md">
@@ -1040,19 +1105,38 @@ function DeviceAuthorization({
           <Alert color="green" role="status">
             {state.flow?.accountID
               ? "重新授权已完成，账号身份与使用策略保持不变。"
-              : "授权已验证并保存，新账号默认禁用。"}
+              : completed?.mode === "enabled"
+                ? "账号已启用。请核对下方模型范围。"
+                : "授权已验证并保存，新账号默认禁用。"}
           </Alert>
-          {!state.flow?.accountID && completed?.mode === "disabled" && (
-            <Button
-              disabled={state.busy || state.locked}
-              onClick={() => state.setMode(completed, "enabled")}
-            >
-              启用
-            </Button>
+          {!state.flow?.accountID && completed && directory.data && (
+            <RouteReview
+              key={completed.id}
+              account={completed}
+              accounts={state.accounts}
+              directory={directory.data}
+              traffic={traffic}
+              blocked={state.busy || state.locked}
+              enable={() => state.setMode(completed, "enabled", true)}
+            />
           )}
-          {!state.flow?.accountID && completed?.mode === "enabled" && (
-            <Text>账号已启用。</Text>
-          )}
+          {!state.flow?.accountID &&
+            !directory.data &&
+            completed?.mode === "disabled" && (
+              <Button
+                disabled={state.busy || state.locked}
+                onClick={() => state.setMode(completed, "enabled")}
+              >
+                启用
+              </Button>
+            )}
+          {!state.flow?.accountID &&
+            completed?.mode === "enabled" &&
+            (state.noticeTone === "warning" ? (
+              <Alert color="orange">{state.notice}</Alert>
+            ) : (
+              <Text>账号已启用。</Text>
+            ))}
         </>
       )}
       {result?.status === "failed" && (

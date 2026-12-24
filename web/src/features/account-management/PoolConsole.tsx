@@ -170,6 +170,9 @@ export function PoolConsole({
         ) : panel === "matrix" ? (
           <Stack>
             <MatrixTable accounts={accounts} directory={data} />
+            <Button component={Link} to="/models?view=routes" variant="light">
+              配置模型路由
+            </Button>
             <Button component={Link} to="/models" variant="subtle">
               前往模型目录刷新发现结果
             </Button>

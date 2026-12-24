@@ -1,0 +1,279 @@
+import { test, expect } from "./fixtures";
+import { reviewFixture } from "./ui-review-fixture";
+import { expectNoHorizontalOverflow } from "./layout";
+
+test("account coverage, confirmed batch, revision conflict and private matrix", async ({
+  page,
+}, info) => {
+  const state = await reviewFixture(page);
+  state.accounts.splice(1, 2);
+  const [first, second] = state.accounts;
+  first.displayName = "合成主账号";
+  second.displayName = "合成新账号";
+  const directory = {
+    revision: 4,
+    active: ["demo-astra", "demo-sol", "demo-luna"].map((id, i) => ({
+      id,
+      state: "enabled",
+      reasoningEfforts: ["high"],
+      defaultReasoningEffort: "high",
+      routeAccounts: i === 2 ? [] : [first.id],
+    })),
+    observations: {
+      [first.id]: {
+        revision: first.revision,
+        observedAt: Math.floor(Date.now() / 1000),
+        models: ["demo-astra", "demo-sol"],
+      },
+    },
+    imageModels: [],
+    retired: [],
+    candidates: [],
+    account: null,
+    fetchedAt: null,
+    routing: {
+      strategy: "inherit",
+      effective: "balanced",
+      inherited: "balanced",
+      priority: [],
+    },
+  };
+  await page.route("**/api/models", (r) => r.fulfill({ json: directory }));
+  const group = (name: string | null, requests: number) => ({
+    name,
+    requests,
+    succeeded: requests,
+    tokenSamples: 0,
+    textSamples: 0,
+    totalSamples: 0,
+    rateSamples: 0,
+    tokenMedian: null,
+    tokenP95: null,
+    textMedian: null,
+    totalMedian: null,
+    rateMedian: null,
+  });
+  await page.route("**/api/usage/performance?*", (r) =>
+    r.fulfill({
+      json: {
+        truncated: false,
+        overall: group(null, 90),
+        models: {
+          count: 2,
+          rows: [group("demo-astra", 60), group("demo-sol", 30)],
+        },
+        accounts: { count: 1, rows: [group(first.id, 90)] },
+      },
+    }),
+  );
+  let writes = 0;
+  await page.route("**/api/models/scopes", (r) => {
+    expect(r.request().method()).toBe("PUT");
+    expect(r.request().postDataJSON()).toEqual({
+      revision: directory.revision,
+      changes: directory.active
+        .slice(0, 2)
+        .map((m) => ({ model: m.id, routeAccounts: [first.id, second.id] })),
+    });
+    directory.revision++;
+    if (++writes === 1)
+      return r.fulfill({ status: 409, json: { error: { code: "conflict" } } });
+    directory.active
+      .slice(0, 2)
+      .forEach((m) => m.routeAccounts.push(second.id));
+    return r.fulfill({ json: directory });
+  });
+  await page.goto("/#/accounts");
+  await page.getByRole("link", { name: "管理路由" }).nth(1).click();
+  await expect(page.getByText(/涉及 90 次执行/)).toBeVisible();
+  const modal = page.getByRole("dialog");
+  for (const n of [0, 1]) {
+    await page.getByRole("button", { name: "加入模型（2）" }).click();
+    await modal.getByRole("button", { name: "预览变更（2）" }).click();
+    expect(writes).toBe(n);
+    await modal.getByRole("button", { name: "确认保存（2）" }).click();
+    if (!n) {
+      await expect(modal.getByText(/本批未保存/)).toBeVisible();
+      await expect(
+        modal.getByRole("button", { name: "确认保存（2）" }),
+      ).toBeDisabled();
+      await modal
+        .getByRole("button", { name: "关闭", exact: true })
+        .last()
+        .click();
+    }
+  }
+  await expect(page.getByText(/已更新 2 个模型/)).toBeVisible();
+  await expect(page.getByText(/90 \/ 90/)).toBeVisible();
+  await page.goto("/#/models?view=routes");
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: "demo-sol 合成新账号 可参与" }),
+  ).toBeVisible();
+  await page.screenshot({
+    animations: "disabled",
+    path: info.outputPath("matrix.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "截图隐私模式" }).click();
+  await expect(page.getByText("合成新账号")).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoHorizontalOverflow(page);
+  await page.getByRole("tab", { name: "路由诊断" }).click();
+  await expect(page.getByText("模拟新请求", { exact: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  expect(writes).toBe(2);
+});
+
+test("device onboarding saves the reviewed scope before enable and reports failed discovery", async ({
+  page,
+}) => {
+  const state = await reviewFixture(page);
+  const [first, added] = [state.accounts[0], state.accounts[3]];
+  state.alerts = 0;
+  state.accounts.splice(1);
+  added.mode = "disabled";
+  const directory = {
+    revision: 3,
+    active: [
+      {
+        id: "demo-sol",
+        state: "enabled",
+        routeAccounts: [first.id],
+        defaultReasoningEffort: null,
+        reasoningEfforts: [],
+      },
+    ],
+    imageModels: [],
+    retired: [],
+    candidates: [],
+    account: null,
+    fetchedAt: null,
+  };
+  const writes: string[] = [];
+  await page.route("**/api/models", (r) => r.fulfill({ json: directory }));
+  await page.route("**/api/accounts/authorization", (r) =>
+    r.fulfill({
+      json: {
+        flowID: "demo-flow",
+        userCode: "SYNTH-CODE",
+        verificationURL: "https://auth.openai.com/codex/device",
+        intervalSeconds: 3,
+        expiresInSeconds: 900,
+      },
+    }),
+  );
+  await page.route("**/api/accounts/authorization/demo-flow", (r) => {
+    if (!state.accounts.includes(added)) state.accounts.push(added);
+    return r.fulfill({
+      json: { status: "completed", accountID: added.id, expiresInSeconds: 890 },
+    });
+  });
+  await page.route("**/api/models/scopes", (r) => {
+    expect(r.request().postDataJSON()).toEqual({
+      revision: 3,
+      changes: [{ model: "demo-sol", routeAccounts: [first.id, added.id] }],
+    });
+    writes.push("scope");
+    directory.revision++;
+    directory.active[0].routeAccounts.push(added.id);
+    return r.fulfill({ json: directory });
+  });
+  await page.route("**/api/accounts/" + added.id, (r) => {
+    expect(r.request().postDataJSON()).toEqual({
+      revision: added.revision,
+      mode: "enabled",
+    });
+    added.mode = "enabled";
+    added.revision++;
+    writes.push("enable");
+    return r.fulfill({ json: { account: added } });
+  });
+  await page.route("**/api/accounts/" + added.id + "/model-candidates", (r) => {
+    writes.push("discover");
+    return r.fulfill({
+      status: 503,
+      json: { error: { code: "observation_unavailable" } },
+    });
+  });
+  await page.goto("/#/accounts");
+  await page.getByRole("button", { name: "发起账号授权" }).click();
+  await page.getByRole("button", { name: "选择要加入的模型" }).click();
+  await page.getByRole("button", { name: "预览变更（1）" }).click();
+  expect(writes).toEqual([]);
+  await page.getByRole("button", { name: "确认保存（1）" }).click();
+  await page.getByRole("button", { name: "启用账号", exact: true }).click();
+  await expect(
+    page.getByRole("dialog").getByText(/账号已启用，模型列表刷新失败/),
+  ).toBeVisible();
+  expect(writes).toEqual(["scope", "enable", "discover"]);
+});
+
+test("oversized join stays local and primary standby with no samples stays unclassified", async ({
+  page,
+}) => {
+  const state = await reviewFixture(page);
+  for (let i = 0; i < state.accounts.length; i++)
+    state.accounts[i].id = "demo-" + String(i).padStart(56, "0");
+  const target = state.accounts[3];
+  const ids = state.accounts.filter((a) => a !== target).map((a) => a.id);
+  const directory = {
+    revision: 3,
+    active: Array.from({ length: 32 }, (_, i) => ({
+      id: "demo-model-" + i,
+      state: "enabled",
+      routeAccounts: ids,
+      defaultReasoningEffort: null,
+      reasoningEfforts: [],
+    })),
+    imageModels: [],
+    retired: [],
+    candidates: [],
+    account: null,
+    fetchedAt: null,
+    routing: {
+      strategy: "priority",
+      effective: "priority",
+      inherited: "balanced",
+      priority: [ids[0], target.id],
+    },
+  };
+  await page.route("**/api/models", (r) => r.fulfill({ json: directory }));
+  const empty = { count: 0, rows: [] };
+  await page.route("**/api/usage/performance?*", (r) =>
+    r.fulfill({
+      json: {
+        truncated: false,
+        overall: {
+          name: null,
+          requests: 0,
+          succeeded: 0,
+          tokenSamples: 0,
+          textSamples: 0,
+          totalSamples: 0,
+          rateSamples: 0,
+          tokenMedian: null,
+          tokenP95: null,
+          textMedian: null,
+          totalMedian: null,
+          rateMedian: null,
+        },
+        accounts: empty,
+        models: empty,
+      },
+    }),
+  );
+  await page.goto("/#/models?view=routes");
+  await page
+    .getByRole("button", { name: target.displayName, exact: true })
+    .click();
+  await expect(page.getByText("近七天暂无请求", { exact: true })).toBeVisible();
+  await expect(page.getByText(/近期使用的模型限制/)).toHaveCount(0);
+  await page.getByRole("button", { name: "加入模型（32）" }).click();
+  const modal = page.getByRole("dialog");
+  await expect(modal.getByText(/超过 8 KiB/)).toBeVisible();
+  await expect(modal.getByRole("button", { name: /预览变更/ })).toBeDisabled();
+  await modal.getByRole("radio", { name: /改为自动调度/ }).check();
+  await expect(modal.getByRole("button", { name: /预览变更/ })).toBeEnabled();
+  expect(state.writes).toEqual([]);
+});
