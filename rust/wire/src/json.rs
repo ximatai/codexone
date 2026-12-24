@@ -186,6 +186,15 @@ impl JsonValue {
         bytes: &[u8],
         root_keys: &[&str],
     ) -> Result<Self, JsonError> {
+        Self::decode_with_policy(bytes, Some(root_keys))
+    }
+
+    /// Require unique keys in every object, including objects nested in arrays.
+    pub fn decode_unique(bytes: &[u8]) -> Result<Self, JsonError> {
+        Self::decode_with_policy(bytes, None)
+    }
+
+    fn decode_with_policy(bytes: &[u8], root_keys: Option<&[&str]>) -> Result<Self, JsonError> {
         validate_depth(bytes)?;
         // Foundation recognizes this nonstandard UTF-32LE marker, but the Swift
         // order scanner falls back to sorted keys. Match that output while
@@ -380,7 +389,7 @@ fn bytes_chunks(bytes: &[u8], width: usize) -> Result<std::slice::ChunksExact<'_
 
 struct Parser<'a, 'keys> {
     remaining: &'a [u8],
-    root_keys: &'keys [&'keys str],
+    root_keys: Option<&'keys [&'keys str]>,
     sorted_objects: bool,
 }
 
@@ -425,12 +434,9 @@ impl<'a> Parser<'a, '_> {
 
             if let Some(key) = key {
                 if object.0.contains_key(key.as_ref()) {
-                    if depth == 0
-                        && self
-                            .root_keys
-                            .iter()
-                            .any(|name| canonical(name) == key.as_ref())
-                    {
+                    if self.root_keys.is_none_or(|keys| {
+                        depth == 0 && keys.iter().any(|name| canonical(name) == key.as_ref())
+                    }) {
                         return Err(JsonError::InvalidJson);
                     }
                     self.value(depth + 1, false)?;
