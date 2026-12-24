@@ -6,6 +6,8 @@
 
 ## 活动提案
 
+- [模型与路由](routing-console/proposal.md) · [验收](routing-console/tasks.md)
+
 - [CLI 0.180.0 兼容性](cli-180/proposal.md) · [验收](cli-180/tasks.md)
 
 - [空闲时升级](idle-upgrade/proposal.md) · [验收](idle-upgrade/tasks.md)

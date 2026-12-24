@@ -1,5 +1,5 @@
 import { keyReport } from "../../../tests/usage-reports";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderPrivate } from "../../../tests/render";
 import { AdminOverview } from "./AdminOverview";
@@ -91,7 +91,7 @@ it("shows authenticated daily totals, preserves missing costs, and opens actual 
   const view = renderPrivate(<AdminOverview />);
   await screen.findByText("剩余 1.0 MiB", { exact: true });
   expect(accounts.fetchAccounts).toHaveBeenCalledTimes(1);
-  expect(usage.fetchKeySummary).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(usage.fetchKeySummary).toHaveBeenCalledTimes(1));
   expect(
     vi
       .mocked(management.request)

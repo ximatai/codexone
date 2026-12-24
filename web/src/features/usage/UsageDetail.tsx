@@ -269,16 +269,20 @@ export function UsageDetail({
               detail.transport !== "images" && (
                 <Button
                   component={Link}
-                  to="/models"
+                  to="/models?view=diagnosis"
                   state={{
                     diagnose: {
                       keyId: detail.keyID,
                       model: detail.model,
-                      past: detail.rejectionReason
-                        ? rejectionReason(detail.rejectionReason)
-                        : detail.fault
-                          ? faults[detail.fault]
-                          : stage(detail),
+                      past:
+                        detail.routingReason &&
+                        Object.hasOwn(routingReasons, detail.routingReason)
+                          ? routingReasons[detail.routingReason]
+                          : detail.rejectionReason
+                            ? rejectionReason(detail.rejectionReason)
+                            : detail.fault
+                              ? faults[detail.fault]
+                              : stage(detail),
                     },
                   }}
                   variant="light"

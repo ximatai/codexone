@@ -67,6 +67,15 @@ fn first_values_win_and_duplicate_policy_applies_only_to_selected_root_keys() {
 }
 
 #[test]
+fn unique_keys_are_required_inside_arrays_and_after_unescaping() {
+    assert_eq!(
+        JsonValue::decode_unique(br#"{"changes":[{"id":1,"i\u0064":2}]}"#),
+        Err(JsonError::InvalidJson)
+    );
+    assert!(JsonValue::decode_unique(br#"{"changes":[{"id":1},{"id":2}]}"#).is_ok());
+}
+
+#[test]
 fn canonical_unicode_comparison_preserves_received_spelling() {
     let raw = r#"{"e\u0301":{"z":1,"a":2},"é":{"x":3}}"#;
     let value = JsonValue::decode(raw.as_bytes()).unwrap();

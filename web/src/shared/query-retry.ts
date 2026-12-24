@@ -9,7 +9,8 @@ export function retryWhenBusy(failureCount: number, error: unknown) {
     failureCount < BUSY_ATTEMPTS &&
     error instanceof ManagementError &&
     error.status === 429 &&
-    error.code === "usage_query_capacity"
+    (error.code === "usage_query_capacity" ||
+      error.code === "attention_query_capacity")
   );
 }
 

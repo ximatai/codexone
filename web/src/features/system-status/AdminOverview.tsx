@@ -1,3 +1,4 @@
+import { overviewRead } from "./overview-reader";
 import { PrivateName } from "../../shared/privacy-mask";
 import { overviewQuery } from "./overview-source";
 import { availabilityBlocker } from "./availability-blocker";
@@ -105,8 +106,8 @@ export function AdminOverview() {
   const attention = overviewQuery(
     useQuery({
       queryKey: attentionQueryKey,
-      queryFn: ({ signal }) => fetchAttention(signal),
-      enabled: !!owner.session,
+      queryFn: overviewRead(fetchAttention),
+      enabled: !!owner.session && live.httpStats,
       ...polling,
     }),
     live?.sources.attention,
@@ -114,8 +115,8 @@ export function AdminOverview() {
   const headroom = overviewQuery(
     useQuery({
       queryKey: ["overview", "headroom"],
-      queryFn: ({ signal }) => fetchHeadroom(signal),
-      enabled: !!owner.session,
+      queryFn: overviewRead(fetchHeadroom),
+      enabled: !!owner.session && live.httpStats,
       ...polling,
     }),
     live?.sources.headroom,

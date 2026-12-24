@@ -108,6 +108,14 @@ export function useOverviewLive(active: boolean) {
   const [mode, setMode] = useState<
     "connecting" | "live" | "polling" | "paused"
   >("connecting");
+  // Let a timely push snapshot satisfy the initial reads. A slow socket
+  // must not hold HTTP fallback until the full handshake timeout.
+  const [slowStart, setSlowStart] = useState(false);
+  useEffect(() => {
+    if (mode !== "connecting") return;
+    const timer = setTimeout(() => setSlowStart(true), 250);
+    return () => clearTimeout(timer);
+  }, [mode]);
   const [sources, setSources] = useState<Record<string, Freshness>>({});
   const [requestOutputRateMedian, setRequestOutputRateMedian] = useState<
     number | null
@@ -436,6 +444,10 @@ export function useOverviewLive(active: boolean) {
     displayed.inFlight?.freshness === "fresh" &&
     displayed.inFlight.lastSuccessAt != null;
   return {
+    httpStats:
+      mode === "live" ||
+      mode === "polling" ||
+      (mode === "connecting" && slowStart),
     failure,
     retry: () => retryConnection.current(),
     flightUnconfirmed,

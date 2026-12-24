@@ -1,5 +1,5 @@
 import { dailyReport, keyReport } from "../../../tests/usage-reports";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { renderPrivate } from "../../../tests/render";
 import { AdminOverview } from "./AdminOverview";
@@ -42,7 +42,7 @@ it("refreshes attention with the homepage and stops polling when the document is
     vi
       .mocked(management.request)
       .mock.calls.filter(([path]) => path === "/api/attention").length;
-  expect(reads()).toBe(1);
+  await waitFor(() => expect(reads()).toBe(1));
   await act(async () => vi.advanceTimersByTime(15000));
   expect(reads()).toBe(2);
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);

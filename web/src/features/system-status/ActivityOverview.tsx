@@ -1,3 +1,4 @@
+import { overviewRead } from "./overview-reader";
 import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
 import { overviewQuery } from "./overview-source";
 import type { useOverviewLive } from "./useOverviewLive";
@@ -191,7 +192,7 @@ export function ActivityOverview({
   const masked = usePrivacyMask();
   const control = refresh ?? localRefresh;
   const options = {
-    enabled: !!owner.session,
+    enabled: !!owner.session && (live?.httpStats ?? true),
     refetchInterval: control.interval,
     // Returning to the tab refetches only snapshots older than one refresh period.
     refetchOnWindowFocus: control.active && live?.mode !== "live",
@@ -201,7 +202,7 @@ export function ActivityOverview({
   const daily = overviewQuery(
     useQuery({
       queryKey: ["overview", "daily"],
-      queryFn: ({ signal }) => fetchDaily(signal),
+      queryFn: overviewRead(fetchDaily),
       ...options,
     }),
     live?.sources.daily,
@@ -209,7 +210,7 @@ export function ActivityOverview({
   const flight = overviewQuery(
     useQuery({
       queryKey: ["overview", "in-flight"],
-      queryFn: ({ signal }) => fetchInFlight(signal),
+      queryFn: overviewRead(fetchInFlight),
       ...options,
     }),
     live?.sources.inFlight,
@@ -218,7 +219,7 @@ export function ActivityOverview({
   const keySummary = overviewQuery(
     useQuery({
       queryKey: overviewKeys,
-      queryFn: ({ signal }) => fetchKeySummary(signal),
+      queryFn: overviewRead(fetchKeySummary),
       structuralSharing: mergeKeySummary,
       ...options,
     }),

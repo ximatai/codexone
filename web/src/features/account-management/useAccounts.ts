@@ -1,4 +1,6 @@
 import { knownAuthorizationFailureMessage } from "./authorization-failure";
+import { useQueryClient } from "@tanstack/react-query";
+import { parse as parseDirectory } from "../model-directory/api";
 import { useManagedMutation } from "../../shared/useManagedMutation";
 import { useManagementSession } from "../../shared/session";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -10,11 +12,13 @@ class AuthorizationCompletionError extends sessionAPI.ManagementError {}
 
 export function useAccounts() {
   const owner = useManagementSession();
+  const client = useQueryClient();
   const [session, setSession] = useState<sessionAPI.AdminSession | null>(
     owner.session,
   );
   const [checking, setChecking] = useState(true);
   const proof = useRef<string | null>(owner.session?.csrf ?? null);
+  const [reviewId, setReviewId] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [readAt, setReadAt] = useState<number | null>(null);
   const [configured, setConfigured] = useState(true);
@@ -24,7 +28,9 @@ export function useAccounts() {
   const [notice, setNoticeValue] = useState("");
   const [noticeTone, setNoticeTone] = useState("success");
   const [clock, setClock] = useState(performance.now());
-  function setNotice(text: string, tone = "success") {
+  const [retryId, setRetryId] = useState<string>();
+  function setNotice(text: string, tone = "success", retry?: string) {
+    setRetryId(retry);
     setNoticeValue(text);
     setNoticeTone(tone);
   }
@@ -70,6 +76,7 @@ export function useAccounts() {
             .discardAuthorization(pending.flowID, pending.csrf)
             .catch(() => {});
         clearFlow();
+        setReviewId(null);
         setNotice("管理会话已更新，请重新发起需要的授权流程。");
       }
       proof.current = fresh.csrf;
@@ -268,7 +275,9 @@ export function useAccounts() {
   });
   async function mutation<T>(
     work: (csrf: string, signal?: AbortSignal) => Promise<T>,
-    success: string | ((result: T) => { text: string; warning: boolean }),
+    success:
+      | string
+      | ((result: T) => { text: string; warning: boolean; retry?: string }),
   ) {
     if (!session || busy || locked || managed.busy) return;
     waitingRead.current?.abort();
@@ -283,7 +292,11 @@ export function useAccounts() {
         if (typeof success === "string") setNotice(success);
         else {
           const notice = success(result);
-          setNotice(notice.text, notice.warning ? "warning" : "success");
+          setNotice(
+            notice.text,
+            notice.warning ? "warning" : "success",
+            notice.retry,
+          );
         }
       },
       typeof success === "string" ? success : "额度观测已完成。",
@@ -382,10 +395,18 @@ export function useAccounts() {
       },
       pending.accountID
         ? "重新授权已完成，账号身份与使用策略保持不变。"
-        : "授权已验证并保存，新账号默认禁用。",
+        : (saved) => {
+            setReviewId(saved.id);
+            return {
+              text: "授权已验证并保存，新账号默认禁用。",
+              warning: false,
+            };
+          },
     );
   }
   async function cancel() {
+    if (flowStatus?.status === "completed" && noticeTone === "success")
+      setNotice("");
     const pending = flowRef.current;
     clearFlow();
     if (pending) {
@@ -402,10 +423,50 @@ export function useAccounts() {
     await cancel();
     await begin(target, "callback");
   }
-  function setMode(account: Account, mode: AccountMode) {
+  async function discoverModels(
+    id: string,
+    csrf: string,
+    signal?: AbortSignal,
+  ) {
+    try {
+      parseDirectory(
+        await sessionAPI.request(
+          "/api/accounts/" + encodeURIComponent(id) + "/model-candidates",
+          { method: "POST", csrf, signal, timeout: 35000 },
+        ),
+      );
+      void client.invalidateQueries({ queryKey: ["model-directory"] });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function retryDiscovery(id: string) {
     void mutation(
-      (csrf, signal) => api.setMode(account, mode, csrf, signal),
-      "账号策略已更新。",
+      (csrf, signal) => discoverModels(id, csrf, signal),
+      (ok) => ({
+        text: ok ? "模型列表已刷新。" : "账号已启用，模型列表刷新失败。",
+        warning: !ok,
+        retry: ok ? undefined : id,
+      }),
+    );
+  }
+  function setMode(account: Account, mode: AccountMode, discover = false) {
+    void mutation(
+      async (csrf, signal) => {
+        const saved = await api.setMode(account, mode, csrf, signal);
+        if (mode !== "enabled" || !discover || signal?.aborted)
+          return { failed: false };
+        return { failed: !(await discoverModels(saved.id, csrf, signal)) };
+      },
+      ({ failed }) => {
+        setReviewId(null);
+        return {
+          text: failed ? "账号已启用，模型列表刷新失败。" : "账号策略已更新。",
+          warning: failed,
+          retry: failed ? account.id : undefined,
+        };
+      },
     );
   }
   function forceStop(account: Account) {
@@ -458,6 +519,8 @@ export function useAccounts() {
   }
   return {
     accounts,
+    reviewId,
+    setReviewId,
     readAt,
     configured,
     checking,
@@ -478,6 +541,10 @@ export function useAccounts() {
     begin,
     complete,
     cancel,
+    retryDiscovery:
+      retryId && accounts.some((a) => a.id === retryId && a.mode === "enabled")
+        ? () => retryDiscovery(retryId)
+        : undefined,
     setMode,
     forceStop,
     invalidate,

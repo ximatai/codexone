@@ -1,0 +1,65 @@
+.flex {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.review {
+  background: var(--mantine-color-default-hover);
+  padding: var(--mantine-spacing-md);
+  border-radius: var(--mantine-radius-md);
+}
+.scroll {
+  max-width: 100%;
+  overflow: auto;
+  max-height: 65vh;
+}
+.scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--mantine-color-body);
+  z-index: 1;
+}
+.model,
+.name {
+  min-width: 112px;
+  max-width: 200px;
+  overflow-wrap: anywhere;
+}
+.name {
+  font-weight: 600;
+  color: var(--mantine-primary-color-filled);
+}
+.cell {
+  min-width: 96px;
+  padding: 4px 8px;
+  border-radius: var(--mantine-radius-sm);
+}
+.cell:hover,
+.cell:focus-visible {
+  background: var(--mantine-primary-color-light);
+}
+.hints {
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+}
+.hints summary,
+.mobileRow summary {
+  cursor: pointer;
+}
+.mobileRow,
+.mobileAccount {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--mantine-color-default-border);
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+.mobileRow summary {
+  min-height: 44px;
+}
+.mobileAccount {
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 6px 0;
+}

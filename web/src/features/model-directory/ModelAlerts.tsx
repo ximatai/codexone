@@ -1,3 +1,4 @@
+import { overviewRead } from "../system-status/overview-reader";
 import { Alert, Anchor, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
@@ -19,7 +20,6 @@ export function ModelAlerts({
     enabled: active,
     refetchInterval: active ? 60000 : (false as const),
     staleTime: 30000,
-    retry: false,
   };
   const directory = useQuery({
     ...options,
@@ -37,10 +37,11 @@ export function ModelAlerts({
     enabled: active && !!directory.data,
     queryKey: ["model-idle"],
     refetchInterval: active ? 900000 : false,
-    queryFn: async ({ signal }) =>
+    queryFn: overviewRead(async (signal) =>
       z
         .object({ models: z.array(z.string()).max(48) })
         .parse(await request("/api/usage/model-idle", { signal })),
+    ),
   });
   if (!directory.data || directory.isError) return null;
   const now = Math.floor(
@@ -51,11 +52,13 @@ export function ModelAlerts({
       const pool = routeStatus(scopeOf(m), accounts, m.id, now);
       const issues = [];
       if (!pool.count) issues.push("没有可选账号（" + pool.reason + "）");
-      else if (pool.count === 1) issues.push("仅一个可选账号");
+
       if (keys.isSuccess && !keys.data.some((k) => !keyBlock(k, m, now)))
         issues.push("没有匹配模型和档位的有效 Key");
       if (idle.isSuccess && idle.data.models.includes(m.id))
         issues.push("已有 30 天无生成准入记录");
+      if (pool.count === 1 && (accounts.length > 1 || issues.length > 0))
+        issues.unshift("仅一个可选账号");
       return { model: m.id, issues, critical: !pool.count };
     })
     .filter((r) => r.issues.length);

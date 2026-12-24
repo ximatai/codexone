@@ -28,15 +28,16 @@ import {
 } from "../model-directory/api";
 import type { Account } from "./api";
 
-const names: Record<Strategy, string> = {
+export const names: Record<Strategy, string> = {
   inherit: "继承服务配置",
   balanced: "均衡分配",
   soonest_reset: "最早重置优先",
   priority: "主备模式",
 };
-const descriptions: Record<Strategy, string> = {
+export const descriptions: Record<Strategy, string> = {
   inherit: "使用服务启动时的配置。升级后未设置策略的网关默认沿用该配置。",
-  balanced: "优先使用在途请求最少的账号，负载相同则按请求标识分配。",
+  balanced:
+    "优先使用在途请求最少的账号，负载相同时优先考虑近期成功或列表列出的账号，再按请求标识分配。",
   soonest_reset:
     "负载相同的纯文本对话优先使用有余额且重置更早的账号。有任何候选缺少可信额度时整组退回均衡分配。",
   priority:
@@ -208,7 +209,11 @@ export function RouteSettings({
   );
 }
 
-export function RouteSimulation({ directory, accounts }: Props) {
+export function RouteSimulation({
+  directory,
+  accounts,
+  initialModel,
+}: Props & { initialModel?: string }) {
   const session = useManagementSession();
   const masked = usePrivacyMask();
   const keys = useQuery({
@@ -220,7 +225,9 @@ export function RouteSimulation({ directory, accounts }: Props) {
   const [key, setKey] = useState<string | null>(null);
   const [kind, setKind] = useState("text");
   const [model, setModel] = useState<string | null>(
-    directory.active[0]?.id ?? null,
+    directory.active.find((m) => m.id === initialModel)?.id ??
+      directory.active[0]?.id ??
+      null,
   );
   const [selection, setEffort] = useState<string | null>();
   const [run, setRun] = useState(0);
@@ -266,9 +273,15 @@ export function RouteSimulation({ directory, accounts }: Props) {
   return (
     <Stack>
       <Text size="sm">
-        当前策略 · {names[directory.routing!.effective]}
-        。模拟全新请求，只读本地数据，不发起上游请求或占用额度。未解密或刷新凭证，未模拟会话亲和。并发变化和均衡时的请求标识会影响实际选择。
+        当前策略 · {names[directory.routing!.effective]}·
+        仅本地模拟，不消耗额度。
       </Text>
+      <details>
+        <summary>模拟范围</summary>
+        <Text size="sm" c="dimmed">
+          仅模拟新请求，不刷新凭证或模拟会话亲和。并发和请求标识会影响实际选择。
+        </Text>
+      </details>
       <div className={styles.previewGrid}>
         <Select
           label="模拟 Key"

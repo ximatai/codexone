@@ -1,0 +1,148 @@
+import { useState } from "react";
+import { Button, Group, Stack, Text } from "@mantine/core";
+import { Link } from "react-router";
+import { accountName } from "../../shared/account-presentation";
+import { PrivateName } from "../../shared/privacy-mask";
+import type { Account } from "../account-management/api";
+import type { Directory } from "./api";
+import { coverage, type Traffic } from "./routing";
+import { ScopeResult, type SavedScope } from "./ScopeResult";
+import { ScopeEditor, joinEdit, type Edit } from "./ScopeEditor";
+
+export function AccountCoverage({
+  account,
+  directory,
+  traffic,
+  hideCoverage = false,
+}: {
+  hideCoverage?: boolean;
+  account: Account;
+  directory: Directory;
+  traffic: Traffic;
+}) {
+  const c = coverage(directory, account.id, traffic);
+  const total = traffic.data?.overall.requests;
+  const share =
+    total && c.requests !== undefined && !traffic.data?.truncated
+      ? c.requests / total
+      : undefined;
+  return (
+    <Stack gap={4}>
+      <Text size="sm">
+        范围内 {c.models.length} / {directory.active.length} 个对话模型
+        {c.requests !== undefined &&
+          (traffic.data?.truncated ? " · 样本内执行 " : " · 近七天执行 ") +
+            c.requests +
+            " 次"}
+        {share !== undefined && " · 占比 " + (share * 100).toFixed(1) + "%"}
+      </Text>
+      {!hideCoverage && c.total > 0 && !traffic.data?.truncated && (
+        <Text size="xs" c="dimmed">
+          近七天模型覆盖 {c.covered} / {c.total} 次执行（
+          {Math.floor((c.covered / c.total) * 100)}%）
+        </Text>
+      )}
+      {c.missed.length > 0 && (
+        <Text size="sm" c="orange" className="wrap-anywhere">
+          近期使用的 {c.missed.length} 个模型未包含此账号，涉及{" "}
+          {c.total - c.covered} 次执行。
+        </Text>
+      )}
+      {traffic.message && (
+        <Text size="xs" c="dimmed">
+          {traffic.message}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+export function RouteReview({
+  account,
+  accounts,
+  directory,
+  traffic,
+  blocked,
+  enable,
+}: {
+  account: Account;
+  accounts: Account[];
+  directory: Directory;
+  traffic: Traffic;
+  blocked: boolean;
+  enable: () => void;
+}) {
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [saved, setSaved] = useState<SavedScope>();
+  const [saving, setSaving] = useState(false);
+  const { excluded, models } = coverage(directory, account.id, traffic);
+  return (
+    <Stack gap="xs">
+      <Text fw={600}>
+        <PrivateName>{accountName(account.id, accounts)}</PrivateName>
+      </Text>
+      <Text size="sm">
+        范围内 {models.length} / {directory.active.length} 个模型
+        {account.mode === "disabled" ? " · 启用后刷新模型列表" : ""}
+      </Text>
+      {traffic.message && (
+        <Text size="xs" c="dimmed">
+          {traffic.message}
+        </Text>
+      )}
+      {saved && (
+        <ScopeResult
+          close={() => setSaved(undefined)}
+          saved={saved}
+          directory={directory}
+          accounts={accounts}
+          traffic={traffic}
+        />
+      )}
+      <Group gap="xs">
+        {excluded.length > 0 && (
+          <Button
+            disabled={blocked || saving}
+            variant={account.mode === "disabled" ? "light" : "filled"}
+            size="xs"
+            onClick={() =>
+              setEdit(joinEdit(directory, excluded, account, traffic))
+            }
+          >
+            选择要加入的模型
+          </Button>
+        )}
+        {account.mode === "disabled" && (
+          <Button
+            size="xs"
+            disabled={blocked || saving || account.authorization !== "ready"}
+            onClick={enable}
+          >
+            {saved || !excluded.length ? "启用账号" : "保留范围并启用"}
+          </Button>
+        )}
+        <Button
+          component={Link}
+          to="/models?view=routes"
+          state={{ routeAccount: account.id }}
+          variant="subtle"
+          size="xs"
+        >
+          查看路由详情
+        </Button>
+      </Group>
+      {edit && (
+        <ScopeEditor
+          edit={edit}
+          accounts={accounts}
+          close={() => setEdit(null)}
+          saving={setSaving}
+          done={(result) => {
+            setEdit(null);
+            setSaved(result);
+          }}
+        />
+      )}
+    </Stack>
+  );
+}

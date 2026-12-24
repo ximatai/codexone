@@ -101,6 +101,36 @@ impl Snapshot {
         Ok(())
     }
 
+    fn set_scopes(&mut self, body: &Map<String, Value>) -> Result<HashSet<String>> {
+        let changes = body
+            .get("changes")
+            .and_then(Value::as_array)
+            .filter(|changes| (1..=32).contains(&changes.len()))
+            .ok_or(Error::InvalidCommand)?;
+        if !fields_only(body, &["revision", "changes"]) {
+            return Err(Error::InvalidCommand);
+        }
+        let mut models = HashSet::new();
+        let mut accounts = HashSet::new();
+        for change in changes {
+            let fields = change.as_object().ok_or(Error::InvalidCommand)?;
+            let model = fields
+                .get("model")
+                .and_then(Value::as_str)
+                .ok_or(Error::InvalidCommand)?;
+            if !fields_only(fields, &["model", "routeAccounts"])
+                || !models.insert(model)
+                || !self.active.iter().any(|entry| entry.id == model)
+            {
+                return Err(Error::InvalidCommand);
+            }
+            let scope = fields.get("routeAccounts").ok_or(Error::InvalidCommand)?;
+            self.set_scope(model, scope)?;
+            accounts.extend(self.route_accounts(model).iter().cloned());
+        }
+        Ok(accounts)
+    }
+
     fn describe_scope(&self, model: &str, row: &mut Value) {
         let ids = self.route_accounts(model);
         row["account"] = json!(if ids.len() == 1 { ids.first() } else { None });
@@ -301,7 +331,11 @@ impl Directory {
                         || request.headers().contains_key(header::CONTENT_ENCODING) {
                         return Err(Error::InvalidCommand);
                     }
-                    let body = JsonValue::decode(request.body()).map_err(|_| Error::InvalidCommand)?;
+                    let body = if matches!(route, Endpoint::Scopes) {
+                        JsonValue::decode_unique(request.body())
+                    } else {
+                        JsonValue::decode(request.body())
+                    }.map_err(|_| Error::InvalidCommand)?;
                     let body = serde_json::from_slice::<Value>(&body.encode(false)).map_err(|_| Error::InvalidCommand)?;
                     let fields = body.as_object().ok_or(Error::InvalidCommand)?;
                     if matches!(route,Endpoint::Preview){return self.preview(fields).await;}
@@ -591,7 +625,7 @@ impl Directory {
             .ok_or(Error::InvalidCommand)?;
         let id = if matches!(
             route,
-            Endpoint::Routing | Endpoint::Batch | Endpoint::Discovery
+            Endpoint::Routing | Endpoint::Batch | Endpoint::Discovery | Endpoint::Scopes
         ) {
             ""
         } else {
@@ -600,7 +634,7 @@ impl Directory {
                 .filter(|id| (1..=128).contains(&id.len()))
                 .ok_or(Error::InvalidCommand)?
         };
-        let (next, expected_account, previous) = {
+        let (next, expected_account, previous, check_accounts) = {
             let state = self.state.lock().unwrap();
             if state.snapshot.revision != expected {
                 return Err(Error::Conflict);
@@ -611,6 +645,7 @@ impl Directory {
             let now = crate::unix_time();
             let discovery = state.discovery.as_ref();
             let mut account = None;
+            let mut check_accounts = HashSet::new();
             match route {
                 Endpoint::Discovery if fields_only(body, &["revision", "enabled"]) => {
                     next.auto_discovery = body
@@ -626,6 +661,7 @@ impl Directory {
                 Endpoint::Routing => {
                     next.routing = Routing::parse(body)?;
                 }
+                Endpoint::Scopes => check_accounts = next.set_scopes(body)?,
                 Endpoint::Scope => {
                     if !fields_only(body, &["revision", "model", "routeAccounts"])
                         || !body.contains_key("routeAccounts")
@@ -706,16 +742,13 @@ impl Directory {
             if let Some(scope) = body.get("routeAccounts") {
                 next.set_scope(id, scope)?;
             }
+            if body.contains_key("routeAccounts") || matches!(route, Endpoint::Restore) {
+                check_accounts.extend(next.route_accounts(id).iter().cloned());
+            }
             next.validate(self.config.image_generation.as_ref())?;
-            (next, account, state.snapshot.clone())
+            (next, account, state.snapshot.clone(), check_accounts)
         };
         let images = self.image_models();
-        let check_accounts =
-            if body.contains_key("routeAccounts") || matches!(route, Endpoint::Restore) {
-                next.route_accounts(id).to_vec()
-            } else {
-                Vec::new()
-            };
         let replacements =
             if matches!(route, Endpoint::Batch) && body.contains_key("replaceAccount") {
                 body["models"]
@@ -728,6 +761,7 @@ impl Directory {
                 Vec::new()
             };
         let routing_change = matches!(route, Endpoint::Routing);
+        let batch_scopes = matches!(route, Endpoint::Scopes);
         let candidate = body
             .get("candidateRevision")
             .and_then(Value::as_str)
@@ -756,6 +790,9 @@ impl Directory {
                 let exists:bool=tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1)",[id],|row|row.get(0))?;
                 if !exists {
+                    if batch_scopes {
+                        return Err(Error::InvalidCommand);
+                    }
                     return Err(Error::UnknownAccount);
                 }
             }
@@ -792,6 +829,7 @@ enum Endpoint<'a> {
     Discovery,
     Routing,
     Scope,
+    Scopes,
     Preview,
     Compatibility,
     Change,
@@ -811,6 +849,7 @@ impl<'a> Endpoint<'a> {
             (&Method::PUT, "/api/models/batch") => Self::Batch,
             (&Method::PUT, "/api/models/discovery") => Self::Discovery,
             (&Method::PUT, "/api/models/scope") => Self::Scope,
+            (&Method::PUT, "/api/models/scopes") => Self::Scopes,
             (&Method::PUT, "/api/models/routing") => Self::Routing,
             (&Method::POST, "/api/models/preview") => Self::Preview,
             (&Method::POST, "/api/models/compatibility") => Self::Compatibility,

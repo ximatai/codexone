@@ -783,13 +783,23 @@ fn request_with_headers(
     token: Option<&str>,
     body: Option<Value>,
 ) -> (u16, String, Value) {
-    let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    socket.set_read_timeout(Some(WAIT)).unwrap();
     let body = body.map_or_else(String::new, |body| body.to_string());
     let authorization = token.map_or_else(String::new, |token| {
         format!("Authorization: Bearer {token}\r\n")
     });
-    write!(socket, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    raw_request(port, method, path, &authorization, &body)
+}
+
+fn raw_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> (u16, String, Value) {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    socket.set_read_timeout(Some(WAIT)).unwrap();
+    write!(socket, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
     let mut response = String::new();
     socket.read_to_string(&mut response).unwrap();
     let (head, body) = response.split_once("\r\n\r\n").unwrap();
@@ -1000,6 +1010,20 @@ fn websocket_pool_keeps_connection_owner_and_force_stops_active_and_idle_work() 
     );
     assert_eq!(status, 201, "{issued}");
     let key = issued["secret"].as_str().unwrap();
+    let set_scope = |revision, ids: &[&str]| {
+        let (status, result) = request(
+            admin,
+            "PUT",
+            "/api/models/scopes",
+            Some(ADMIN),
+            Some(
+                json!({"revision":revision,"changes":[{"model":"synth-text","routeAccounts":ids}]}),
+            ),
+        );
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["active"][0]["routeAccounts"], json!(ids));
+    };
+    set_scope(0, &["account-a"]);
     let mut active_socket = dial_ws(data, key);
     assert!(
         requests.try_recv().is_err(),
@@ -1035,13 +1059,20 @@ fn websocket_pool_keeps_connection_owner_and_force_stops_active_and_idle_work() 
 
     let revision_a = mode_for(admin, "account-a", "draining", 1);
     let revision_b = mode_for(admin, "account-b", "enabled", 1);
-    let (status, bridged) = request(
-        data,
-        "POST",
-        "/v1/responses",
-        Some(key),
-        Some(json!({"model": "synth-text", "input": "bridge"})),
-    );
+    // A drains existing work. Only the expanded range lets a new request reach B.
+    let bridge = || {
+        request(
+            data,
+            "POST",
+            "/v1/responses",
+            Some(key),
+            Some(json!({"model": "synth-text", "input": "bridge"})),
+        )
+    };
+    assert_eq!(bridge().0, 503);
+    assert!(requests.try_recv().is_err());
+    set_scope(1, &["account-a", "account-b"]);
+    let (status, bridged) = bridge();
     assert_eq!(status, 200, "{bridged}");
     assert_eq!(
         requests.recv_timeout(WAIT).unwrap(),
@@ -1976,6 +2007,181 @@ fn priming_completed() -> Value {
         "id":"resp_synth_priming","status":"completed","model":"synth-text","output":[],
         "usage":{"input_tokens":5,"output_tokens":3,"input_tokens_details":{"cached_tokens":0}}
     }})
+}
+
+#[test]
+fn model_scopes_commit_once_and_reject_the_entire_batch_on_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("state")).unwrap();
+    let master = "6e".repeat(32);
+    private(&root.join("master"), &master);
+    private(&root.join("admin"), ADMIN);
+    private(
+        &root.join("pool.json"),
+        &json!({
+            "models": (["synth-a", "synth-b"].map(|id| json!({
+                "id": id, "inputMicrosPerMillion": 0, "outputMicrosPerMillion": 0
+            }))),
+            "reservedMicros": 10
+        })
+        .to_string(),
+    );
+    let upstream = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    let path = root.join("state/core.sqlite");
+    let db = Database::open_or_create(&path).unwrap();
+    let cipher = AccountCredentialCipher::from_hex(&master, &[]).unwrap();
+    for id in ["account-a", "account-b"] {
+        seed_account(
+            &db,
+            &cipher,
+            port,
+            id,
+            ("disabled", "ready", None),
+            unix_time(),
+        );
+    }
+    drop(db);
+
+    let (mut gateway, _, admin) = launch(root, port);
+    let scopes = "/api/models/scopes";
+    let put = |body| request(admin, "PUT", scopes, Some(ADMIN), Some(body));
+    let get = |path| request(admin, "GET", path, Some(ADMIN), None).1;
+    let first = json!({"model":"synth-a","routeAccounts":["account-a","account-b"]});
+    let second = json!({"model":"synth-b","routeAccounts":["account-b"]});
+    let batch = json!({"revision":0,"changes":[first,second]});
+    assert_eq!(
+        request(admin, "PUT", scopes, None, Some(batch.clone())).0,
+        403
+    );
+    let origin = format!("Origin: http://127.0.0.1:{admin}\r\n");
+    let (status, head, session) = raw_request(
+        admin,
+        "POST",
+        "/api/session",
+        &origin,
+        &json!({"username":"admin","secret":ADMIN}).to_string(),
+    );
+    assert_eq!(status, 200);
+    let cookie = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("set-cookie")
+                .then(|| value.trim().split(';').next().unwrap())
+        })
+        .unwrap();
+    let headers = format!("{origin}Cookie: {cookie}\r\n");
+    let write = |headers: &str, body: &str| raw_request(admin, "PUT", scopes, headers, body);
+    assert_eq!(
+        write(&headers, &batch.to_string()).2["error"]["code"],
+        "invalid_csrf"
+    );
+    let headers = format!(
+        "{headers}X-Codexone-CSRF: {}\r\n",
+        session["csrf"].as_str().unwrap()
+    );
+    let (status, _, saved) = write(&headers, &batch.to_string());
+    assert_eq!(status, 200);
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["active"][0]["routeAccounts"], first["routeAccounts"]);
+    assert_eq!(saved["active"][1]["account"], "account-b");
+    assert_eq!(saved, get("/api/models"));
+    let history = get("/api/models/history");
+    assert_eq!(history["history"].as_array().unwrap().len(), 1);
+    assert_eq!(history["history"][0]["revision"], 0);
+    assert_eq!(put(batch).0, 409);
+    let clear = json!({"model":"synth-a","routeAccounts":[]});
+    for invalid in [
+        clear.clone(),
+        json!({"model":"missing","routeAccounts":[]}),
+        json!({"model":"synth-b"}),
+        json!({"model":"synth-b","routeAccounts":null}),
+        json!({"model":"synth-b","routeAccounts":[],"extra":true}),
+        json!({"model":"synth-b","routeAccounts":vec!["account-b";65]}),
+        json!({"model":"synth-b","routeAccounts":["account-b","account-b"]}),
+        json!({"model":"synth-b","routeAccounts":["missing"]}),
+    ] {
+        assert_eq!(put(json!({"revision":1,"changes":[clear,invalid]})).0, 400);
+    }
+    for invalid in [
+        json!({"revision":1,"changes":[]}),
+        json!({"revision":1,"changes":vec![clear.clone();33]}),
+        json!({"revision":1,"changes":[clear],"extra":true}),
+    ] {
+        assert_eq!(put(invalid).0, 400);
+    }
+    let duplicate =
+        r#"{"revision":1,"changes":[{"model":"synth-a","routeAccounts":[],"routeAccounts":[]}]}"#;
+    assert_eq!(write(&headers, duplicate).0, 400);
+    assert_eq!(write(&headers, &" ".repeat(8193)).0, 413);
+    assert_eq!(get("/api/models"), saved);
+    assert_eq!(get("/api/models/history"), history);
+    let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let stored: String = db
+        .query_row(
+            "SELECT account FROM model_directory_routes WHERE model='synth-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored).unwrap(),
+        first["routeAccounts"]
+    );
+    drop(db);
+    // Race two different complete drafts against the same revision.
+    let drafts = [
+        json!({"revision":1,"changes":[clear,second]}),
+        json!({"revision":1,"changes":[
+            {"model":"synth-a","routeAccounts":["account-b"]},
+            {"model":"synth-b","routeAccounts":[]}
+        ]}),
+    ];
+    let barrier = std::sync::Barrier::new(2);
+    let race = |i: usize| {
+        barrier.wait();
+        put(drafts[i].clone())
+    };
+    let results = thread::scope(|scope| {
+        let other = scope.spawn(|| race(1));
+        [race(0), other.join().unwrap()]
+    });
+    let winner = usize::from(results[0].0 != 200);
+    assert_eq!(results[winner].0, 200);
+    assert_eq!(results[1 - winner].0, 409);
+    let updated = &results[winner].1;
+    for i in 0..2 {
+        assert_eq!(
+            updated["active"][i]["routeAccounts"],
+            drafts[winner]["changes"][i]["routeAccounts"]
+        );
+    }
+    assert_eq!(&get("/api/models"), updated);
+    assert_eq!(updated["revision"], 2);
+
+    gateway.terminate();
+
+    let (mut gateway, _, admin) = launch(root, port);
+    let get = |path| request(admin, "GET", path, Some(ADMIN), None).1;
+    assert_eq!(get("/api/models")["active"], updated["active"]);
+    let history = get("/api/models/history");
+    assert_eq!(history["history"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        history["history"][0]["models"][0]["routeAccounts"],
+        first["routeAccounts"]
+    );
+    let retire = json!({"revision":2,"model":"synth-b","enabled":false});
+    let (status, retired) = request(admin, "PUT", "/api/models", Some(ADMIN), Some(retire));
+    assert_eq!(status, 200);
+    let invalid = json!({"revision":3,"changes":[first,second]});
+    assert_eq!(
+        request(admin, "PUT", scopes, Some(ADMIN), Some(invalid)).0,
+        400
+    );
+    assert_eq!(get("/api/models"), retired);
+    gateway.terminate();
 }
 
 #[test]
