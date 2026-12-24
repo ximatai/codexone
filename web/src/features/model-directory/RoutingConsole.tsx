@@ -327,7 +327,7 @@ export function RoutingConsole({
             </Group>
           )}
           {focus && summary && (
-            <div className={styles.review}>
+            <section className={styles.review} aria-label="当前账号路由">
               <Stack gap="xs">
                 <Group gap="xs">
                   <Text fw={650} className="wrap-anywhere">
@@ -396,7 +396,7 @@ export function RoutingConsole({
                   )}
                 </Group>
               </Stack>
-            </div>
+            </section>
           )}
           <Group gap="xs">
             <TextInput

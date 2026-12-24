@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, emptyPerformance, performanceGroup } from "./fixtures";
 import { reviewFixture } from "./ui-review-fixture";
 import { expectNoHorizontalOverflow } from "./layout";
 
@@ -39,30 +39,19 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
     },
   };
   await page.route("**/api/models", (r) => r.fulfill({ json: directory }));
-  const group = (name: string | null, requests: number) => ({
-    name,
-    requests,
-    succeeded: requests,
-    tokenSamples: 0,
-    textSamples: 0,
-    totalSamples: 0,
-    rateSamples: 0,
-    tokenMedian: null,
-    tokenP95: null,
-    textMedian: null,
-    totalMedian: null,
-    rateMedian: null,
-  });
   await page.route("**/api/usage/performance?*", (r) =>
     r.fulfill({
       json: {
         truncated: false,
-        overall: group(null, 90),
+        overall: performanceGroup(null, 90),
         models: {
           count: 2,
-          rows: [group("demo-astra", 60), group("demo-sol", 30)],
+          rows: [
+            performanceGroup("demo-astra", 60),
+            performanceGroup("demo-sol", 30),
+          ],
         },
-        accounts: { count: 1, rows: [group(first.id, 90)] },
+        accounts: { count: 1, rows: [performanceGroup(first.id, 90)] },
       },
     }),
   );
@@ -85,10 +74,12 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
   });
   await page.goto("/#/accounts");
   await page.getByRole("link", { name: "管理路由" }).nth(1).click();
-  await expect(page.getByText(/涉及 90 次执行/)).toBeVisible();
+  const review = page.getByRole("region", { name: "当前账号路由" });
+  await expect(review).toContainText(second.displayName);
+  await expect(review.getByText(/涉及 90 次执行/)).toBeVisible();
   const modal = page.getByRole("dialog");
   for (const n of [0, 1]) {
-    await page.getByRole("button", { name: "加入模型（2）" }).click();
+    await review.getByRole("button", { name: "加入模型（2）" }).click();
     await modal.getByRole("button", { name: "预览变更（2）" }).click();
     expect(writes).toBe(n);
     await modal.getByRole("button", { name: "确认保存（2）" }).click();
@@ -104,7 +95,7 @@ test("account coverage, confirmed batch, revision conflict and private matrix", 
     }
   }
   await expect(page.getByText(/已更新 2 个模型/)).toBeVisible();
-  await expect(page.getByText(/90 \/ 90/)).toBeVisible();
+  await expect(review.getByText(/90 \/ 90/)).toBeVisible();
   await page.goto("/#/models?view=routes");
   await page.reload();
   await expect(
@@ -239,29 +230,8 @@ test("oversized join stays local and primary standby with no samples stays uncla
     },
   };
   await page.route("**/api/models", (r) => r.fulfill({ json: directory }));
-  const empty = { count: 0, rows: [] };
   await page.route("**/api/usage/performance?*", (r) =>
-    r.fulfill({
-      json: {
-        truncated: false,
-        overall: {
-          name: null,
-          requests: 0,
-          succeeded: 0,
-          tokenSamples: 0,
-          textSamples: 0,
-          totalSamples: 0,
-          rateSamples: 0,
-          tokenMedian: null,
-          tokenP95: null,
-          textMedian: null,
-          totalMedian: null,
-          rateMedian: null,
-        },
-        accounts: empty,
-        models: empty,
-      },
-    }),
+    r.fulfill({ json: emptyPerformance() }),
   );
   await page.goto("/#/models?view=routes");
   await page

@@ -1,5 +1,5 @@
 import { openKeyDetails } from "./key-details";
-import { expect, test } from "./fixtures";
+import { emptyPerformance, expect, test } from "./fixtures";
 import { mkdir } from "node:fs/promises";
 import { reportFixture } from "../../src/features/usage/usage.test-data";
 import { observationFixture } from "../../src/features/account-management/observation.test-data";
@@ -121,6 +121,7 @@ test("round two overview, usage, account name and key expiration", async ({
         account: null,
         fetchedAt: null,
       };
+    else if (path === "/api/usage/performance") json = emptyPerformance();
     else if (path === "/api/usage/model-idle") json = { models: [] };
     else if (path === "/api/keys/options")
       json = { models: ["synthetic-text"], imageModels: [] };

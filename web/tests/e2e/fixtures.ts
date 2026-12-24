@@ -36,3 +36,27 @@ export async function gotoUsage(page: Page, now = new Date()) {
   const end = now.toISOString().slice(0, 10);
   await page.goto(`/#/usage?start=${start}&end=${end}&page=1`);
 }
+
+export const performanceGroup = (name: string | null, requests: number) => ({
+  name,
+  requests,
+  succeeded: requests,
+  tokenSamples: 0,
+  textSamples: 0,
+  totalSamples: 0,
+  rateSamples: 0,
+  tokenMedian: null,
+  tokenP95: null,
+  textMedian: null,
+  totalMedian: null,
+  rateMedian: null,
+});
+
+export function emptyPerformance() {
+  return {
+    truncated: false,
+    overall: performanceGroup(null, 0),
+    accounts: { count: 0, rows: [] },
+    models: { count: 0, rows: [] },
+  };
+}
