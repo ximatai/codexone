@@ -59,7 +59,7 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `@oxlint/binding-win32-arm64-msvc` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-arm64-msvc/1.94.0)（2026-12-24） |
 | `@oxlint/binding-win32-ia32-msvc` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-ia32-msvc/1.94.0)（2026-12-24） |
 | `@oxlint/binding-win32-x64-msvc` | 1.94.0 | MIT | [registry 声明已核验](https://registry.npmjs.org/%40oxlint%2Fbinding-win32-x64-msvc/1.94.0)（2026-12-24） |
-| `@playwright/test` | 1.66.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
+| `@playwright/test` | 1.66.1 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
 | `@reduxjs/toolkit` | 2.13.0 | MIT | 正文已读：`LICENSE` |
 | `immer` | 11.2.9 | MIT | 正文已读：`LICENSE` |
 | `@remix-run/route-pattern` | 0.22.1 | MIT | 正文已读：`LICENSE` |
@@ -200,8 +200,8 @@ Rust 候选构建从网关 `Cargo.lock` 对应的 vendored crates 收集 LICENSE
 | `parse5` | 8.1.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/parse5/8.1.1)（2026-11-18） |
 | `picocolors` | 1.1.1 | ISC | 正文已读：`LICENSE` |
 | `picomatch` | 4.0.7 | MIT | 正文已读：`LICENSE` |
-| `playwright` | 1.66.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
-| `playwright-core` | 1.66.0 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
+| `playwright` | 1.66.1 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
+| `playwright-core` | 1.66.1 | Apache-2.0 | 正文已读：`LICENSE`, `NOTICE` |
 | `postcss` | 8.5.32 | MIT | [registry 声明已核验](https://registry.npmjs.org/postcss/8.5.32)（2026-11-18） |
 | `prettier` | 3.10.1 | MIT | [registry 声明已核验](https://registry.npmjs.org/prettier/3.10.1)（2026-11-18） |
 | `pretty-format` | 27.5.1 | MIT | 正文已读：`LICENSE` |
