@@ -5,6 +5,9 @@ import { busyRetryDelay, retryWhenBusy } from "./query-retry";
 const busy = new ManagementError(429, "usage_query_capacity");
 
 it("retries only a busy statistics reader, and only a few times", () => {
+  expect(
+    retryWhenBusy(0, new ManagementError(429, "attention_query_capacity")),
+  ).toBe(true);
   expect(retryWhenBusy(0, busy)).toBe(true);
   expect(retryWhenBusy(3, busy)).toBe(true);
   expect(retryWhenBusy(4, busy)).toBe(false);

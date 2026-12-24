@@ -1,3 +1,4 @@
+import { overviewRead } from "../system-status/overview-reader";
 import { Alert, Anchor, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
@@ -19,7 +20,6 @@ export function ModelAlerts({
     enabled: active,
     refetchInterval: active ? 60000 : (false as const),
     staleTime: 30000,
-    retry: false,
   };
   const directory = useQuery({
     ...options,
@@ -37,10 +37,11 @@ export function ModelAlerts({
     enabled: active && !!directory.data,
     queryKey: ["model-idle"],
     refetchInterval: active ? 900000 : false,
-    queryFn: async ({ signal }) =>
+    queryFn: overviewRead(async (signal) =>
       z
         .object({ models: z.array(z.string()).max(48) })
         .parse(await request("/api/usage/model-idle", { signal })),
+    ),
   });
   if (!directory.data || directory.isError) return null;
   const now = Math.floor(

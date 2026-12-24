@@ -20,7 +20,6 @@ export function useRouteTraffic(enabled: boolean) {
         signal,
       ),
     enabled: enabled && !masked,
-    retry: false,
     staleTime: 60000,
     gcTime: 0,
     refetchOnWindowFocus: false,
