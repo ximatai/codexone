@@ -908,6 +908,52 @@ async fn native_idle_close_allows_a_fresh_connection() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn native_activity_does_not_extend_lifetime_or_replay_an_open_turn() {
+    let app = Arc::new(TestApp::default());
+    let (mut client, mut receiver, task) = native_client(app.clone()).await;
+    client.send(text(CREATE)).await.unwrap();
+    let mut provider = provider_ready(&mut receiver).await;
+    // Keep each idle interval below 120 seconds and start a turn at 59:59.
+    for turn in 0..36 {
+        read_json(&mut provider).await;
+        provider
+            .send(text(
+                &COMPLETED.replace("resp_case", &format!("resp_{turn}")),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            member(&read_json(&mut client).await, "type"),
+            "response.completed"
+        );
+        tokio::time::advance(Duration::from_secs(if turn == 35 { 99 } else { 100 })).await;
+        client.send(text(CREATE)).await.unwrap();
+    }
+    read_json(&mut provider).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(member(&read_json(&mut client).await, "type"), "error");
+    assert!(matches!(read(&mut client).await, Message::Close(_)));
+    assert!(matches!(
+        timeout(TEST_TIMEOUT, task).await.unwrap().unwrap(),
+        NativeEnd::Lifetime
+    ));
+    assert_eq!(app.connects.load(Ordering::Relaxed), 1);
+    assert_eq!(app.admissions.load(Ordering::Relaxed), 37);
+    let finished = app.finished.lock().unwrap();
+    assert_eq!(finished.len(), 37);
+    assert!(matches!(
+        finished.last(),
+        Some((
+            _,
+            NativeFinish::Indeterminate {
+                client_cancelled: false,
+                ..
+            }
+        ))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn native_first_create_timeout_closes_without_awaiting_peer() {
     let (mut client, _, task) = native_client(Arc::new(TestApp::default())).await;
     let close = timeout(Duration::from_secs(11), client.next())
