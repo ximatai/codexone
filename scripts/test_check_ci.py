@@ -248,6 +248,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             ('shard: [1/4, 2/4, 3/4, 4/4]', 'shard: [1/4, 2/4, 3/4]'),
             ("--backend-scripts '${{ matrix.shard }}' --release", "--backend-scripts '${{ matrix.shard }}' --pr"),
             ('suite: [tls, installation, capacity]', 'suite: [tls, installation]'),
+            ('scripts/test_compose_upgrade.py --release-dir artifacts', 'skip-upgrade-check'),
             ('scripts/verify_mixed_capacity.py --image', 'unchecked-capacity'),
             ('mixed-capacity-evidence', 'omitted-evidence'),
             ('/test/scripts/verify_live_overview_capacity.py --binary /output/codexone', '--skip-live-capacity'),
