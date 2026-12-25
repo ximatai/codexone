@@ -15,6 +15,8 @@
 
 2026-12-25 在 macOS 上用合成数据验证。六个 Rust 模块共 117 项测试通过，前端构建、289 项单测与 17 项 Chromium 测试通过。未使用真实重置卡，未验证线上套餐覆盖率。
 
+![临期重置卡路由模拟（合成数据）](quota-preview.png)
+
 ## 相关文档
 
 [提案](proposal.md) · [选路顺序](../../reference/specs/identity.md) · [管理面](../../reference/specs/control-plane.md)

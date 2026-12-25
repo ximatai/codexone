@@ -31,6 +31,8 @@ macOS arm64、Node.js 22.22.0、Chromium、Rust 1.96.0。构建、类型、格�
 
 界面精简后在 Chromium 使用合成数据核对 1440 和 390 像素下的浅色、深色界面，覆盖账号、接入、配置、保存和诊断。未验证 Safari、真实订阅、Linux 发布部署、反代和历史损坏注入。
 
+![模型管理首屏（合成数据）](models.png)
+
 ## 相关文档
 
 [提案](proposal.md) · [管理面规范](../../reference/specs/control-plane.md)
