@@ -283,14 +283,14 @@ fn page(
           json_extract(outcome_json,'$.metrics.connectMilliseconds'),json_extract(outcome_json,'$.metrics.connectionReused'),
           json_extract(outcome_json,'$.metrics.dispatchStarted'),json_extract(outcome_json,'$.metrics.httpFallback'),
           json_extract(outcome_json,'$.cooldownSeconds'),
-          json_extract(admission_json,'$.selectedReasoningEffort'), {PRICE_COLUMNS}
+          json_extract(admission_json,'$.selectedReasoningEffort'), {PRICE_COLUMNS}, json_extract(admission_json,'$.sessionChange')
          FROM (SELECT * FROM attempts WHERE {} {older_admissions}
                ORDER BY created_at_epoch DESC,id DESC LIMIT {count})
         UNION ALL
         SELECT 'rejected','r:'||request_id,request_id,at_epoch,key_id,model,mode,NULL,request_id,NULL,'failed',failure,NULL,
           NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
           reasoning_effort,NULL,NULL,0,NULL,NULL,NULL,reason,NULL,NULL,NULL,
-          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, {}
+          NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL, {}, NULL
          FROM (SELECT * FROM request_diagnostics WHERE {} {older_rejections}
                ORDER BY at_epoch DESC,request_id DESC LIMIT {count})) h
         LEFT JOIN managed_keys k ON k.id=h.key_id",
@@ -345,7 +345,7 @@ fn record(row: &Row<'_>, now: i64) -> rusqlite::Result<(Value, Cursor)> {
     }
     let mut details = metrics(Some(row), 13)?;
     crate::cost::Equivalent::read(row, cursor.at, 51, now)?.publish(&mut details);
-    let value = json!({
+    let mut value = json!({
         "kind": row.get::<_, String>(0)?, "id": row.get::<_, String>(2)?,
         "atUnixSeconds": cursor.at, "keyID": row.get::<_, String>(4)?, "model": text(5)?,
         "mode": required_enum(row, 6, MODES)?, "accountID": text(7)?, "requestID": text(8)?,
@@ -359,7 +359,7 @@ fn record(row: &Row<'_>, now: i64) -> rusqlite::Result<(Value, Cursor)> {
         "upstreamIncompleteReason": text(34)?.filter(|value| INCOMPLETE.contains(&value.as_str())),
         "rejectionStage": reason.as_deref().and_then(rejection_stage), "rejectionReason": reason,
         "selectedReasoningEffort": text(50)?,
-        "principal": text(60)?, "displayName": text(61)?,
+        "principal": text(61)?, "displayName": text(62)?,
         "clientKind": optional_enum(row,39,CLIENTS)?,
         "clientVersion": text(40)?.filter(|s|valid_version(s)),
         "transport": optional_enum(row,41,TRANSPORTS)?,
@@ -373,6 +373,22 @@ fn record(row: &Row<'_>, now: i64) -> rusqlite::Result<(Value, Cursor)> {
             "bound" | "affinity" | "only_ready" | "priority" | "least_active" | "balanced" |
             "model_evidence" | "quota_fallback" | "available_quota" | "soonest_reset" | "quota_progress" | "reset_due")),
     });
+    if let Some(cause) = text(60)?.filter(|cause| {
+        matches!(
+            cause.as_str(),
+            "expired"
+                | "bound"
+                | "history"
+                | "history_preferred"
+                | "authorization"
+                | "rate_limit"
+                | "overload"
+                | "concurrency"
+                | "unavailable"
+        )
+    }) {
+        value["sessionChange"] = Value::String(cause);
+    }
     Ok((value, cursor))
 }
 

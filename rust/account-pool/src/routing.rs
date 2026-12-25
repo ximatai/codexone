@@ -227,6 +227,12 @@ pub fn resolve_hint(
     Ok(None)
 }
 
+/// The preference miss is independent of how the replacement was selected.
+pub struct RoutingDecision {
+    pub reason: &'static str,
+    pub preference_miss: Option<&'static str>,
+}
+
 /// Select and insert the intent on the caller's immediate transaction. Roll back the transaction
 /// on every error. `check_key` runs once before an eligible selection or a pacing response.
 /// `allows_account` checks the current model catalog and any configured account pin.
@@ -243,7 +249,7 @@ pub fn admit<T, E: From<Error>>(
         &Transaction<'_>,
         &Candidate,
         i64,
-        &'static str,
+        RoutingDecision,
     ) -> std::result::Result<T, E>,
 ) -> std::result::Result<T, E> {
     let now = unix_seconds(now_micros)?;
@@ -316,7 +322,7 @@ pub fn admit<T, E: From<Error>>(
 }
 
 enum Ranked<'a> {
-    Account(&'a Candidate, &'static str),
+    Account(&'a Candidate, RoutingDecision),
     Pacing(Duration),
 }
 
@@ -333,6 +339,7 @@ fn rank<'a, E: From<Error>>(
     let mut shortest = None::<Duration>;
     let mut at_capacity = false;
     let mut preferred_wait = None;
+    let mut miss = selection.preferred.map(|_| "unavailable");
     for candidate in selection.candidates {
         let identity = &candidate.identity;
         let continuation = affinity == Some(identity);
@@ -353,6 +360,15 @@ fn rank<'a, E: From<Error>>(
             selection.model,
             now_micros,
         )?;
+        let preferred = selection.preferred == Some(identity);
+        if preferred {
+            miss = match availability {
+                Availability::Rejected => Some("authorization"),
+                Availability::Cooling(_) => Some("rate_limit"),
+                Availability::Pacing(_) => Some("overload"),
+                Availability::Ready => None,
+            };
+        }
         if matches!(
             availability,
             Availability::Rejected | Availability::Cooling(_)
@@ -362,9 +378,11 @@ fn rank<'a, E: From<Error>>(
         let active = active_count(tx, identity)?;
         if active >= ACCOUNT_CAPACITY {
             at_capacity = true;
+            if preferred {
+                miss = Some("concurrency");
+            }
             continue;
         }
-        let preferred = selection.preferred == Some(identity);
         if let Availability::Pacing(delay) = availability {
             shortest = Some(shortest.map_or(delay, |previous| previous.min(delay)));
             if preferred && delay <= PREFERRED_WAIT {
@@ -378,7 +396,9 @@ fn rank<'a, E: From<Error>>(
         return Ok(Ranked::Pacing(wait));
     }
     if !healthy.is_empty() {
-        return Ok(choose_ready(tx, health, selection, affinity, now, healthy));
+        return Ok(choose_ready(
+            tx, health, selection, affinity, now, healthy, miss,
+        ));
     }
     if let Some(wait) = shortest {
         return Ok(Ranked::Pacing(wait));
@@ -406,15 +426,28 @@ fn choose_ready<'a>(
     affinity: Option<&Identity>,
     now: i64,
     ready: Vec<(i64, &'a Identity, &'a Candidate, i64)>,
+    miss: Option<&'static str>,
 ) -> Ranked<'a> {
     if affinity.is_some() || selection.required.is_some() {
-        return Ranked::Account(ready[0].2, "bound");
+        return Ranked::Account(
+            ready[0].2,
+            RoutingDecision {
+                reason: "bound",
+                preference_miss: None,
+            },
+        );
     }
     if let Some((_, _, candidate, _)) = ready
         .iter()
         .find(|(_, id, _, _)| selection.preferred == Some(id))
     {
-        return Ranked::Account(candidate, "affinity");
+        return Ranked::Account(
+            candidate,
+            RoutingDecision {
+                reason: "affinity",
+                preference_miss: None,
+            },
+        );
     }
     let (candidate, reason, _) = choose_fresh(
         tx,
@@ -425,7 +458,13 @@ fn choose_ready<'a>(
         now,
         ready,
     );
-    Ranked::Account(candidate, reason)
+    Ranked::Account(
+        candidate,
+        RoutingDecision {
+            reason,
+            preference_miss: miss,
+        },
+    )
 }
 
 /// Both dispatch and the administrative forecast pass only eligible, ready identities.

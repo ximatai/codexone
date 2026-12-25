@@ -135,6 +135,7 @@ export interface UsageReport {
     mode: string;
     accountID: string | null;
     routingReason?: string | null;
+    sessionChange?: string | null;
     requestID: string | null;
     state: string | null;
     outcome: string | null;
@@ -321,6 +322,7 @@ function parseRows(list: unknown[], start: number, end: number): UsageRow[] {
       connectionReused: nullableBoolean(item.connectionReused),
       httpFallback: nullableBoolean(item.httpFallback),
       routingReason: nullableText(item.routingReason ?? null, 32),
+      sessionChange: nullableText(item.sessionChange ?? null, 32),
       requestID: nullableText(item.requestID),
       state: optionalEnum(item.state, [
         "intent",

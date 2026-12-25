@@ -190,6 +190,7 @@ impl StaticIdentity {
             service_tier: request.service_tier.map(sanitize_metadata),
             client: request.client,
             routing_reason: None,
+            session_change: None,
             request_metadata_recorded: Some(true),
         })
     }

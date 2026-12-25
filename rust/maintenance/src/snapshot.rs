@@ -330,7 +330,7 @@ fn restore_with_barrier(
     )?;
     tx.execute_batch(
         "DELETE FROM bindings;
-         DROP TABLE IF EXISTS turn_state_handoff;
+         DROP TABLE IF EXISTS turn_state_handoff; DROP TABLE IF EXISTS session_affinity_handoff;
          UPDATE accounts SET authorization='requires_auth',refresh_intent=NULL;
          UPDATE account_reset_credits SET record_json=json_set(record_json,'$.settings.autoUseBeforeExpiry',json('false'));
          UPDATE account_quota_priming SET record_json=json_set(record_json,'$.settings.enabled',json('false'));",
@@ -504,6 +504,7 @@ mod tests {
         let mut db = Database::open_or_create(&source).unwrap();
         let tx = db.begin_immediate().unwrap();
         Database::ensure_turn_state_handoff(&tx).unwrap();
+        Database::ensure_session_handoff(&tx).unwrap();
         tx.execute_batch(
             "INSERT INTO turn_state_handoff VALUES(zeroblob(32), 'synthetic', 'synthetic', 3600, 1);",
         )
@@ -519,7 +520,7 @@ mod tests {
         assert_eq!(
             restored
                 .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE name='turn_state_handoff'",
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('turn_state_handoff','session_affinity_handoff')",
                     [],
                     |row| row.get::<_, i64>(0),
                 )

@@ -378,13 +378,16 @@ fn durable_pool_and_governance() {
         });
     }
 
-    let (status, headers, first) = request_with_headers(
-        data,
-        "POST",
-        "/v1/responses",
-        Some(key),
-        Some(json!({"model": "synth-text", "input": "metadata-first"})),
-    );
+    let session_request = |port, input: &str| {
+        raw_request(
+            port,
+            "POST",
+            "/v1/responses",
+            &format!("Authorization: Bearer {key}\r\nSession-Id: synthetic-session\r\n"),
+            &json!({"model":"synth-text","input":input}).to_string(),
+        )
+    };
+    let (status, headers, first) = session_request(data, "metadata-first");
     assert_eq!(status, 200, "{first}");
     assert!(
         headers
@@ -414,6 +417,9 @@ fn durable_pool_and_governance() {
     let (mut process, data, admin) = launch(root, port);
     let (status, continued) = submit(data, continuation.clone());
     assert_eq!(status, 200, "{continued}");
+    // A fresh HTTP request carries only a session label, no continuation proof.
+    let (status, _, fresh) = session_request(data, "after-restart");
+    assert_eq!(status, 200, "{fresh}");
     let mut unknown = continuation.clone();
     unknown["client_metadata"]["x-codex-turn-state"] = json!("never-observed");
     let (status, refused) = submit(data, unknown);
@@ -421,6 +427,15 @@ fn durable_pool_and_governance() {
     assert_eq!(refused["error"]["code"], "continuation_owner_unavailable");
     {
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let reason: String = db
+            .query_row(
+                "SELECT json_extract(admission_json,'$.routingReason')
+             FROM attempts ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "affinity");
         let id = refused["error"]["request_id"].as_str().unwrap();
         let (reason, dispatched): (String, bool) = db
             .query_row(
@@ -434,7 +449,7 @@ fn durable_pool_and_governance() {
         assert!(!dispatched);
         assert_eq!(
             db.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name='turn_state_handoff'",
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('turn_state_handoff','session_affinity_handoff')",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -475,6 +490,7 @@ fn durable_pool_and_governance() {
         [
             "account-a",
             "account-a",
+            "account-b",
             "account-b",
             "account-b",
             "account-b",
@@ -533,13 +549,14 @@ fn durable_pool_and_governance() {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     for (index, (account, ledger_key, state, usage, outcome)) in rows.iter().enumerate() {
         assert_eq!(
             account,
             [
                 "account-a",
                 "account-a",
+                "account-b",
                 "account-b",
                 "account-b",
                 "account-b",

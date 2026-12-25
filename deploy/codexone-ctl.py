@@ -571,10 +571,11 @@ class Installation:
         # SQLite may need to initialize WAL shared memory even for a read-only
         # connection. Keep the database itself read-only for the probe.
         exists = call(*tool, '--mount', volume, *sqlite, '-readonly', path,
-                      "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='turn_state_handoff');")
+                      "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name IN ('turn_state_handoff','session_affinity_handoff'));")
         require(exists in ('0', '1'), '无法确认续接交接记录状态。')
         if exists == '1':
-            call(*tool, '--mount', volume, *sqlite, path, 'DROP TABLE IF EXISTS turn_state_handoff;')
+            call(*tool, '--mount', volume, *sqlite, path, 'BEGIN IMMEDIATE; DROP TABLE IF EXISTS turn_state_handoff; '
+                 'DROP TABLE IF EXISTS session_affinity_handoff; COMMIT;')
 
     def compatible_routes(self, target, current, cid=None):
         if target is None or target.groups:
