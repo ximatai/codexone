@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.80](https://github.com/ximatai/codexone/releases/tag/v1.26.80)**（2026-12-24），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.81](https://github.com/ximatai/codexone/releases/tag/v1.26.81)**（2026-12-25），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.81 将模型列表放在管理页首屏，新增可选的额度进度均衡，支持临近自动用卡时优先调度。请显式升级。回退至旧版前，若已启用新策略，请先切回继承服务配置并核对历史快照兼容性。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.81)、[发布验证](https://github.com/ximatai/codexone/actions/runs/51707584031)和[回退指南](docs/guide/backup-upgrade.md)。
 
 v1.26.80 在发布前用声明的正式来源镜像验证备份、升级和同卷回退。已启用空闲升级的标准安装可从 v1.26.79 自动切换，更早版本需按[升级指南](docs/guide/backup-upgrade.md)显式升级。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.80)和[发布验证](https://github.com/ximatai/codexone/actions/runs/51621987761)。
 
