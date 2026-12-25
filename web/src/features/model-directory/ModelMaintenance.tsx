@@ -1,6 +1,8 @@
+import styles from "./ModelDirectory.module.css";
 import { type ReactNode, useState } from "react";
 import {
   Group,
+  Title,
   Paper,
   Alert,
   Button,
@@ -23,23 +25,39 @@ import {
 } from "./AvailabilityMatrix";
 import { parse, fetchHistory, type Directory, type Model } from "./api";
 
-function profile(m: Model) {
-  return [
-    m.visionInput ? "视觉" : "文本",
-    "上下文 " + (m.contextWindow ?? "未知"),
-    "最大 " + (m.maxContextWindow ?? "未知"),
-    "档位 " +
-      m.reasoningEfforts.join("/") +
-      " · 默认 " +
-      (m.defaultReasoningEffort ?? "自动"),
-  ].join(" · ");
+function profileChanges(model: Model) {
+  const next = model.profileUpdate!;
+  const window = (n?: number | null) => n?.toLocaleString() ?? "未知";
+  const differences = [
+    [
+      "视觉输入",
+      model.visionInput ? "支持" : "未启用",
+      next.visionInput ? "支持" : "未启用",
+    ],
+    ["上下文", window(model.contextWindow), window(next.contextWindow)],
+    ["最大窗口", window(model.maxContextWindow), window(next.maxContextWindow)],
+    [
+      "推理档位",
+      model.reasoningEfforts.join(" / ") || "无",
+      next.reasoningEfforts.join(" / ") || "无",
+    ],
+    [
+      "默认推理",
+      model.defaultReasoningEffort ?? "自动",
+      next.defaultReasoningEffort ?? "自动",
+    ],
+  ]
+    .filter(([, from, to]) => from !== to)
+    .map(([name, from, to]) => name + " " + from + " → " + to);
+  if (next.resetReasoningRequired) differences.push("需重置档位");
+  return differences.join(" · ") || "上游资料有变化，请单独审核细节";
 }
 
 export function ModelMaintenance({
   chosen,
   panel,
-  setPanel,
-  routes,
+  discovery: renderDiscovery,
+  review,
   refreshControls,
   directory: d,
   accounts,
@@ -51,9 +69,9 @@ export function ModelMaintenance({
   onFailure,
 }: {
   chosen: string | null;
-  panel: string | null;
-  setPanel: (panel: string | null) => void;
-  routes: boolean;
+  panel: "updates" | "replace" | "history";
+  discovery: (background: ReactNode) => ReactNode;
+  review: (model: Model) => void;
   refreshControls: ReactNode;
   directory: Directory;
   accounts: Account[];
@@ -65,6 +83,7 @@ export function ModelMaintenance({
   onFailure: (message: string) => void;
 }) {
   const client = useQueryClient();
+  const routes = panel === "replace";
 
   const [source, setSource] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -145,16 +164,32 @@ export function ModelMaintenance({
   const names = (ids: string[]) =>
     ids.map((id) => accountName(id, accounts)).join("、") ||
     "自动（含以后新增账号）";
-  const describe = (m: Model) =>
+  const fields = (m: Model) => [
+    ["状态", m.state === "enabled" ? "启用" : "停用"],
+    ["路由范围", names(scopeOf(m))],
+    ["视觉输入", m.visionInput ? "支持" : "未启用"],
     [
-      m.state === "enabled" ? "启用" : "停用",
-      names(scopeOf(m)),
-      profile(m),
-      "输入 / 输出美元每百万 Token " +
-        [m.inputMicrosPerMillion, m.outputMicrosPerMillion]
-          .map((v) => (v == null ? "未知" : v / 1e6))
-          .join(" / "),
-    ].join(" · ");
+      "上下文 / 最大窗口",
+      [m.contextWindow, m.maxContextWindow]
+        .map((v) => v?.toLocaleString() ?? "未知")
+        .join(" / "),
+    ],
+    ["推理档位", m.reasoningEfforts.join(" / ") || "无"],
+    ["默认推理", m.defaultReasoningEffort ?? "自动"],
+    [
+      "输入 / 输出费率",
+      [m.inputMicrosPerMillion, m.outputMicrosPerMillion]
+        .map((v) => (v == null ? "未知" : v / 1e6))
+        .join(" / "),
+    ],
+  ];
+  const missing =
+    panel === "updates" && fresh
+      ? all.filter((m) => !listed(m)).map((m) => m.id)
+      : [];
+  const batchUpdates =
+    panel === "updates" && changes.filter(allowed).length > 1;
+  const restoredFields = after && fields(after);
   async function save(path: string, fields: object) {
     if (busy) return;
     onSaving(true);
@@ -194,289 +229,337 @@ export function ModelMaintenance({
       onSaving(false);
     }
   }
-  function tool(name: string, label: string) {
-    return (
-      <Button
-        variant={panel === name ? "light" : "subtle"}
-        color={panel === name ? "blue" : "gray"}
-        size="sm"
-        disabled={busy}
-        aria-expanded={panel === name}
-        onClick={() => {
-          setPanel(panel === name ? null : name);
-          setSelected([]);
-        }}
-      >
-        {label}
-      </Button>
-    );
-  }
-  const kind = routes ? "replace" : "updates";
-  const count = d.active.filter((m) => m.profileUpdate).length;
+
   return (
-    <Stack gap="xs">
-      {!routes && (
-        <Group gap={4}>
-          {tool(
-            "discovery",
-            "后台发现 · " + (d.autoDiscovery ? "已开启" : "已关闭"),
-          )}
-          {tool(
-            "updates",
-            count ? "模型更新 · " + count + " 项变更" : "模型更新",
-          )}
-          {tool(
-            "history",
-            "配置历史" + (d.historyCount == null ? " · 不可用" : ""),
-          )}
-        </Group>
-      )}
-      {panel && (
-        <Paper withBorder p="md" style={{ overflowWrap: "anywhere" }}>
-          {panel === "discovery" && (
-            <Stack>
-              <Text size="sm">
-                定期读取已启用账号的模型列表，包含新接入和重新授权的账号。只保存短期列表，不发送生成请求。更新模型资料仍需手动刷新并确认。
+    <Stack gap="md" style={{ overflowWrap: "anywhere" }}>
+      {panel === "updates" &&
+        renderDiscovery(
+          <Group
+            justify="space-between"
+            mt="md"
+            pt="sm"
+            gap="xs"
+            className={styles.background}
+          >
+            <Stack gap={2} style={{ flex: "1 1 12rem" }}>
+              <Text size="sm" fw={500}>
+                后台发现 · {d.autoDiscovery ? "已开启" : "已关闭"}
               </Text>
-              <Button
-                variant="default"
-                disabled={busy}
-                onClick={() =>
-                  void save("discovery", { enabled: !d.autoDiscovery })
-                }
-              >
-                {d.autoDiscovery ? "关闭" : "开启"}后台发现
-              </Button>
+              <Text size="xs" c="dimmed">
+                定期读取已启用账号的列表，不发送生成请求。
+              </Text>
             </Stack>
-          )}
-          {panel === kind && (
-            <Stack gap="sm">
-              <Text fw={600} size="sm">
-                {routes
-                  ? "选择新账号并刷新，再核对替换范围"
-                  : "选择资料来源账号并刷新"}
-              </Text>
-              {refreshControls}
-              {!fresh || !target ? (
-                <Text size="sm" c="dimmed">
-                  请先刷新候选，获取有效的模型列表。
+            <Button
+              size="compact-sm"
+              variant="subtle"
+              disabled={busy}
+              onClick={() =>
+                void save("discovery", { enabled: !d.autoDiscovery })
+              }
+            >
+              {d.autoDiscovery ? "关闭" : "开启"}后台发现
+            </Button>
+          </Group>,
+        )}
+      {panel === "updates" &&
+        d.account === chosen &&
+        d.fetchedAt != null &&
+        !fresh && (
+          <Text size="sm" c="dimmed">
+            上次获取的资料已失效，请刷新候选后再审核更新。
+          </Text>
+        )}
+      {(routes || (panel === "updates" && fresh && target)) && (
+        <Paper withBorder p="md">
+          <Stack gap="sm">
+            {routes ? (
+              <>
+                <Text fw={600} size="sm">
+                  选择新账号并刷新，再核对替换范围
                 </Text>
-              ) : (
-                <>
+                {refreshControls}
+              </>
+            ) : (
+              <Title order={2} size="h4">
+                已有模型资料 · {changes.length} 项变更
+              </Title>
+            )}
+            {!fresh || !target ? (
+              <Text size="sm" c="dimmed">
+                请先刷新候选，获取有效的模型列表。
+              </Text>
+            ) : (
+              <>
+                {routes && (
                   <Text size="sm">
-                    {routes ? "替换为" : "资料来源"} ·{" "}
-                    {accountName(target.id, accounts)} ·{" "}
+                    替换为 · {accountName(target.id, accounts)} ·{" "}
                     {localTime(d.fetchedAt!)}
                   </Text>
-                  {kind === "replace" ? (
-                    <>
-                      <Select
-                        label="待替换账号"
-                        value={source}
-                        data={old.map((a) => ({
-                          label: accountName(a.id, accounts),
-                          value: a.id,
-                        }))}
-                        onChange={(v) => {
-                          setSource(v);
-                          setSelected([]);
-                        }}
-                      />
-                      <Text size="sm">
-                        仅替换指定范围内的旧账号。自动范围、旧会话、Key
-                        权限、全局优先级和额度任务设置保持原样。未列出、冷却或不可用的目标无法勾选。
+                )}
+                {routes ? (
+                  <>
+                    <Select
+                      label="待替换账号"
+                      value={source}
+                      data={old.map((a) => ({
+                        label: accountName(a.id, accounts),
+                        value: a.id,
+                      }))}
+                      onChange={(v) => {
+                        setSource(v);
+                        setSelected([]);
+                      }}
+                    />
+                    <Text size="sm">
+                      仅替换指定范围内的旧账号。自动范围、旧会话、Key
+                      权限、全局优先级和额度任务设置保持原样。未列出、冷却或不可用的目标无法勾选。
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    {batchUpdates && (
+                      <Text size="sm" c="dimmed">
+                        批量更新保留费率、路由和兼容的推理设置。需要重置档位的模型请单独审核。
                       </Text>
-                    </>
-                  ) : (
-                    <>
-                      <Text size="sm">
-                        新候选 ·{" "}
-                        {d.candidates.map((m) => m.id).join("、") || "无"}
-                        。启用请逐项审核。
-                      </Text>
-                      <Text size="sm">
-                        本次未列出 ·{" "}
-                        {all
-                          .filter((m) => !listed(m))
-                          .map((m) => m.id)
-                          .join("、") || "无"}
-                        。未列出不能证明不支持。
-                      </Text>
-                      <Text size="sm">
-                        下列已启用模型有资料变更。确认后更新完整上游资料，保留费率、路由和兼容的档位设置。需重置档位的请单独处理。
-                      </Text>
-                    </>
-                  )}
-                  {changes.length === 0 && (
-                    <Text size="sm">暂无待处理项。</Text>
-                  )}
-                  <Checkbox.Group value={selected} onChange={setSelected}>
-                    <Stack>
-                      {changes.map((m) => (
-                        <Checkbox
-                          key={m.id}
-                          value={m.id}
-                          disabled={!allowed(m)}
-                          label={
-                            m.id + (m.state === "retired" ? "（停用）" : "")
-                          }
-                          description={
-                            kind === "replace"
-                              ? names(scopeOf(m)) +
-                                " → " +
-                                (superseded(m)
-                                  ? "最新列表未确认，请重新刷新候选"
-                                  : listed(m)
-                                    ? names([
-                                        ...new Set(
-                                          scopeOf(m).map((id) =>
-                                            id === source ? target.id : id,
-                                          ),
-                                        ),
-                                      ])
-                                    : "未列出")
-                              : profile(m) +
-                                " → " +
-                                profile(m.profileUpdate!) +
-                                (m.profileUpdate?.resetReasoningRequired
-                                  ? " · 需重置档位"
-                                  : "")
-                          }
-                        />
-                      ))}
-                    </Stack>
-                  </Checkbox.Group>
-                  {kind === "replace" && (
-                    <Stack gap={4}>
-                      <Text size="sm">
-                        权限范围涉及的 Key · 按启用状态、有效期和档位统计
-                      </Text>
-                      {keys.isError ? (
-                        <Text c="red">读取失败</Text>
-                      ) : !keys.data ? (
-                        <Text>读取中</Text>
-                      ) : (
-                        affected.map(({ id, groups }) => (
-                          <Stack gap={2} key={id}>
-                            <Text size="sm" fw={600}>
-                              {id}
-                            </Text>
-                            {!groups.length && (
-                              <Text size="sm">没有授权此模型的 Key</Text>
+                    )}
+                  </>
+                )}
+                {routes && changes.length === 0 && (
+                  <Text size="sm">暂无待处理项。</Text>
+                )}
+                {(routes || changes.length > 0) && (
+                  <>
+                    <Checkbox.Group value={selected} onChange={setSelected}>
+                      <Stack>
+                        {changes.map((m) => (
+                          <Group
+                            key={m.id}
+                            gap="sm"
+                            justify="space-between"
+                            wrap="nowrap"
+                          >
+                            {!routes && (!batchUpdates || !allowed(m)) ? (
+                              <Stack gap={3} style={{ minWidth: 0 }}>
+                                <Text size="sm" fw={600}>
+                                  {m.id}
+                                </Text>
+                                <Text size="xs" c="dimmed">
+                                  {profileChanges(m)}
+                                </Text>
+                              </Stack>
+                            ) : (
+                              <Checkbox
+                                style={{ minWidth: 0 }}
+                                value={m.id}
+                                disabled={!allowed(m)}
+                                label={
+                                  m.id +
+                                  (m.state === "retired" ? "（停用）" : "")
+                                }
+                                description={
+                                  routes
+                                    ? names(scopeOf(m)) +
+                                      " → " +
+                                      (superseded(m)
+                                        ? "最新列表未确认，请重新刷新候选"
+                                        : listed(m)
+                                          ? names([
+                                              ...new Set(
+                                                scopeOf(m).map((id) =>
+                                                  id === source
+                                                    ? target.id
+                                                    : id,
+                                                ),
+                                              ),
+                                            ])
+                                          : "未列出")
+                                    : profileChanges(m)
+                                }
+                              />
                             )}
-                            {groups.map(([label, names]) => (
-                              <Text
-                                key={label}
-                                size="sm"
-                                style={{ overflowWrap: "anywhere" }}
+                            {!routes && (
+                              <Button
+                                variant="subtle"
+                                size="compact-sm"
+                                disabled={busy}
+                                style={{ flexShrink: 0, minHeight: 36 }}
+                                onClick={() => review(m)}
                               >
-                                {label}（{names.length}）· {names.join("、")}
+                                {batchUpdates ? "单独审核" : "审核更新"}
+                              </Button>
+                            )}
+                          </Group>
+                        ))}
+                      </Stack>
+                    </Checkbox.Group>
+                    {routes && (
+                      <Stack gap={4}>
+                        <Text size="sm">
+                          权限范围涉及的 Key · 按启用状态、有效期和档位统计
+                        </Text>
+                        {keys.isError ? (
+                          <Text c="red">读取失败</Text>
+                        ) : !keys.data ? (
+                          <Text>读取中</Text>
+                        ) : (
+                          affected.map(({ id, groups }) => (
+                            <Stack gap={2} key={id}>
+                              <Text size="sm" fw={600}>
+                                {id}
                               </Text>
-                            ))}
-                          </Stack>
-                        ))
-                      )}
-                    </Stack>
-                  )}
-                  <Button
-                    disabled={
-                      busy ||
-                      !selected.length ||
-                      selected.some(
-                        (id) => !changes.some((m) => m.id === id && allowed(m)),
-                      ) ||
-                      (kind === "replace" &&
-                        (!keys.isSuccess || keys.isFetching))
-                    }
-                    onClick={() =>
-                      void save("batch", {
-                        candidateRevision: d.candidateRevision,
-                        models: selected,
-                        ...(kind === "replace"
-                          ? { replaceAccount: source }
-                          : {}),
-                      })
-                    }
-                  >
-                    确认{kind === "replace" ? "替换账号" : "更新资料"}（
-                    {selected.length}）
-                  </Button>
-                </>
-              )}
-            </Stack>
+                              {!groups.length && (
+                                <Text size="sm">没有授权此模型的 Key</Text>
+                              )}
+                              {groups.map(([label, names]) => (
+                                <Text
+                                  key={label}
+                                  size="sm"
+                                  style={{ overflowWrap: "anywhere" }}
+                                >
+                                  {label}（{names.length}）· {names.join("、")}
+                                </Text>
+                              ))}
+                            </Stack>
+                          ))
+                        )}
+                      </Stack>
+                    )}
+                    {(routes || selected.length > 0) && (
+                      <Button
+                        disabled={
+                          busy ||
+                          !selected.length ||
+                          selected.some(
+                            (id) =>
+                              !changes.some((m) => m.id === id && allowed(m)),
+                          ) ||
+                          (routes && (!keys.isSuccess || keys.isFetching))
+                        }
+                        onClick={() =>
+                          void save("batch", {
+                            candidateRevision: d.candidateRevision,
+                            models: selected,
+                            ...(routes ? { replaceAccount: source } : {}),
+                          })
+                        }
+                      >
+                        确认{routes ? "替换账号" : "更新资料"}（
+                        {selected.length}）
+                      </Button>
+                    )}
+                  </>
+                )}
+                {!routes && missing.length > 0 && (
+                  <Text size="sm" c="dimmed">
+                    本次未列出 {missing.join("、")}
+                    。这不代表账号一定不支持这些模型。
+                  </Text>
+                )}
+              </>
+            )}
+          </Stack>
+        </Paper>
+      )}
+      {panel === "history" && (
+        <Stack>
+          <Text size="sm" c="dimmed">
+            {d.historyCount == null
+              ? "配置历史不可用。"
+              : d.historyCount
+                ? "选择快照和模型，对比后可单独恢复该模型。"
+                : "暂无历史快照。保存模型配置后可在这里查看和恢复。"}
+          </Text>
+          {history.isError && (
+            <Alert color="orange">
+              历史读取失败或目录已变化。
+              <Button
+                variant="subtle"
+                onClick={() =>
+                  void client
+                    .invalidateQueries({ queryKey: ["model-directory"] })
+                    .then(() => history.refetch())
+                }
+              >
+                重试
+              </Button>
+            </Alert>
           )}
-          {panel === "history" && (
-            <Stack>
-              <Text fw={600} size="sm">
-                配置历史 ·{" "}
-                {d.historyCount == null ? "不可用" : d.historyCount + " 个快照"}
+          {!!d.historyCount && (
+            <Select
+              disabled={!history.isSuccess || busy}
+              label="变更前版本"
+              data={(history.data ?? []).map((h) => ({
+                value: String(h.revision),
+                label: "版本 " + h.revision + " · " + localTime(h.saved),
+              }))}
+              value={version}
+              onChange={(v) => {
+                setVersion(v);
+                setModel(null);
+              }}
+            />
+          )}
+          {saved && (
+            <Select
+              disabled={busy}
+              label="要恢复的模型"
+              value={model}
+              data={saved.models.map((m) => m.id)}
+              onChange={setModel}
+            />
+          )}
+          {before && after && restoredFields && (
+            <>
+              <table className={styles.comparison}>
+                <thead>
+                  <tr>
+                    <th>配置项</th>
+                    <th>当前</th>
+                    <th>恢复后</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fields(before).map(([label, value], index) => {
+                    const next = restoredFields[index][1];
+                    return (
+                      <tr key={label}>
+                        <th scope="row">{label}</th>
+                        <td>{value}</td>
+                        <td>
+                          {value !== next ? <strong>{next}</strong> : next}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <Text size="xs" c="dimmed">
+                费率单位为美元／百万 Token。
               </Text>
-              {history.isError && (
+              <Alert color="orange">
+                恢复该模型的完整资料、费率、启停状态、推理设置与账号范围。历史账单与其他模型保持原样。当前可选账号{" "}
+                {routeStatus(scopeOf(after), accounts, after.id, now).count}{" "}
+                个。
+              </Alert>
+              {removesLast && (
                 <Alert color="orange">
-                  历史读取失败或目录已变化。
-                  <Button
-                    variant="subtle"
-                    onClick={() =>
-                      void client
-                        .invalidateQueries({ queryKey: ["model-directory"] })
-                        .then(() => history.refetch())
-                    }
-                  >
-                    重试
-                  </Button>
+                  至少保留一个启用的对话模型，请先启用其他模型。
                 </Alert>
               )}
-              <Select
-                disabled={!history.isSuccess}
-                label="变更前版本"
-                data={(history.data ?? []).map((h) => ({
-                  value: String(h.revision),
-                  label: "版本 " + h.revision + " · " + localTime(h.saved),
-                }))}
-                value={version}
-                onChange={(v) => {
-                  setVersion(v);
-                  setModel(null);
-                }}
-              />
-              {saved && (
-                <Select
-                  label="要恢复的模型"
-                  value={model}
-                  data={saved.models.map((m) => m.id)}
-                  onChange={setModel}
-                />
-              )}
-              {before && after && (
-                <>
-                  <Text size="sm">当前 · {describe(before)}</Text>
-                  <Text size="sm">恢复后 · {describe(after)}</Text>
-                  <Alert color="orange">
-                    恢复该模型的完整资料、费率、启停状态、推理设置与账号范围。历史账单与其他模型保持原样。当前可选账号{" "}
-                    {routeStatus(scopeOf(after), accounts, after.id, now).count}{" "}
-                    个。
-                  </Alert>
-                  {removesLast && (
-                    <Alert color="orange">
-                      至少保留一个启用的对话模型，请先启用其他模型。
-                    </Alert>
-                  )}
-                  <Button
-                    disabled={busy || removesLast || !history.isSuccess}
-                    onClick={() =>
-                      void save("restore", {
-                        model,
-                        sourceRevision: saved?.revision,
-                      })
-                    }
-                  >
-                    确认恢复此模型
-                  </Button>
-                </>
-              )}
-            </Stack>
+              <Button
+                disabled={busy || removesLast || !history.isSuccess}
+                onClick={() =>
+                  void save("restore", {
+                    model,
+                    sourceRevision: saved?.revision,
+                  })
+                }
+              >
+                确认恢复此模型
+              </Button>
+            </>
           )}
-        </Paper>
+        </Stack>
       )}
     </Stack>
   );

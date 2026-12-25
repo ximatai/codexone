@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -15,6 +15,7 @@ import {
   Title,
   Tabs,
 } from "@mantine/core";
+import { ModelCatalog } from "./ModelCatalog";
 import { ModelMaintenance } from "./ModelMaintenance";
 import { RoutingConsole } from "./RoutingConsole";
 import { Link, useLocation, useSearchParams } from "react-router";
@@ -169,15 +170,16 @@ export function ModelDirectory() {
       ? selection.id
       : (location.state?.routeAccount ?? null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [tool, setTool] = useState<string | null>(null);
-  const discover = tool === "find";
+  const [tool, setTool] = useState<"replace" | "history" | null>(null);
   const tab = location.state?.diagnose
     ? "diagnosis"
-    : params.get("view") === "routes"
-      ? "routes"
-      : params.get("view") === "diagnosis"
-        ? "diagnosis"
-        : "catalog";
+    : params.get("view") === "discover"
+      ? "discover"
+      : params.get("view") === "routes"
+        ? "routes"
+        : params.get("view") === "diagnosis"
+          ? "diagnosis"
+          : "catalog";
   const focus = location.state?.diagnose as
     { model?: string; keyId?: string; past?: string } | undefined;
   const [account, setAccount] = useState<string | null>(null);
@@ -543,15 +545,18 @@ export function ModelDirectory() {
             <Text size="sm" fw={650} className={styles.modelID}>
               {item.id}
             </Text>
-            {item.defaultReasoningEffort && (
-              <Text size="xs" c="dimmed">
-                默认 {item.defaultReasoningEffort}
-              </Text>
-            )}
           </Stack>
-          <Badge color={state.color} variant="light">
-            {state.label}
-          </Badge>
+          {managed ? (
+            <Text size="sm" c="dimmed" className={styles.effort}>
+              {item.defaultReasoningEffort
+                ? "默认 " + item.defaultReasoningEffort
+                : "跟随模型"}
+            </Text>
+          ) : (
+            <Badge color={state.color} variant="light">
+              {state.label}
+            </Badge>
+          )}
           <div>
             {managed ? (
               <ScopeSummary
@@ -597,15 +602,7 @@ export function ModelDirectory() {
                   variant="subtle"
                   size="compact-sm"
                   disabled={working !== null}
-                  onClick={() => {
-                    if (!data?.candidateRevision) return;
-                    setConfirmProfileReset(false);
-                    setProfileReview({
-                      model: item,
-                      revision: data.revision,
-                      candidateRevision: data.candidateRevision,
-                    });
-                  }}
+                  onClick={() => reviewProfile(item)}
                 >
                   资料更新
                 </Button>
@@ -754,13 +751,18 @@ export function ModelDirectory() {
 
   if (!owner.session) return null;
   const refreshControls = (
-    <Group gap="xs">
+    <div className={styles.refresh}>
       <Select
         aria-label="发现账号"
         placeholder="没有可选账号"
         data={labels}
         value={chosen}
-        onChange={setAccount}
+        allowDeselect={false}
+        onChange={(value) => {
+          setAccount(value);
+          setNotice("");
+          setFailure("");
+        }}
         disabled={working !== null || !labels.length}
       />
       <Button
@@ -770,14 +772,92 @@ export function ModelDirectory() {
       >
         刷新候选
       </Button>
-    </Group>
+    </div>
   );
-  const maintenance = data && !masked && accounts.data && (
+  function reviewProfile(item: Model) {
+    if (!data?.candidateRevision) return;
+    setConfirmProfileReset(false);
+    setProfileReview({
+      model: item,
+      revision: data.revision,
+      candidateRevision: data.candidateRevision,
+    });
+  }
+  const discovery = (background: ReactNode) =>
+    data && (
+      <Stack>
+        <Paper withBorder p="md">
+          <Group justify="space-between" gap="sm">
+            <Stack gap={4}>
+              <Title order={2} size="h4">
+                从账号发现模型
+              </Title>
+              <Text size="xs" c="dimmed">
+                刷新仅获取模型资料，审核后才会生效。
+              </Text>
+            </Stack>
+            {refreshControls}
+          </Group>
+          {accounts.isError ? (
+            <ErrorState retry={() => void accounts.refetch()}>
+              无法读取订阅账号。
+            </ErrorState>
+          ) : (
+            accounts.data &&
+            !labels.length && (
+              <Text size="sm" c="dimmed" mt="sm">
+                暂无已启用且授权正常的账号。
+              </Text>
+            )
+          )}
+          {data.fetchedAt && (
+            <Text size="xs" c="dimmed" mt="sm" className={styles.modelID}>
+              {["上次刷新", observed, localTime(data.fetchedAt)]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          )}
+          {data.account && accounts.data && data.account !== chosen && (
+            <Alert mt="sm" color="yellow">
+              已切换账号，请刷新后查看该账号的模型。
+            </Alert>
+          )}
+          {background}
+        </Paper>
+        {(!data.account || data.account === chosen) && (
+          <Stack gap="xs">
+            <Title order={2} size="h4">
+              新增候选 · {data.candidates.length}
+            </Title>
+            {data.candidates.length ? (
+              <Paper withBorder className={styles.list}>
+                {data.candidates.map(row)}
+              </Paper>
+            ) : (
+              <Text size="sm" c="dimmed">
+                {data.fetchedAt
+                  ? "没有新增候选。"
+                  : "选择账号并刷新后，可审核新增模型。"}
+              </Text>
+            )}
+          </Stack>
+        )}
+      </Stack>
+    );
+  const panel =
+    tab === "discover"
+      ? "updates"
+      : tab === "routes" && tool === "replace"
+        ? "replace"
+        : tab === "catalog" && tool === "history"
+          ? "history"
+          : null;
+  const maintenance = panel && data && !masked && accounts.data && (
     <ModelMaintenance
       chosen={chosen}
-      panel={discover || (tool === "replace" && tab !== "routes") ? null : tool}
-      setPanel={setTool}
-      routes={tab === "routes"}
+      panel={panel}
+      review={reviewProfile}
+      discovery={discovery}
       refreshControls={refreshControls}
       onSaving={(active) => setWorking(active ? "maintenance" : null)}
       onFailure={(message) => {
@@ -789,7 +869,12 @@ export function ModelDirectory() {
         setFailure("");
         setNotice(message);
       }}
-      key={[tab, data.revision, data.candidateRevision].join("/")}
+      key={[
+        tab,
+        data.revision,
+        data.candidateRevision,
+        panel === "updates" ? chosen : null,
+      ].join("/")}
       directory={data}
       accounts={accounts.data}
       csrf={owner.session.csrf}
@@ -814,7 +899,7 @@ export function ModelDirectory() {
               {tool === "replace" ? "取消替换" : "替换路由账号"}
             </Button>
           ) : (
-            tab === "catalog" && (
+            (tab === "catalog" || tab === "discover") && (
               <Button component={Link} to="/keys" variant="default">
                 访问密钥
               </Button>
@@ -848,19 +933,30 @@ export function ModelDirectory() {
               }
             }}
           >
-            <Tabs.List>
+            <Tabs.List className={styles.tabs}>
               {[
                 ["catalog", "模型管理"],
+                ["discover", "发现与更新"],
                 ["routes", "路由配置"],
                 ["diagnosis", "路由诊断"],
               ].map(([value, label]) => (
                 <Tabs.Tab key={value} value={value} disabled={!!working}>
                   {label}
+                  {value === "discover" &&
+                    !!(
+                      data.candidates.length ||
+                      data.active.some((m) => m.profileUpdate)
+                    ) && (
+                      <span
+                        className={styles.pending}
+                        aria-label="有待审核模型"
+                      />
+                    )}
                 </Tabs.Tab>
               ))}
             </Tabs.List>
           </Tabs>
-          {failure && (
+          {failure && (panel !== "history" || masked) && (
             <Alert color="red" role="alert">
               {failure}
             </Alert>
@@ -898,7 +994,7 @@ export function ModelDirectory() {
             />
           )}
           {tab === "routes" && tool === "replace" && maintenance}
-          {tab !== "catalog" ? (
+          {tab === "routes" || tab === "diagnosis" ? (
             accounts.isError ? (
               <ErrorState retry={() => void accounts.refetch()}>
                 无法读取账号。
@@ -919,93 +1015,42 @@ export function ModelDirectory() {
             ) : (
               <LoadingState />
             )
+          ) : tab === "discover" ? (
+            maintenance || discovery(null)
           ) : (
             <>
-              <Group justify="space-between" gap="xs">
-                <Stack gap={3}>
-                  <Title order={2} size="h4">
-                    网关模型
-                  </Title>
-                  <Text c="dimmed" size="xs">
-                    已启用 · 对话 {data.active.length} 个 · 图片{" "}
-                    {data.imageModels.length} 个
-                  </Text>
-                </Stack>
-                <Group gap="xs">
-                  {!!data.candidates.length && !discover && (
-                    <Button variant="subtle" onClick={() => setTool("find")}>
-                      {data.candidates.length} 个候选待查看
-                    </Button>
-                  )}
-                  <Button
-                    aria-expanded={discover}
-                    variant={discover ? "default" : "filled"}
-                    onClick={() => setTool(discover ? null : "find")}
-                  >
-                    {discover ? "收起发现" : "发现模型"}
-                  </Button>
-                </Group>
-              </Group>
-              {discover && (
-                <Paper withBorder>
-                  <Group p="md" justify="space-between">
-                    <Stack gap={4}>
-                      <Text fw={600} size="sm">
-                        从订阅账号发现模型
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {data.fetchedAt
-                          ? ["上次刷新", observed, localTime(data.fetchedAt)]
-                              .filter(Boolean)
-                              .join(" · ")
-                          : "刷新只获取模型列表，审核后才会启用。"}
-                      </Text>
-                    </Stack>
-                    {refreshControls}
-                  </Group>
-                  {accounts.isError && (
-                    <Text px="md" pb="md" c="red">
-                      无法读取订阅账号。
-                    </Text>
-                  )}
-                  {data.candidates.length ? (
-                    data.candidates.map(row)
-                  ) : (
-                    <Text size="sm" c="dimmed" px="md" pb="md">
-                      {data.fetchedAt
-                        ? "没有新增候选。"
-                        : "选择账号并刷新后，可审核新增模型。"}
-                    </Text>
-                  )}
-                </Paper>
+              <ModelCatalog
+                directory={data}
+                row={row}
+                busy={!!working}
+                history={
+                  !masked && accounts.data
+                    ? () => {
+                        setFailure("");
+                        setTool("history");
+                      }
+                    : undefined
+                }
+              />
+              {accounts.isError && (
+                <ErrorState retry={() => void accounts.refetch()}>
+                  无法读取账号。
+                </ErrorState>
               )}
-              <Paper withBorder className={styles.list}>
-                <div className={styles.head}>
-                  <span>模型</span>
-                  <span>状态</span>
-                  <span>路由范围</span>
-                  <span>操作</span>
-                </div>
-                {[...data.active, ...data.retired].map(row)}
-                {data.imageModels.map((id) => (
-                  <div key={id} className={styles.row}>
-                    <div className={styles.grid}>
-                      <Stack gap={3}>
-                        <Text size="sm" fw={650} className={styles.modelID}>
-                          {id}
-                        </Text>
-                        <Text size="xs" c="dimmed">
-                          图片生成与参考图编辑
-                        </Text>
-                      </Stack>
-                      <Badge color="green" variant="light">
-                        已启用
-                      </Badge>
-                    </div>
-                  </div>
-                ))}
-              </Paper>
-              {maintenance}
+              <Modal
+                opened={panel === "history" && !masked}
+                onClose={() => !working && setTool(null)}
+                title="配置历史"
+                size="lg"
+                closeButtonProps={{ "aria-label": "关闭配置历史" }}
+              >
+                {failure && (
+                  <Alert color="red" mb="sm">
+                    {failure}
+                  </Alert>
+                )}
+                {maintenance}
+              </Modal>
             </>
           )}
           {tab === "routes" && !!accounts.data?.length && (

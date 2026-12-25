@@ -1,0 +1,119 @@
+import { useState, type ReactNode } from "react";
+import {
+  Button,
+  Group,
+  Paper,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
+import { IconHistory, IconPhoto, IconSearch } from "@tabler/icons-react";
+import type { Directory, Model } from "./api";
+import styles from "./ModelDirectory.module.css";
+
+export function ModelCatalog({
+  directory,
+  row,
+  history,
+  busy,
+}: {
+  directory: Directory;
+  row: (item: Model) => ReactNode;
+  history?: () => void;
+  busy: boolean;
+}) {
+  const [search, setSearch] = useState("");
+  const { active, retired, imageModels } = directory;
+  const query = search.trim().toLowerCase();
+  const matches = (id: string) => id.toLowerCase().includes(query);
+  const enabled = active.filter((m) => matches(m.id));
+  const images = imageModels.filter(matches);
+  const disabled = retired.filter((m) => matches(m.id));
+  return (
+    <Stack gap="md">
+      <Group justify="space-between" gap="xs">
+        <Group gap="xs">
+          <Title order={2} size="h4">
+            已启用
+          </Title>
+          <Text size="sm" c="dimmed">
+            对话 {active.length} · 图片 {imageModels.length}
+          </Text>
+        </Group>
+        <Group gap="xs">
+          {(active.length + retired.length + imageModels.length > 8 ||
+            search) && (
+            <TextInput
+              size="sm"
+              aria-label="搜索模型"
+              placeholder="搜索模型"
+              leftSection={<IconSearch size={16} />}
+              value={search}
+              onChange={(e) => setSearch(e.currentTarget.value)}
+            />
+          )}
+          {history && (
+            <Button
+              leftSection={<IconHistory size={16} />}
+              variant="subtle"
+              color="gray"
+              disabled={busy}
+              onClick={history}
+            >
+              配置历史
+            </Button>
+          )}
+        </Group>
+      </Group>
+      {enabled.length > 0 && (
+        <Paper withBorder className={styles.list}>
+          <div className={styles.head}>
+            <span>对话模型</span>
+            <span>默认推理</span>
+            <span>路由范围</span>
+            <span>操作</span>
+          </div>
+          {enabled.map(row)}
+        </Paper>
+      )}
+      {images.length > 0 && (
+        <Paper withBorder className={styles.images}>
+          <Group gap="xs">
+            <IconPhoto size={18} />
+            <Text size="sm" fw={600}>
+              图片模型
+            </Text>
+          </Group>
+          <Group gap="md">
+            {images.map((id) => (
+              <Text key={id} size="sm" fw={600} className={styles.modelID}>
+                {id}
+              </Text>
+            ))}
+          </Group>
+          <Text size="xs" c="dimmed">
+            图片生成与参考图编辑
+          </Text>
+        </Paper>
+      )}
+      {!enabled.length && !images.length && (
+        <Text size="sm" c="dimmed">
+          {query
+            ? "没有匹配的已启用模型。"
+            : "暂无已启用模型，可在「发现与更新」中添加。"}
+        </Text>
+      )}
+      {disabled.length > 0 && (
+        <Stack gap="xs" mt="xs">
+          <Title order={2} size="h4">
+            已停用 · {disabled.length}
+          </Title>
+          <Paper withBorder className={styles.list}>
+            {disabled.map(row)}
+          </Paper>
+        </Stack>
+      )}
+    </Stack>
+  );
+}
