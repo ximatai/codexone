@@ -6,8 +6,6 @@
 
 ## 活动提案
 
-- [多轮会话账号偏好](session-continuity/proposal.md) · [验收](session-continuity/tasks.md)
-
 - [CLI 0.180.0 兼容性](cli-180/proposal.md) · [验收](cli-180/tasks.md)
 
 - [空闲时升级](idle-upgrade/proposal.md) · [验收](idle-upgrade/tasks.md)
@@ -15,8 +13,6 @@
 - [续接来源在升级和长工具轮中的恢复](turn-state-recovery/proposal.md) · [验收](turn-state-recovery/tasks.md)
 
 - [CLI 0.179.0 兼容性](cli-179/proposal.md) · [验收](cli-179/tasks.md)
-
-- [模型重新启用与账号范围](model-routing/proposal.md) · [验收](model-routing/tasks.md)
 
 - [CLI 费用查询与运行诊断](cli-spend/proposal.md) · [验收](cli-spend/tasks.md)
 
