@@ -365,10 +365,11 @@ test("quota progress saves without a priority list and explains both windows", a
     return r.fulfill({
       json: {
         selected: a.id,
-        reason: "quota_progress",
+        reason: "reset_due",
+        autoResetInSeconds: 5160,
         quotaProgress: [
-          { durationSeconds: 18000, deviation: -23.5 },
-          { durationSeconds: 604800, deviation: -12.8 },
+          { durationSeconds: 18000, deviation: 23.5 },
+          { durationSeconds: 604800, deviation: 12.8 },
         ],
         candidates: state.accounts.map((account, i) => ({
           id: account.id,
@@ -405,8 +406,11 @@ test("quota progress saves without a priority list and explains both windows", a
   await dialog.getByRole("button", { name: "开始模拟" }).click();
   await expect(
     dialog.getByText(
-      /5 小时额度滞后 23.5 个百分点 · 每周额度滞后 12.8 个百分点/,
+      /5 小时额度超前 23.5 个百分点 · 每周额度超前 12.8 个百分点/,
     ),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText(/约 1 小时 26 分钟后尝试自动使用重置卡/),
   ).toBeVisible();
   await dialog.screenshot({
     path: info.outputPath("quota-preview.png"),

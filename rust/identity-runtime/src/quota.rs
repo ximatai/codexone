@@ -118,6 +118,8 @@ pub(crate) fn valid_balance(text: &str) -> bool {
 pub struct SubscriptionQuota {
     pub limits: Vec<QuotaLimit>,
     pub available_reset_credits: Option<i64>,
+    #[serde(skip)]
+    pub(crate) covered_until: Option<i64>,
     pub usage_credits: Option<UsageCredits>,
 }
 
@@ -154,7 +156,37 @@ impl SubscriptionQuota {
                 .map(|text| UsageCredits::Balance { _0: text.into() }),
             _ => None,
         };
+        let covered_until = limits
+            .first()
+            .filter(|l| {
+                present(doc, "rate_limit").is_some()
+                    && l.id == "codex"
+                    && l.allowed == Some(true)
+                    && l.limit_reached != Some(true)
+                    && available_reset_credits != Some(0)
+            })
+            .and_then(|l| {
+                let mut periods = Vec::new();
+                let mut end = 0;
+                for window in [&l.primary, &l.secondary].into_iter().flatten() {
+                    if window.used_percent? >= 100.0 {
+                        return None;
+                    }
+                    periods.push(window.duration_seconds?);
+                    end = end.max(window.resets_at_unix_seconds?);
+                }
+                periods.sort_unstable();
+                let covered = match doc["plan_type"].as_str()? {
+                    "plus" | "business" => periods == [18000, 604800],
+                    "pro" | "prolite" | "promax" | "self_serve_business_prolite" => {
+                        periods == [604800]
+                    }
+                    _ => false,
+                };
+                covered.then_some(end)
+            });
         let quota = Self {
+            covered_until,
             limits,
             available_reset_credits,
             usage_credits,
@@ -322,4 +354,20 @@ impl WindowTrend {
                 (1..=MAX_EPOCH).contains(at) && (0.0..=100.0).contains(remaining)
             })
     }
+}
+
+#[test]
+fn coverage_needs_recognized_plan_and_matching_windows() {
+    let mut usage = serde_json::json!({"plan_type":"pro","rate_limit":{"allowed":true,"primary_window":{"limit_window_seconds":604800,"used_percent":90,"reset_at":1700100000}}});
+    let coverage = |doc: &Value| SubscriptionQuota::parse(doc).unwrap().covered_until;
+    assert_eq!(coverage(&usage), Some(1700100000));
+    usage["rate_limit"]["secondary_window"] =
+        serde_json::json!({"limit_window_seconds":18000,"used_percent":90,"reset_at":1700000100});
+    assert_eq!(coverage(&usage), None);
+    usage["plan_type"] = "unknown".into();
+    assert_eq!(coverage(&usage), None);
+    usage["plan_type"] = "plus".into();
+    assert_eq!(coverage(&usage), Some(1700100000));
+    usage["rate_limit"]["primary_window"]["used_percent"] = 100.into();
+    assert_eq!(coverage(&usage), None);
 }

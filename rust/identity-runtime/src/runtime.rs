@@ -43,6 +43,7 @@ struct Inner<W> {
     refresh: RefreshService<W, SubscriptionProvider>,
     jobs: Mutex<HashMap<String, Job>>,
     observation_listener: Mutex<Option<ObservationListener>>,
+    reset_plans: Arc<crate::ResetPlans>,
     waiters: Semaphore,
     parallel: Semaphore,
     stop: CancellationToken,
@@ -87,12 +88,24 @@ impl<W: Writer> IdentityRuntime<W> {
                 provider,
                 jobs: Mutex::new(HashMap::new()),
                 observation_listener: Mutex::new(None),
+                reset_plans: Default::default(),
                 waiters: Semaphore::new(CAPACITY),
                 parallel: Semaphore::new(PARALLEL),
                 stop: CancellationToken::new(),
                 periodic: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
             }),
+        }
+    }
+
+    pub fn reset_plans(&self) -> Arc<crate::ResetPlans> {
+        self.inner.reset_plans.clone()
+    }
+
+    pub fn observe_after_reset(&self, id: &str) {
+        // Best effort. Capacity failures fall back to the existing periodic observation.
+        if validate_id(id).is_ok() {
+            let _ = self.enqueue(id, false);
         }
     }
 
@@ -270,12 +283,12 @@ impl<W: Writer> IdentityRuntime<W> {
     async fn observation_dto(&self, account: &str, detail: bool) -> Result<Value> {
         validate_id(account)?;
         let id = account.to_owned();
-        let (quota, mut health, now) = self
+        let (quota, mut health, now, revision) = self
             .read(move |db, now, _| {
-                store::require_account(db.connection(), &id)?;
+                let revision = store::require_account(db.connection(), &id)?;
                 let quota = store::load_quota(db.connection(), &id)?;
                 let health = store::health(db.connection(), &id, now)?;
-                Ok((quota, health, now))
+                Ok((quota, health, now, revision))
             })
             .await?;
         if !detail {
@@ -284,8 +297,12 @@ impl<W: Writer> IdentityRuntime<W> {
                 .expect("health DTO")
                 .remove("cooldowns");
         }
+        let mut quota = quota_dto(quota, now, detail);
+        if let Some(seconds) = self.inner.reset_plans.seconds_until(account, revision, now) {
+            quota["autoResetInSeconds"] = json!(seconds);
+        }
         Ok(json!({
-            "quota": quota_dto(quota, now, detail),
+            "quota": quota,
             "health": health,
             "observing": !self.inner.stop.is_cancelled(),
         }))
@@ -571,12 +588,15 @@ impl<W: Writer> IdentityRuntime<W> {
         if self.inner.stop.is_cancelled() {
             return Err(Error::AuthorizationUnavailable);
         }
+        let plans = self.reset_plans();
         self.inner
             .writer
             .run(Work::Optional, move |db, now, _| {
+                let until = result.as_ref().ok().and_then(|quota| quota.covered_until);
                 let tx = db.begin_immediate()?;
                 let observation = store::record_quota(&tx, &account, now, result)?;
                 tx.commit()?;
+                plans.observe(&account.id, account.revision, now, until);
                 Ok(observation)
             })
             .await
@@ -658,7 +678,6 @@ impl<W: Writer> AccountRuntime for IdentityRuntime<W> {
         self.observation_dto(account, false).await
     }
 }
-
 
 fn quota_dto(observation: Observation, now: i64, detail: bool) -> Value {
     let limits = observation

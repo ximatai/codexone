@@ -68,6 +68,7 @@ const routingReasons: Readonly<Record<string, string>> = {
   model_evidence: "同负载下优先选择模型支持证据更充分的账号",
   quota_fallback: "额度信息不足，按负载均衡分配",
   available_quota: "优先选择仍有额度的账号",
+  reset_due: "负载相同，优先选择临近自动使用重置卡的账号",
   quota_progress: "负载相同，按各窗口的额度消耗进度选择账号",
   soonest_reset: "负载相同，优先选择额度最早重置的账号",
 };

@@ -97,6 +97,7 @@ export async function fetchDirectory(signal?: AbortSignal) {
   return parse(await request("/api/models", { signal }));
 }
 const previewSchema = z.object({
+  autoResetInSeconds: z.number().int().positive().max(21600).optional(),
   quotaProgress: z
     .array(
       z.object({

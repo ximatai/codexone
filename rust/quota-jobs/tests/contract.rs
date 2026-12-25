@@ -546,13 +546,23 @@ async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expir
         )
         .await
         .unwrap();
+    let observation = f.identity.observe_account(&f.account);
+    let upstream = async {
+        let (mut socket, head, _) = request(&f.quota).await;
+        assert!(head.starts_with("GET /backend-api/wham/usage "));
+        respond(&mut socket,json!({"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false,
+         "primary_window":{"limit_window_seconds":18000,"used_percent":88,"reset_at":NOW+3000},
+         "secondary_window":{"limit_window_seconds":604800,"used_percent":80,"reset_at":NOW+86400}}})).await;
+    };
+    let (result, ()) = tokio::join!(observation, upstream);
+    assert!(result.unwrap().failure.is_none());
     let scheduler = tokio::spawn({
         let owner = owner.clone();
         async move { owner.run().await }
     });
     let card = || {
         json!({"available_count": 1, "credits":[{
-            "id": "synthetic-card", "reset_type": "quota", "status": "available",
+            "id": "synthetic-card", "reset_type": "codex_rate_limits", "status": "available",
             "granted_at": "2023-11-14T21:00:00Z", "expires_at": "2023-11-14T22:20:00Z"
         }]})
     };
@@ -571,6 +581,16 @@ async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expir
     })
     .await
     .unwrap();
+    let plans = f.identity.reset_plans();
+    let rev = owner.status(&f.account).await.unwrap().revision;
+    assert_eq!(plans.seconds_until(&f.account, rev, NOW), Some(100));
+    assert_eq!(
+        f.identity
+            .observation_detail(&f.account, false)
+            .await
+            .unwrap()["quota"]["autoResetInSeconds"],
+        100
+    );
     let manual = owner.list_with_status(&f.account);
     let upstream = async {
         let (mut socket, head, _) = request(&f.quota).await;
@@ -585,6 +605,21 @@ async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expir
             .is_err()
     );
 
+    assert_eq!(plans.seconds_until(&f.account, rev, NOW), Some(100));
+    // A different card type invalidates the hint. Even a subsequent valid
+    // manual read cannot publish a plan on the scheduler's behalf.
+    for kind in ["unknown", "codex_rate_limits"] {
+        let inspection = owner.list(&f.account);
+        let upstream = async {
+            let (mut socket, _, _) = request(&f.quota).await;
+            let mut listing = card();
+            listing["credits"][0]["reset_type"] = json!(kind);
+            respond(&mut socket, listing).await;
+        };
+        let (listing, ()) = tokio::join!(inspection, upstream);
+        listing.unwrap();
+        assert_eq!(plans.seconds_until(&f.account, rev, NOW), None);
+    }
     // The card expires 400 seconds after NOW. Wake at expiry minus the configured lead.
     f.clock.store(NOW + 100, Ordering::Relaxed);
     owner.observed_credits(&f.account);
@@ -594,6 +629,7 @@ async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expir
     let (socket, head, first) = request(&f.quota).await;
     assert!(head.starts_with("POST "));
     drop(socket);
+    assert_eq!(plans.seconds_until(&f.account, rev, NOW), None);
     tokio::time::timeout(WAIT, async {
         while owner.active_operations() != 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -731,4 +767,28 @@ async fn force_stopping_dispatched_priming_keeps_its_window_barrier() {
     signals.stop();
     f.identity.shutdown().await;
     f.execution.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_reset_requests_a_new_usage_snapshot() {
+    let f = Fixture::open().await;
+    let owner = ResetSupervisor::new(
+        TestWriter(f.execution.clone()),
+        f.governance.clone(),
+        f.identity.clone(),
+        || NOW as f64,
+    );
+    let consume = owner.consume(&f.account, Some("synthetic-card".into()));
+    let upstream = async {
+        let (mut socket, head, _) = request(&f.quota).await;
+        assert!(head.starts_with("POST "));
+        respond(&mut socket, json!({"code":"reset","windows_reset":1})).await;
+        let (mut socket, head, _) = request(&f.quota).await;
+        assert!(head.starts_with("GET /backend-api/wham/usage "));
+        respond(&mut socket,json!({"rate_limit":{"allowed":true,"primary_window":{"limit_window_seconds":18000,"used_percent":0,"reset_at":NOW+18000}}})).await;
+    };
+    let (result, ()) = tokio::join!(consume, upstream);
+    result.unwrap();
+    owner.shutdown().await;
+    f.identity.shutdown().await;
 }

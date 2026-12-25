@@ -1,3 +1,4 @@
+import { resetPlanLabel } from "../account-management/quota";
 import {
   quotaProgressLabel,
   routeReasons,
@@ -43,7 +44,7 @@ export const descriptions: Record<Strategy, string> = {
   balanced:
     "优先使用在途请求最少的账号，负载相同时优先考虑近期成功或列表列出的账号，再按请求标识分配。",
   quota_progress:
-    "负载相同时，优先用消耗较慢的账号。任一周期消耗过快就降低优先级。额度数据不足时按均衡分配。",
+    "负载相同时，优先用消耗较慢的账号。任一周期消耗过快会降低优先级。临近自动用卡且重置范围明确时，可优先使用该账号。额度数据不足时按均衡分配。",
   soonest_reset:
     "负载相同的纯文本对话优先使用有余额且重置更早的账号。有任何候选缺少可信额度时整组退回均衡分配。",
   priority:
@@ -402,6 +403,11 @@ export function RouteSimulation({
               </>
             )}
             {routeReasons[result.reason] ?? "未记录原因"}
+            {!masked && result.autoResetInSeconds && (
+              <Text size="sm" mt={4}>
+                {resetPlanLabel(result.autoResetInSeconds)}
+              </Text>
+            )}
             {!masked && result.quotaProgress && (
               <Text size="sm" mt={4}>
                 {quotaProgressLabel(result.quotaProgress)}

@@ -226,6 +226,9 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
     fixture.db.connection().execute(
         "UPDATE attempts SET admission_json=json_set(admission_json,'$.routingReason','quota_progress') WHERE id='complete'", [],
     ).unwrap();
+    fixture.db.connection().execute(
+        "UPDATE attempts SET admission_json=json_set(admission_json,'$.routingReason','reset_due') WHERE id='cancel'", [],
+    ).unwrap();
     let page = get(&usage, &path).await;
     assert_eq!(page["timezone"], "UTC+08:00");
     assert_eq!(page["totals"]["admitted"], 6);
@@ -262,6 +265,7 @@ async fn history_window_pagination_and_rejections_preserve_public_semantics() {
     assert_eq!(ids, ["closed", "cancel", "complete"]);
     assert_eq!(page["rows"][3]["routingReason"], Value::Null);
     assert_eq!(next["rows"][0]["routingReason"], "soonest_reset");
+    assert_eq!(next["rows"][1]["routingReason"], "reset_due");
     assert_eq!(next["rows"][2]["routingReason"], "quota_progress");
     assert_eq!(next["rows"][0]["state"], "closed_unknown");
     assert_eq!(next["rows"][0]["completeness"], Value::Null);

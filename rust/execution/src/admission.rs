@@ -747,32 +747,39 @@ pub(crate) fn admit_priming(
     Ok(admission)
 }
 
-fn quota_rank(db: &Connection, id: &str, now: i64) -> Option<pool::QuotaRank> {
-    let limit = codexone_identity_runtime::Observation::routing_limit(db, id, now)?;
-    let mut exhausted = limit.allowed == Some(false) || limit.limit_reached == Some(true);
-    let mut earliest = None;
-    let mut windows = [None; 2];
-    for (slot, window) in windows.iter_mut().zip([limit.primary, limit.secondary]) {
-        let Some(window) = window else { continue };
-        let reset = window.resets_at_unix_seconds?;
-        let duration = window.duration_seconds?;
-        let used = window.used_percent?;
-        if reset <= now || reset - now > duration {
-            return None;
+impl pool::QuotaReader for PoolRouting {
+    fn rank(&self, db: &Connection, id: &str, revision: i64, now: i64) -> Option<pool::QuotaRank> {
+        let limit = codexone_identity_runtime::Observation::routing_limit(db, id, now)?;
+        let mut exhausted = limit.allowed == Some(false) || limit.limit_reached == Some(true);
+        let mut earliest = None;
+        let mut windows = [None; 2];
+        for (slot, window) in windows.iter_mut().zip([limit.primary, limit.secondary]) {
+            let Some(window) = window else { continue };
+            let reset = window.resets_at_unix_seconds?;
+            let duration = window.duration_seconds?;
+            let used = window.used_percent?;
+            if reset <= now || reset - now > duration {
+                return None;
+            }
+            exhausted |= used >= 100.0;
+            earliest = Some(earliest.map_or(reset, |prior: i64| prior.min(reset)));
+            let elapsed = 100.0 * (1.0 - (reset - now) as f64 / duration as f64);
+            *slot = Some(pool::WindowDeviation {
+                duration_seconds: duration,
+                tenths: ((used - elapsed) * 10.0).round() as i32,
+            });
         }
-        exhausted |= used >= 100.0;
-        earliest = Some(earliest.map_or(reset, |prior: i64| prior.min(reset)));
-        let elapsed = 100.0 * (1.0 - (reset - now) as f64 / duration as f64);
-        *slot = Some(pool::WindowDeviation {
-            duration_seconds: duration,
-            tenths: ((used - elapsed) * 10.0).round() as i32,
-        });
+        Some(pool::QuotaRank {
+            earliest: earliest?,
+            auto_reset_in: self
+                .reset_plans
+                .as_ref()
+                .filter(|_| self.quota_order == Some(pool::QuotaOrder::Progress) && !exhausted)
+                .and_then(|plans| plans.seconds_until(id, revision, now)),
+            exhausted,
+            windows,
+        })
     }
-    Some(pool::QuotaRank {
-        earliest: earliest?,
-        exhausted,
-        windows,
-    })
 }
 
 impl PoolRouting {
@@ -783,7 +790,7 @@ impl PoolRouting {
             priority: &self.priority,
             listings: (generation && conversation).then_some(self.listings.as_ref()),
             quota: match self.quota_order {
-                Some(order) if conversation => Some((order, quota_rank)),
+                Some(order) if conversation => Some((order, self)),
                 _ => None,
             },
         }

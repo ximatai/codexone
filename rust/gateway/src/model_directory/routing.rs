@@ -56,6 +56,7 @@ impl Directory {
     pub fn routing(&self, snapshot: &Snapshot) -> PoolRouting {
         let strategy = snapshot.routing.effective(self.inherited);
         PoolRouting {
+            reset_plans: (strategy == Strategy::QuotaProgress).then(|| self.runtime.reset_plans()),
             quota_order: match strategy {
                 Strategy::SoonestReset => Some(QuotaOrder::SoonestReset),
                 Strategy::QuotaProgress => Some(QuotaOrder::Progress),
@@ -160,6 +161,9 @@ impl Directory {
         let mut response =
             json!({"selected":report.selected,"reason":report.reason,"candidates":rows});
         if let Some(rank) = report.progress {
+            if let Some(seconds) = rank.auto_reset_in {
+                response["autoResetInSeconds"] = json!(seconds);
+            }
             let windows = rank.windows.into_iter().flatten().map(|window| {
                 json!({
                     "durationSeconds":window.duration_seconds,

@@ -135,6 +135,7 @@ it.each(["fresh", "unavailable"] as const)(
       toFake: ["setInterval", "clearInterval", "performance"],
     });
     const summary = parseObservability(observationFixture());
+    summary.quota.autoResetInSeconds = 1200;
     summary.quota.state = state;
     summary.quota.freshForSeconds = state === "fresh" ? 290 : 0;
     if (state === "unavailable") summary.quota.limits = [];
@@ -153,6 +154,9 @@ it.each(["fresh", "unavailable"] as const)(
     await screen.findByText(
       state === "fresh" ? "未命名账号 · syntheti" : "额度不可用",
     );
+    expect(Boolean(screen.queryByText(/20 分钟后尝试自动使用重置卡/))).toBe(
+      state === "fresh",
+    );
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
     await act(async () => {});
@@ -161,6 +165,7 @@ it.each(["fresh", "unavailable"] as const)(
     expect(
       screen.getByText(state === "fresh" ? "额度待更新" : "额度不可用"),
     ).toBeVisible();
+    expect(screen.queryByText(/自动使用重置卡/)).toBeNull();
     if (state === "unavailable")
       expect(screen.queryByText("额度待更新")).toBeNull();
     expect(accounts.fetchAccounts).toHaveBeenCalledTimes(reads);

@@ -1,3 +1,4 @@
+import { resetPlanLabel } from "../account-management/quota";
 import {
   Alert,
   Badge,
@@ -73,6 +74,9 @@ function Results({
           检查于 {localTime(checkedAt)}
         </Text>
       </Group>
+      {preview.autoResetInSeconds && (
+        <Text size="sm">{resetPlanLabel(preview.autoResetInSeconds)}</Text>
+      )}
       {preview.quotaProgress && (
         <Text size="sm">
           预计选中账号 · {quotaProgressLabel(preview.quotaProgress)}

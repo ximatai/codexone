@@ -36,6 +36,7 @@ export const routeReasons: Record<string, string> = {
   balanced: "同等负载下均衡分配",
   least_active: "在途最少",
   available_quota: "优先使用仍有额度的账号",
+  reset_due: "临近自动使用重置卡，优先选择该账号",
   quota_progress: "按额度进度优先选择",
   soonest_reset: "额度最早重置",
   model_evidence: "同负载下优先选择模型支持证据更充分的账号",

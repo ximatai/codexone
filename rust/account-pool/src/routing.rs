@@ -45,11 +45,16 @@ pub struct WindowDeviation {
 #[derive(Clone, Copy, Debug)]
 pub struct QuotaRank {
     pub earliest: i64,
+    pub auto_reset_in: Option<i64>,
     pub exhausted: bool,
     pub windows: [Option<WindowDeviation>; 2],
 }
 
 impl QuotaRank {
+    fn progress(self) -> i64 {
+        progress_band(self.windows.into_iter().flatten().map(|w| w.tenths))
+    }
+
     fn score(self, order: QuotaOrder) -> i64 {
         if self.exhausted {
             return i64::MAX;
@@ -57,7 +62,13 @@ impl QuotaRank {
         match order {
             QuotaOrder::SoonestReset => self.earliest,
             QuotaOrder::Progress => {
-                progress_band(self.windows.into_iter().flatten().map(|w| w.tenths))
+                let base = self.progress();
+                match self.auto_reset_in {
+                    Some(1..=1800) => -6,
+                    Some(1801..=7200) => -5,
+                    Some(7201..=21600) if base > 0 => base - 1,
+                    _ => base,
+                }
             }
         }
     }
@@ -99,13 +110,15 @@ pub struct Selection<'a> {
     pub policy: RoutingPolicy<'a>,
 }
 
-type ReadRank = fn(&Connection, &str, i64) -> Option<QuotaRank>;
+pub trait QuotaReader {
+    fn rank(&self, db: &Connection, id: &str, revision: i64, now: i64) -> Option<QuotaRank>;
+}
 
 #[derive(Default, Clone, Copy)]
 pub struct RoutingPolicy<'a> {
     /// Listed healthy primaries win in order. Unlisted backups balance normally.
     pub priority: &'a [String],
-    pub quota: Option<(QuotaOrder, ReadRank)>,
+    pub quota: Option<(QuotaOrder, &'a dyn QuotaReader)>,
     pub listings: Option<&'a crate::ModelListings>,
 }
 
@@ -447,7 +460,7 @@ fn choose_fresh<'a, T: Copy>(
         let scores: Option<Vec<_>> = ready
             .iter()
             .map(|row| {
-                let rank = read(tx, &row.1.id, now)?;
+                let rank = read.rank(tx, &row.1.id, row.3, now)?;
                 Some((rank.score(order), rank, row))
             })
             .collect();
@@ -479,6 +492,15 @@ fn choose_fresh<'a, T: Copy>(
                         (std::cmp::Reverse(evidence), tie(id))
                     })
                     .unwrap();
+                let reason = if reason == "quota_progress"
+                    && rank.progress() != best
+                    && scores.iter().any(|(score, other, _)| {
+                        *score != best && !other.exhausted && other.progress() <= rank.progress()
+                    }) {
+                    "reset_due"
+                } else {
+                    reason
+                };
                 return (*value, reason, use_progress.then_some(*rank));
             }
         } else {
@@ -693,4 +715,66 @@ fn progress_protects_the_tightest_window_and_ignores_small_differences() {
     assert!(band(&[-200, -200]) < band(&[-199, -200]));
     assert!(band(&[-51, -51]) < band(&[-400, 0]));
     assert!(band(&[0, -51]) < 0);
+}
+
+#[test]
+fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
+    struct Ranks(Option<i64>, bool);
+    impl QuotaReader for Ranks {
+        fn rank(&self, _: &Connection, id: &str, _: i64, _: i64) -> Option<QuotaRank> {
+            Some(QuotaRank {
+                earliest: 2500,
+                auto_reset_in: if id == "a" { self.0 } else { None },
+                exhausted: id == "a" && self.1,
+                windows: [Some(WindowDeviation {
+                    duration_seconds: 18000,
+                    tenths: if id == "a" { 250 } else { -250 },
+                }); 2],
+            })
+        }
+    }
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    let a = Identity {
+        id: "a".into(),
+        namespace: "a".into(),
+    };
+    let b = Identity {
+        id: "b".into(),
+        namespace: "b".into(),
+    };
+    let pick = |seconds, exhausted, active| {
+        let ranks = Ranks(seconds, exhausted);
+        let (chosen, reason, _) = choose_fresh(
+            &tx,
+            &Health::default(),
+            "sol",
+            RoutingPolicy {
+                listings: None,
+                priority: &[],
+                quota: Some((QuotaOrder::Progress, &ranks)),
+            },
+            "test",
+            100,
+            vec![(active, &a, 0, 1), (0, &b, 1, 1)],
+        );
+        (chosen, reason)
+    };
+    assert_eq!(pick(None, false, 0), (1, "quota_progress"));
+    assert_eq!(pick(Some(7200), false, 0), (0, "reset_due"));
+    assert_eq!(pick(Some(7201), false, 0), (1, "quota_progress"));
+    assert_eq!(pick(Some(60), true, 0), (1, "available_quota"));
+    assert_eq!(pick(Some(60), false, 1), (1, "least_active"));
+    for (seconds, score) in [
+        (0, 2),
+        (1, -6),
+        (1800, -6),
+        (1801, -5),
+        (21600, 1),
+        (21601, 2),
+    ] {
+        let rank = Ranks(Some(seconds), false).rank(&tx, "a", 1, 100).unwrap();
+        assert_eq!(rank.score(QuotaOrder::Progress), score);
+        assert_eq!(rank.score(QuotaOrder::SoonestReset), 2500);
+    }
 }
