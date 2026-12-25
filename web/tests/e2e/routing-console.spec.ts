@@ -312,3 +312,106 @@ test("oversized join stays local and primary standby with no samples stays uncla
   await expect(modal.getByRole("button", { name: /预览变更/ })).toBeEnabled();
   expect(state.writes).toEqual([]);
 });
+
+test("quota progress saves without a priority list and explains both windows", async ({
+  page,
+}, info) => {
+  const state = await reviewFixture(page);
+  state.alerts = 0;
+  state.keys.splice(1);
+  state.accounts.splice(1, 2);
+  const a = state.accounts[0];
+  a.displayName = "工作站 1";
+  state.accounts[1].displayName = "开发环境";
+  state.accounts[2].displayName = "备用账号";
+  Object.assign(state.keys[0], { displayName: "开发设备" });
+  let strategy = "balanced",
+    revision = 24;
+  const directory = () => ({
+    revision,
+    active: [
+      {
+        id: "synthetic-text",
+        state: "enabled",
+        reasoningEfforts: ["medium"],
+        defaultReasoningEffort: "medium",
+      },
+    ],
+    retired: [],
+    imageModels: [],
+    candidates: [],
+    account: null,
+    fetchedAt: null,
+    routing: {
+      strategy,
+      effective: strategy,
+      inherited: "balanced",
+      priority: [],
+    },
+  });
+  await page.route("**/api/models", (r) => r.fulfill({ json: directory() }));
+  await page.route("**/api/models/routing", (r) => {
+    expect(r.request().postDataJSON()).toEqual({
+      revision: 24,
+      strategy: "quota_progress",
+      priority: [],
+    });
+    strategy = "quota_progress";
+    revision++;
+    return r.fulfill({ json: directory() });
+  });
+  await page.route("**/api/models/preview", (r) => {
+    expect(r.request().postDataJSON().revision).toBe(25);
+    return r.fulfill({
+      json: {
+        selected: a.id,
+        reason: "quota_progress",
+        quotaProgress: [
+          { durationSeconds: 18000, deviation: -23.5 },
+          { durationSeconds: 604800, deviation: -12.8 },
+        ],
+        candidates: state.accounts.map((account, i) => ({
+          id: account.id,
+          active: 0,
+          reason: i ? "ready" : "selected",
+          until: null,
+        })),
+      },
+    });
+  });
+  await page.goto("/#/models?view=routes");
+  await page.getByRole("button", { name: "切换到暗色模式" }).click();
+  await page.getByRole("button", { name: /调整策略/ }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("账号选择方式").click();
+  await page.getByRole("option", { name: "额度进度均衡" }).click();
+  await expect(dialog.getByText(/任一周期消耗过快/)).toBeVisible();
+  await dialog.screenshot({
+    path: info.outputPath("quota-policy.png"),
+    animations: "disabled",
+  });
+  await dialog.getByRole("button", { name: "保存策略" }).click();
+  await expect(
+    page.getByRole("button", { name: /额度进度均衡.*调整策略/ }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("button", { name: /额度进度均衡.*调整策略/ }),
+  ).toBeVisible();
+  await page.goto("/#/accounts");
+  await page.getByRole("button", { name: "路由模拟" }).click();
+  await dialog.getByLabel("模拟 Key").click();
+  await page.getByRole("option", { name: "开发设备" }).click();
+  await dialog.getByRole("button", { name: "开始模拟" }).click();
+  await expect(
+    dialog.getByText(
+      /5 小时额度滞后 23.5 个百分点 · 每周额度滞后 12.8 个百分点/,
+    ),
+  ).toBeVisible();
+  await dialog.screenshot({
+    path: info.outputPath("quota-preview.png"),
+    animations: "disabled",
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectNoHorizontalOverflow(page);
+});

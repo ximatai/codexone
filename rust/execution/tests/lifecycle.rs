@@ -2045,6 +2045,83 @@ async fn only_confirmed_exhaustion_refines_an_unhinted_cooldown() {
 }
 
 #[tokio::test]
+async fn quota_progress_agrees_with_preview_and_respects_load_and_freshness() {
+    let fixture = Fixture::new(None, None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    let db = fixture.raw();
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    let policy = PoolRouting {
+        quota_order: Some(QuotaOrder::Progress),
+        ..Default::default()
+    };
+    let observe = |id: &str, used: i64, weekly: Option<i64>, age: i64| {
+        let window = |duration: i64, used: i64| json!({"durationSeconds":duration,"usedPercent":used,"resetsAtUnixSeconds":NOW+duration/2});
+        let record = json!({"attemptedAtUnixSeconds":NOW-age,"observedAtUnixSeconds":NOW-age,
+            "quota":{"limits":[{"id":"codex","primary":window(18000,used),"secondary":weekly.map(|u|window(604800,u))}]}});
+        db.execute(
+            "INSERT OR REPLACE INTO account_quota VALUES(?1,?2)",
+            params![id, record.to_string()],
+        )
+        .unwrap();
+    };
+    let preview = || {
+        service.route_preview(RoutePreview {
+            key_id: key.id().into(),
+            model: MODEL.into(),
+            effort: Some("high".into()),
+            routing: policy.clone(),
+            requirements: Requirements::default(),
+        })
+    };
+    observe(ACCOUNT, 5, Some(75), 0);
+    observe(OTHER_ACCOUNT, 35, Some(30), 0);
+    let report = preview().await.unwrap();
+    assert_eq!(report.selected.as_deref(), Some(OTHER_ACCOUNT));
+    assert_eq!(report.reason, "quota_progress");
+    assert_eq!(
+        report.progress.unwrap().windows.map(|v| v.unwrap().tenths),
+        [-150, -200]
+    );
+    let (lease, _) = admit_pool(
+        &service,
+        &operation("progress", key.clone()),
+        &cipher,
+        policy.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(lease.admission().owner.identity, OTHER_ACCOUNT);
+    assert_eq!(
+        lease.admission().routing_reason.as_deref(),
+        Some("quota_progress")
+    );
+    let busy = preview().await.unwrap();
+    assert_eq!(busy.reason, "least_active");
+    assert_eq!(busy.selected.as_deref(), Some(ACCOUNT));
+    drop(lease);
+    service.snapshot("progress").await.unwrap();
+    observe(ACCOUNT, 5, None, 299);
+    assert_eq!(preview().await.unwrap().selected.as_deref(), Some(ACCOUNT));
+    observe(ACCOUNT, 5, Some(100), 0);
+    assert_eq!(preview().await.unwrap().reason, "available_quota");
+    observe(ACCOUNT, 5, None, 300);
+    let stale = preview().await.unwrap();
+    assert_eq!(stale.reason, "quota_fallback");
+    assert!(stale.progress.is_none());
+    observe(ACCOUNT, 45, Some(53), 0);
+    observe(OTHER_ACCOUNT, 55, None, 0);
+    assert_eq!(preview().await.unwrap().reason, "balanced");
+    db.execute("UPDATE account_quota SET record_json=json_remove(record_json,'$.quota.limits[0].secondary.usedPercent') WHERE account_id=?",[ACCOUNT]).unwrap();
+    assert_eq!(preview().await.unwrap().reason, "quota_fallback");
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() {
     let fixture = Fixture::new(None, None);
     let cipher = synthetic_cipher();
@@ -2056,7 +2133,7 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
         .await
         .unwrap();
     let routing = PoolRouting {
-        prefer_soonest_reset: true,
+        quota_order: Some(QuotaOrder::SoonestReset),
         ..Default::default()
     };
     let observe = |id: &str, age: i64, reset: i64, used: i64| {

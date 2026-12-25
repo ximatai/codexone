@@ -536,13 +536,12 @@ impl Pool {
                 .directory()
                 .map(|directory| directory.routing(&directory.snapshot()))
                 .unwrap_or_else(|| PoolRouting {
-                    prefer_soonest_reset: self.prefer_soonest_reset,
+                    quota_order: self
+                        .prefer_soonest_reset
+                        .then_some(codexone_execution::QuotaOrder::SoonestReset),
                     ..Default::default()
                 });
             let routing = PoolRouting {
-                prefer_soonest_reset: policy.prefer_soonest_reset,
-                priority: policy.priority,
-                listings: policy.listings,
                 catalog_revision,
                 connection: affinity
                     .as_ref()
@@ -551,6 +550,7 @@ impl Pool {
                 required,
                 preferred: preferred
                     .or_else(|| self.sessions.preferred(key_id, &labels, Monotonic::now())),
+                ..policy
             };
             let result = execution
                 .admit_pool(request.clone(), || async {

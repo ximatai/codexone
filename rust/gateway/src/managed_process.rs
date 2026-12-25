@@ -2803,6 +2803,14 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     assert_eq!(check(11).1["selected"], "account-a");
     assert_eq!(scope(11, json!([])).0, 200);
     assert_eq!(check(12).1["selected"], "account-a");
+    let progress = json!({"revision":12,"strategy":"quota_progress","priority":[]});
+    let mut invalid = progress.clone();
+    invalid["priority"] = json!(["account-a"]);
+    assert_eq!(put(routing, invalid).0, 400);
+    let (status, updated) = put(routing, progress);
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["routing"]["effective"], "quota_progress");
+    assert_eq!(check(13).1["reason"], "only_ready");
 
     let search = "/backend-api/codex/alpha/search";
     let safety = "/backend-api/codex/safety/arc";

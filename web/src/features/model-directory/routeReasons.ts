@@ -1,3 +1,26 @@
+import type { Preview } from "./api";
+import { quotaWindowLabel } from "../account-management/quota";
+
+export function quotaProgressLabel(
+  windows: NonNullable<Preview["quotaProgress"]>,
+) {
+  return windows
+    .map(({ durationSeconds, deviation }) => {
+      const label = quotaWindowLabel(
+        durationSeconds,
+        durationSeconds + " 秒额度",
+      );
+      if (deviation === 0) return label + "与时间进度一致";
+      return (
+        label +
+        (deviation < 0 ? "滞后 " : "超前 ") +
+        Math.abs(deviation).toFixed(1) +
+        " 个百分点"
+      );
+    })
+    .join(" · ");
+}
+
 export const routeReasons: Record<string, string> = {
   disabled: "已停用",
   draining: "仅续接已有会话",
@@ -13,6 +36,7 @@ export const routeReasons: Record<string, string> = {
   balanced: "同等负载下均衡分配",
   least_active: "在途最少",
   available_quota: "优先使用仍有额度的账号",
+  quota_progress: "按额度进度优先选择",
   soonest_reset: "额度最早重置",
   model_evidence: "同负载下优先选择模型支持证据更充分的账号",
   quota_fallback: "额度证据不足，已按负载均衡",

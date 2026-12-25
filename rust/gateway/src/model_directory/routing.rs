@@ -1,5 +1,7 @@
 use super::{Directory, Error, Result, Snapshot, fields_only, valid_id};
-use codexone_execution::{ExecutionError, PoolRouting, Requirements, Route, RoutePreview};
+use codexone_execution::{
+    ExecutionError, PoolRouting, QuotaOrder, Requirements, Route, RoutePreview,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -11,6 +13,7 @@ pub(super) enum Strategy {
     Inherit,
     Balanced,
     SoonestReset,
+    QuotaProgress,
     Priority,
 }
 
@@ -53,7 +56,11 @@ impl Directory {
     pub fn routing(&self, snapshot: &Snapshot) -> PoolRouting {
         let strategy = snapshot.routing.effective(self.inherited);
         PoolRouting {
-            prefer_soonest_reset: strategy == Strategy::SoonestReset,
+            quota_order: match strategy {
+                Strategy::SoonestReset => Some(QuotaOrder::SoonestReset),
+                Strategy::QuotaProgress => Some(QuotaOrder::Progress),
+                _ => None,
+            },
             priority: snapshot.routing.priority.clone(),
             listings: self.state.lock().unwrap().listings.clone(),
             catalog_revision: Some(snapshot.revision),
@@ -150,7 +157,18 @@ impl Directory {
                 })
             })
             .collect();
-        Ok(json!({"selected":report.selected,"reason":report.reason,"candidates":rows}))
+        let mut response =
+            json!({"selected":report.selected,"reason":report.reason,"candidates":rows});
+        if let Some(rank) = report.progress {
+            let windows = rank.windows.into_iter().flatten().map(|window| {
+                json!({
+                    "durationSeconds":window.duration_seconds,
+                    "deviation":f64::from(window.tenths)/10.0
+                })
+            });
+            response["quotaProgress"] = Value::Array(windows.collect());
+        }
+        Ok(response)
     }
 }
 
