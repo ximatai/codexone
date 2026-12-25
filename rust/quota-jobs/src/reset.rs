@@ -327,15 +327,17 @@ impl<W: Writer> ResetSupervisor<W> {
                 .await
                 .map_or(ResetResult::UNKNOWN, ResetResult::parse)
         };
-        self.writer
+        let identity = self.identity.clone();
+        let needs_refresh = self
+            .writer
             .run(Work::Critical, move |db, now, _| {
                 let tx = db.begin_immediate()?;
                 store::finish(&tx, &id, &attempt, result.code, now)?;
                 tx.commit()?;
-                Ok(())
+                Ok(result.code == ResetCode::Reset && !identity.mark_reset_pending(&id))
             })
             .await?;
-        if result.code == ResetCode::Reset {
+        if needs_refresh {
             self.identity.observe_after_reset(&observed_id);
         }
         Ok(result)
@@ -593,7 +595,6 @@ impl<W: Writer> ResetSupervisor<W> {
             if let Some(target) = schedule.target.as_ref()
                 && list.available_count > 0
                 && target.full
-                && state.failures == 0
                 && target.expiry - lead > now
                 && !self.stop.is_cancelled()
             {

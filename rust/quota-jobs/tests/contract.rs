@@ -525,6 +525,15 @@ async fn interrupted_priming_finalization_recovers_pending_audit_without_releasi
 
 #[tokio::test]
 async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expiry() {
+    automatic_reset_scenario(false).await;
+}
+
+#[tokio::test]
+async fn successful_list_retry_restores_plan_before_next_poll() {
+    automatic_reset_scenario(true).await;
+}
+
+async fn automatic_reset_scenario(retry_list: bool) {
     let f = Fixture::open().await;
     let clock = f.clock.clone();
     let owner = ResetSupervisor::new(
@@ -573,6 +582,21 @@ async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expir
         owner.list_with_status(&f.account).await,
         Err(Error::AccountConflict)
     ));
+    if retry_list {
+        respond(&mut socket, json!({})).await;
+        tokio::time::timeout(WAIT, async {
+            while owner.active_operations() != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        f.clock.store(NOW + 61, Ordering::Relaxed);
+        owner.observed_credits(&f.account);
+        let (next, head, _) = request(&f.quota).await;
+        assert!(head.starts_with("GET /backend-api/wham/rate-limit-reset-credits "));
+        socket = next;
+    }
     respond(&mut socket, card()).await;
     tokio::time::timeout(WAIT, async {
         while owner.active_operations() != 0 {
@@ -583,6 +607,14 @@ async fn automatic_reset_learns_expiry_and_reuses_missing_card_only_before_expir
     .unwrap();
     let plans = f.identity.reset_plans();
     let rev = owner.status(&f.account).await.unwrap().revision;
+    if retry_list {
+        assert_eq!(plans.seconds_until(&f.account, rev, NOW + 61), Some(39));
+        owner.shutdown().await;
+        scheduler.await.unwrap().unwrap();
+        f.identity.shutdown().await;
+        f.execution.shutdown().await.unwrap();
+        return;
+    }
     assert_eq!(plans.seconds_until(&f.account, rev, NOW), Some(100));
     assert_eq!(
         f.identity
@@ -791,4 +823,46 @@ async fn confirmed_reset_requests_a_new_usage_snapshot() {
     result.unwrap();
     owner.shutdown().await;
     f.identity.shutdown().await;
+}
+
+#[tokio::test]
+async fn confirmed_reset_discarding_inflight_usage_refreshes_before_reply() {
+    let f = Fixture::open().await;
+    let owner = ResetSupervisor::new(
+        TestWriter(f.execution.clone()),
+        f.governance.clone(),
+        f.identity.clone(),
+        || NOW as f64,
+    );
+
+    let identity = f.identity.clone();
+    let account = f.account.clone();
+    let before = tokio::spawn(async move { identity.observe_account(&account).await.unwrap() });
+    let (mut old, head, _) = request(&f.quota).await;
+    assert!(head.starts_with("GET /backend-api/wham/usage "));
+    let consume = owner.consume(&f.account, Some("synthetic-card".into()));
+    let upstream = async {
+        let (mut socket, head, _) = request(&f.quota).await;
+        assert!(head.starts_with("POST "));
+        respond(&mut socket, json!({"code":"reset","windows_reset":1})).await;
+    };
+    let (result, ()) = tokio::join!(consume, upstream);
+    assert_eq!(result.unwrap().code, ResetCode::Reset);
+    respond(&mut old,json!({"rate_limit":{"allowed":true,"primary_window":{"limit_window_seconds":18000,"used_percent":98,"reset_at":NOW+9000}}})).await;
+    let (mut fresh, head, _) = request(&f.quota).await;
+    assert!(head.starts_with("GET /backend-api/wham/usage "));
+    assert!(f.identity.quota(&f.account).await.unwrap().quota.is_none());
+    respond(&mut fresh,json!({"rate_limit":{"allowed":true,"primary_window":{"limit_window_seconds":18000,"used_percent":0,"reset_at":NOW+18000}}})).await;
+    let observation = before.await.unwrap();
+    assert_eq!(
+        observation.quota.unwrap().limits[0]
+            .primary
+            .as_ref()
+            .unwrap()
+            .used_percent,
+        Some(0.0)
+    );
+    owner.shutdown().await;
+    f.identity.shutdown().await;
+    f.execution.shutdown().await.unwrap();
 }

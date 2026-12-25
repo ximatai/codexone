@@ -33,6 +33,7 @@ type ObservationListener = Arc<dyn Fn(&str, &Observation) + Send + Sync>;
 struct Job {
     reply: Reply,
     manual: bool,
+    reset_pending: bool,
 }
 
 struct Inner<W> {
@@ -100,6 +101,17 @@ impl<W: Writer> IdentityRuntime<W> {
 
     pub fn reset_plans(&self) -> Arc<crate::ResetPlans> {
         self.inner.reset_plans.clone()
+    }
+
+    /// Called by the shared writer immediately after committing a reset.
+    /// An in-flight read cannot satisfy this refresh, even if it returns later.
+    pub fn mark_reset_pending(&self, id: &str) -> bool {
+        let mut jobs = self.inner.jobs.lock().expect("observation jobs");
+        if let Some(job) = jobs.get_mut(id) {
+            job.reset_pending = true;
+            return true;
+        }
+        false
     }
 
     pub fn observe_after_reset(&self, id: &str) {
@@ -406,13 +418,14 @@ impl<W: Writer> IdentityRuntime<W> {
             Job {
                 reply: reply.clone(),
                 manual,
+                reset_pending: false,
             },
         );
         let task = Task {
             runtime: self.clone(),
             id: id.into(),
             publish,
-            result: None,
+            finished: false,
         };
         tokio::spawn(task.run());
         Ok(reply)
@@ -589,9 +602,21 @@ impl<W: Writer> IdentityRuntime<W> {
             return Err(Error::AuthorizationUnavailable);
         }
         let plans = self.reset_plans();
+        let inner = self.inner.clone();
         self.inner
             .writer
             .run(Work::Optional, move |db, now, _| {
+                // Serialized with mark_reset_pending. Never record a pre-reset
+                // response (including failures) as a new observation.
+                if inner
+                    .jobs
+                    .lock()
+                    .expect("observation jobs")
+                    .get(&account.id)
+                    .is_some_and(|job| job.reset_pending)
+                {
+                    return Err(Error::AccountConflict);
+                }
                 let until = result.as_ref().ok().and_then(|quota| quota.covered_until);
                 let tx = db.begin_immediate()?;
                 let observation = store::record_quota(&tx, &account, now, result)?;
@@ -607,11 +632,29 @@ struct Task<W> {
     runtime: IdentityRuntime<W>,
     id: String,
     publish: watch::Sender<Option<Result<Observation>>>,
-    result: Option<Result<Observation>>,
+    finished: bool,
 }
 
 impl<W: Writer> Task<W> {
     async fn run(mut self) {
+        loop {
+            let result = self.run_once().await;
+            // Atomically consume the reset signal or retire this job, so a
+            // concurrent reset always finds a live owner or starts a new one.
+            let mut jobs = self.runtime.inner.jobs.lock().expect("observation jobs");
+            let job = jobs.get_mut(&self.id).expect("active observation");
+            if job.reset_pending && !self.runtime.inner.stop.is_cancelled() {
+                job.reset_pending = false;
+                continue;
+            }
+            jobs.remove(&self.id);
+            self.finished = true;
+            self.publish.send_replace(Some(result));
+            return;
+        }
+    }
+
+    async fn run_once(&self) -> Result<Observation> {
         let result = self.runtime.execute(&self.id).await;
         if let Ok(observation) = &result
             && observation.failure.is_none()
@@ -635,16 +678,18 @@ impl<W: Writer> Task<W> {
             self.runtime.inner.failed.store(true, Ordering::Release);
             self.runtime.inner.stop.cancel();
         }
-        self.result = Some(result);
+        result
     }
 }
 
 impl<W> Drop for Task<W> {
     fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
         let mut jobs = self.runtime.inner.jobs.lock().expect("observation jobs");
         jobs.remove(&self.id);
-        self.publish
-            .send_replace(Some(self.result.take().unwrap_or(Err(Error::Unavailable))));
+        self.publish.send_replace(Some(Err(Error::Unavailable)));
     }
 }
 

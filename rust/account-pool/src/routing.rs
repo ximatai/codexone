@@ -466,8 +466,17 @@ fn choose_fresh<'a, T: Copy>(
             .collect();
         if let Some(scores) = scores {
             let best = scores.iter().map(|(score, ..)| *score).min().unwrap();
-            if scores.iter().any(|(score, ..)| *score != best) {
-                let use_progress = order == QuotaOrder::Progress;
+            let split = scores.iter().any(|(score, ..)| *score != best);
+            let use_progress = order == QuotaOrder::Progress;
+            // An upcoming reset can bring a trailing account into a tie.
+            // Even when every adjusted score matches, the winner may owe
+            // its eligibility to the reset.
+            if split
+                || (use_progress
+                    && scores
+                        .iter()
+                        .any(|(_, r, _)| !r.exhausted && r.progress() != best))
+            {
                 let reason = match order {
                     QuotaOrder::Progress
                         if scores
@@ -492,16 +501,20 @@ fn choose_fresh<'a, T: Copy>(
                         (std::cmp::Reverse(evidence), tie(id))
                     })
                     .unwrap();
-                let reason = if reason == "quota_progress"
+                if use_progress
+                    && !rank.exhausted
                     && rank.progress() != best
                     && scores.iter().any(|(score, other, _)| {
-                        *score != best && !other.exhausted && other.progress() <= rank.progress()
-                    }) {
-                    "reset_due"
-                } else {
-                    reason
-                };
-                return (*value, reason, use_progress.then_some(*rank));
+                        !other.exhausted
+                            && (other.progress() < rank.progress()
+                                || (*score != best && other.progress() == rank.progress()))
+                    })
+                {
+                    return (*value, "reset_due", Some(*rank));
+                }
+                if split {
+                    return (*value, reason, use_progress.then_some(*rank));
+                }
             }
         } else {
             reason = "quota_fallback";
@@ -719,7 +732,7 @@ fn progress_protects_the_tightest_window_and_ignores_small_differences() {
 
 #[test]
 fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
-    struct Ranks(Option<i64>, bool);
+    struct Ranks(Option<i64>, bool, i32, i32);
     impl QuotaReader for Ranks {
         fn rank(&self, _: &Connection, id: &str, _: i64, _: i64) -> Option<QuotaRank> {
             Some(QuotaRank {
@@ -728,7 +741,7 @@ fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
                 exhausted: id == "a" && self.1,
                 windows: [Some(WindowDeviation {
                     duration_seconds: 18000,
-                    tenths: if id == "a" { 250 } else { -250 },
+                    tenths: if id == "a" { self.2 } else { self.3 },
                 }); 2],
             })
         }
@@ -744,7 +757,7 @@ fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
         namespace: "b".into(),
     };
     let pick = |seconds, exhausted, active| {
-        let ranks = Ranks(seconds, exhausted);
+        let ranks = Ranks(seconds, exhausted, 250, -250);
         let (chosen, reason, _) = choose_fresh(
             &tx,
             &Health::default(),
@@ -765,6 +778,30 @@ fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
     assert_eq!(pick(Some(7201), false, 0), (1, "quota_progress"));
     assert_eq!(pick(Some(60), true, 0), (1, "available_quota"));
     assert_eq!(pick(Some(60), false, 1), (1, "least_active"));
+    // A was behind, but its scheduled reset draws it level with B.
+    // Only a winner promoted into the tie should report the reset.
+    let tied = |listed: &str, seconds| {
+        let mut listings = crate::ModelListings::default();
+        listings.insert(listed, 1, 100, &["sol".into()]);
+        let ranks = Ranks(seconds, false, 100, 0);
+        let (chosen, reason, rank) = choose_fresh(
+            &tx,
+            &Health::default(),
+            "sol",
+            RoutingPolicy {
+                listings: Some(&listings),
+                priority: &[],
+                quota: Some((QuotaOrder::Progress, &ranks)),
+            },
+            "test",
+            100,
+            vec![(0, &a, 0, 1), (0, &b, 1, 1)],
+        );
+        (chosen, reason, rank.and_then(|r| r.auto_reset_in))
+    };
+    assert_eq!(tied("a", None), (1, "quota_progress", None));
+    assert_eq!(tied("a", Some(10800)), (0, "reset_due", Some(10800)));
+    assert_eq!(tied("b", Some(10800)), (1, "model_evidence", None));
     for (seconds, score) in [
         (0, 2),
         (1, -6),
@@ -773,7 +810,9 @@ fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
         (21600, 1),
         (21601, 2),
     ] {
-        let rank = Ranks(Some(seconds), false).rank(&tx, "a", 1, 100).unwrap();
+        let rank = Ranks(Some(seconds), false, 250, -250)
+            .rank(&tx, "a", 1, 100)
+            .unwrap();
         assert_eq!(rank.score(QuotaOrder::Progress), score);
         assert_eq!(rank.score(QuotaOrder::SoonestReset), 2500);
     }

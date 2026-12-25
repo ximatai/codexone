@@ -17,6 +17,8 @@
 
 ![临期重置卡路由模拟（合成数据）](quota-preview.png)
 
+- [x] 回归重置与观测交错、列表失败后恢复、临期提升至并列最佳的解释。复审修复后六个 Rust 模块共 119 项测试通过，三个改动模块通过严格 Clippy 检查。
+
 ## 相关文档
 
 [提案](proposal.md) · [选路顺序](../../reference/specs/identity.md) · [管理面](../../reference/specs/control-plane.md)
