@@ -13,7 +13,7 @@ mod worker;
 
 pub use codexone_account_pool::{
     Identity as AccountIdentity, ModelListings, QuotaOrder, SessionAffinity, SessionHandoff,
-    SessionLabel, SessionMatch, TurnStateHandoff, TurnStateOwners, TurnStateProblem,
+    SessionLabel, SessionLookup, TurnStateHandoff, TurnStateOwners, TurnStateProblem,
 };
 pub use model::*;
 pub use static_identity::{

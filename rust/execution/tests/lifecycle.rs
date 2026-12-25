@@ -2181,11 +2181,20 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
         (ACCOUNT.into(), "soonest_reset".into())
     );
     assert_eq!(select("image", routing.clone(), true).await.1, "balanced");
+    let sessions = Arc::new(SessionAffinity::default());
+    let labels = [(SessionLabel::SessionId, "session")];
+    let other = AccountIdentity {
+        id: OTHER_ACCOUNT.into(),
+        namespace: OTHER_NAMESPACE.into(),
+    };
+    sessions.observe(
+        key.id(),
+        &labels,
+        &other,
+        std::time::Instant::now() - Duration::from_secs(14400),
+    );
     let expired = PoolRouting {
-        session: Some(codexone_execution::SessionMatch::Expired(AccountIdentity {
-            id: OTHER_ACCOUNT.into(),
-            namespace: OTHER_NAMESPACE.into(),
-        })),
+        session: sessions.for_admission(key.id(), &labels),
         ..routing.clone()
     };
     assert_eq!(
@@ -2202,10 +2211,6 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
             .as_deref(),
         Some("expired")
     );
-    let other = AccountIdentity {
-        id: OTHER_ACCOUNT.into(),
-        namespace: OTHER_NAMESPACE.into(),
-    };
     assert_eq!(
         select(
             "preferred",
@@ -2254,14 +2259,20 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
     )
     .unwrap();
     observe(ACCOUNT, 0, 60, 10);
+    sessions.observe(
+        key.id(),
+        &labels,
+        &AccountIdentity {
+            id: ACCOUNT.into(),
+            namespace: NAMESPACE.into(),
+        },
+        std::time::Instant::now(),
+    );
     assert_eq!(
         select(
             "cooling",
             PoolRouting {
-                session: Some(codexone_execution::SessionMatch::Active(AccountIdentity {
-                    id: ACCOUNT.into(),
-                    namespace: NAMESPACE.into()
-                })),
+                session: sessions.for_admission(key.id(), &labels),
                 ..routing.clone()
             },
             false
@@ -2305,5 +2316,55 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
     )
     .unwrap();
     assert_eq!(select("missing", routing, false).await.1, "quota_fallback");
+    service.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn admission_uses_session_owner_updated_during_preparation() {
+    let fixture = Fixture::new(None, None);
+    let cipher = synthetic_cipher();
+    fixture.configure_pool(&cipher);
+    let service = fixture.open_pool(4).await;
+    let key = service
+        .authenticate(&[&format!("Bearer {SECRET}")])
+        .await
+        .unwrap();
+    let sessions = Arc::new(SessionAffinity::default());
+    let labels = [(SessionLabel::SessionId, "shared")];
+    let owner = |id: &str, namespace: &str| AccountIdentity {
+        id: id.into(),
+        namespace: namespace.into(),
+    };
+    sessions.observe(
+        key.id(),
+        &labels,
+        &owner(ACCOUNT, NAMESPACE),
+        std::time::Instant::now(),
+    );
+    let routing = PoolRouting {
+        session: sessions.for_admission(key.id(), &labels),
+        ..Default::default()
+    };
+    let request = operation("session-recheck", key.clone());
+    let (lease, _) = service
+        .admit_pool(request.clone(), || async {
+            let prepared = prepare_pool(&service, &request, &cipher, routing.clone()).await?;
+            sessions.observe(
+                key.id(),
+                &labels,
+                &owner(OTHER_ACCOUNT, OTHER_NAMESPACE),
+                std::time::Instant::now(),
+            );
+            Ok(prepared)
+        })
+        .await
+        .unwrap();
+    assert_eq!(lease.admission().owner.identity, OTHER_ACCOUNT);
+    assert_eq!(
+        lease.admission().routing_reason.as_deref(),
+        Some("affinity")
+    );
+    assert_eq!(lease.admission().session_change, None);
+    drop(lease);
     service.shutdown().await.unwrap();
 }

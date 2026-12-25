@@ -11,8 +11,8 @@ pub use routing::{
     RoutingPolicy, Selection, WindowDeviation, admit, preview, resolve_affinity, resolve_hint,
 };
 pub use session::{
-    SessionAffinity, SessionHandoff, SessionLabel, SessionMatch, TurnStateHandoff, TurnStateOwners,
-    TurnStateProblem,
+    SessionAffinity, SessionHandoff, SessionLabel, SessionLookup, SessionMatch, TurnStateHandoff,
+    TurnStateOwners, TurnStateProblem,
 };
 pub use waiters::PacingWaiters;
 

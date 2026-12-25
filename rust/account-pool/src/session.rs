@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -100,7 +100,42 @@ pub struct SessionAffinity {
     entries: Mutex<HashMap<Hash, SessionEntry>>,
 }
 
+/// Only digests cross the preparation queue. Resolve again on every admission attempt.
+#[derive(Clone)]
+pub struct SessionLookup {
+    sessions: Arc<SessionAffinity>,
+    hashes: Vec<Hash>,
+}
+
+impl std::fmt::Debug for SessionLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionLookup").finish_non_exhaustive()
+    }
+}
+
+impl SessionLookup {
+    pub fn resolve(&self, now: Instant) -> Option<SessionMatch> {
+        self.sessions
+            .lookup_hashes(self.hashes.iter().copied(), now)
+    }
+}
+
 impl SessionAffinity {
+    pub fn for_admission(
+        self: &Arc<Self>,
+        key: &str,
+        headers: &[(SessionLabel, &str)],
+    ) -> Option<SessionLookup> {
+        if !valid_field(key, 256) {
+            return None;
+        }
+        let hashes: Vec<_> = labels(key, headers).collect();
+        (!hashes.is_empty()).then(|| SessionLookup {
+            sessions: Arc::clone(self),
+            hashes,
+        })
+    }
+
     pub const CAPACITY: usize = CAPACITY;
 
     pub fn preferred(
@@ -124,9 +159,17 @@ impl SessionAffinity {
         if !valid_field(key, 256) {
             return None;
         }
+        self.lookup_hashes(labels(key, headers), now)
+    }
+
+    fn lookup_hashes(
+        &self,
+        hashes: impl Iterator<Item = Hash>,
+        now: Instant,
+    ) -> Option<SessionMatch> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let mut expired = None;
-        for hash in labels(key, headers) {
+        for hash in hashes {
             if let Some(entry) = entries.get(&hash) {
                 if entry.expires > now {
                     return Some(SessionMatch::Active(entry.account.clone()));
@@ -147,9 +190,10 @@ impl SessionAffinity {
         if !valid_field(key, 256) || !account.valid() {
             return;
         }
+        let hashes: Vec<_> = labels(key, headers).collect();
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let expires = now + SESSION_TTL;
-        for (index, hash) in labels(key, headers).enumerate() {
+        for (index, &hash) in hashes.iter().enumerate() {
             if let Some(entry) = entries.get_mut(&hash) {
                 // A thread can move without redirecting unrelated threads sharing a session.
                 if index == 0 || entry.expires <= now {
@@ -161,6 +205,8 @@ impl SessionAffinity {
             if entries.len() >= CAPACITY
                 && let Some(oldest) = entries
                     .iter()
+                    // A new thread must not evict its own shared session before renewal.
+                    .filter(|(hash, _)| !hashes.contains(hash))
                     .min_by_key(|(hash, e)| (e.expires, *hash))
                     .map(|(&k, _)| k)
             {

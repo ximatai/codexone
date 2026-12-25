@@ -428,8 +428,8 @@ pub struct PoolRouting {
     pub connection: Option<crate::AccountIdentity>,
     /// Verified turn-state owner. This alone does not grant draining access.
     pub required: Option<crate::AccountIdentity>,
-    /// Transport session, including an expired match for diagnosis only.
-    pub session: Option<crate::SessionMatch>,
+    /// Key-scoped lookup resolved after preparation and any pacing wait.
+    pub session: Option<crate::SessionLookup>,
     /// Soft preference from object history, ahead of the session.
     pub preferred: Option<crate::AccountIdentity>,
 }

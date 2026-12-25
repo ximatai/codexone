@@ -138,18 +138,19 @@ async fn waits_are_bounded_and_cancellation_and_close_release_slots() {
 #[test]
 fn only_admission_renews_the_session_and_handoff_deducts_downtime() {
     use codexone_account_pool::SessionMatch;
-    let sessions = SessionAffinity::default();
+    let sessions = std::sync::Arc::new(SessionAffinity::default());
     let now = Instant::now();
     let at = |s| now + Duration::from_secs(s);
     let labels = [(SessionLabel::SessionId, "synthetic")];
     let a = account("a");
     let b = account("b");
     sessions.observe("k", &labels, &a, now);
-    assert_eq!(sessions.preferred("k", &labels, at(14399)), Some(a.clone()));
+    let pending = sessions.for_admission("k", &labels).unwrap();
     assert_eq!(
-        sessions.lookup("k", &labels, at(14400)),
-        Some(SessionMatch::Expired(a))
+        pending.resolve(at(14399)),
+        Some(SessionMatch::Active(a.clone()))
     );
+    assert_eq!(pending.resolve(at(14400)), Some(SessionMatch::Expired(a)));
     sessions.observe("k", &labels, &b, at(14401));
     sessions.observe("k", &labels, &b, at(24401));
     let next = SessionAffinity::default();
@@ -182,4 +183,28 @@ fn session_capacity_evicts_the_least_recent_admission() {
     assert_eq!(sessions.handoff(later).len(), SessionAffinity::CAPACITY);
     assert_eq!(sessions.preferred("k", &labels("0"), later), Some(a));
     assert_eq!(sessions.preferred("k", &labels("1"), later), None);
+}
+
+#[test]
+fn full_cache_preserves_shared_session_when_a_new_thread_moves() {
+    let sessions = SessionAffinity::default();
+    let now = Instant::now();
+    let a = account("a");
+    let b = account("b");
+    let shared = (SessionLabel::SessionId, "shared");
+    sessions.observe("k", &[shared], &a, now);
+    for i in 1..SessionAffinity::CAPACITY {
+        sessions.observe(
+            "k",
+            &[(SessionLabel::ThreadId, &i.to_string())],
+            &a,
+            now + Duration::from_secs(1),
+        );
+    }
+    let later = now + Duration::from_secs(2);
+    let thread = (SessionLabel::ThreadId, "new");
+    sessions.observe("k", &[thread, shared], &b, later);
+    assert_eq!(sessions.preferred("k", &[shared], later), Some(a));
+    assert_eq!(sessions.preferred("k", &[thread], later), Some(b));
+    assert_eq!(sessions.handoff(later).len(), SessionAffinity::CAPACITY);
 }

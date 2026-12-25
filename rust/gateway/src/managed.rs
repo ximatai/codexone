@@ -137,7 +137,7 @@ impl Managed {
                 cipher,
                 target,
                 prefer_soonest_reset: pool_config.is_some_and(|config| config.prefer_soonest_reset),
-                sessions: SessionAffinity::default(),
+                sessions: Arc::default(),
                 turn_states: TurnStateOwners::default(),
                 directory: OnceLock::new(),
                 control_health: Default::default(),
@@ -357,7 +357,7 @@ pub struct Pool {
     cipher: AccountCredentialCipher,
     target: SubscriptionTarget,
     prefer_soonest_reset: bool,
-    sessions: SessionAffinity,
+    sessions: Arc<SessionAffinity>,
     turn_states: TurnStateOwners,
     directory: OnceLock<crate::model_directory::Directory>,
     pub(crate) control_health: crate::control::EndpointHealth,
@@ -549,7 +549,7 @@ impl Pool {
                     .cloned(),
                 required,
                 preferred,
-                session: self.sessions.lookup(key_id, &labels, Monotonic::now()),
+                session: self.sessions.for_admission(key_id, &labels),
                 ..policy
             };
             let result = execution

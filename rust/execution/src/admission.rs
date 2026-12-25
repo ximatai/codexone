@@ -870,6 +870,11 @@ pub(crate) fn admit_pool(
             continuation: dispatch.snapshot.continuation,
         })
         .collect();
+    // Selection and diagnostics must agree even if a concurrent request moves the session.
+    let session = routing
+        .session
+        .as_ref()
+        .and_then(|lookup| lookup.resolve(std::time::Instant::now()));
     let selection = Selection {
         principal: request.key.principal(),
         model: &request.model,
@@ -878,12 +883,10 @@ pub(crate) fn admit_pool(
         references: &references(&request.references),
         connection: routing.connection.as_ref(),
         required: routing.required.as_ref(),
-        preferred: routing.preferred.as_ref().or_else(|| {
-            routing
-                .session
-                .as_ref()
-                .and_then(pool::SessionMatch::active)
-        }),
+        preferred: routing
+            .preferred
+            .as_ref()
+            .or_else(|| session.as_ref().and_then(pool::SessionMatch::active)),
         policy: routing.policy(&request.requirements, request.mode == Mode::Generation),
     };
     let result = pool::admit(
@@ -914,7 +917,7 @@ pub(crate) fn admit_pool(
                 day,
             );
             admission.routing_reason = Some(decision.reason.into());
-            admission.session_change = match &routing.session {
+            admission.session_change = match &session {
                 Some(pool::SessionMatch::Expired(old)) if old != identity => Some("expired"),
                 Some(pool::SessionMatch::Active(old)) if old != identity => match decision.reason {
                     "bound" => Some("bound"),
