@@ -2181,6 +2181,27 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
         (ACCOUNT.into(), "soonest_reset".into())
     );
     assert_eq!(select("image", routing.clone(), true).await.1, "balanced");
+    let expired = PoolRouting {
+        session: Some(codexone_execution::SessionMatch::Expired(AccountIdentity {
+            id: OTHER_ACCOUNT.into(),
+            namespace: OTHER_NAMESPACE.into(),
+        })),
+        ..routing.clone()
+    };
+    assert_eq!(
+        select("expired-session", expired, false).await,
+        (ACCOUNT.into(), "soonest_reset".into())
+    );
+    assert_eq!(
+        service
+            .snapshot("expired-session")
+            .await
+            .unwrap()
+            .admission
+            .session_change
+            .as_deref(),
+        Some("expired")
+    );
     let other = AccountIdentity {
         id: OTHER_ACCOUNT.into(),
         namespace: OTHER_NAMESPACE.into(),
@@ -2234,8 +2255,29 @@ async fn reset_preference_only_breaks_healthy_text_ties_with_current_evidence() 
     .unwrap();
     observe(ACCOUNT, 0, 60, 10);
     assert_eq!(
-        select("cooling", routing.clone(), false).await,
+        select(
+            "cooling",
+            PoolRouting {
+                session: Some(codexone_execution::SessionMatch::Active(AccountIdentity {
+                    id: ACCOUNT.into(),
+                    namespace: NAMESPACE.into()
+                })),
+                ..routing.clone()
+            },
+            false
+        )
+        .await,
         (OTHER_ACCOUNT.into(), "only_ready".into())
+    );
+    assert_eq!(
+        service
+            .snapshot("cooling")
+            .await
+            .unwrap()
+            .admission
+            .session_change
+            .as_deref(),
+        Some("rate_limit")
     );
     fixture.clock.store(NOW + 30, Ordering::SeqCst);
     assert_eq!(

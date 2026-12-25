@@ -282,6 +282,18 @@ impl Database {
         )
     }
 
+    /// Optional, consumed together with the v19 turn-state handoff.
+    pub fn ensure_session_handoff(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE session_affinity_handoff(
+              digest BLOB PRIMARY KEY CHECK(length(digest)=32),
+              account TEXT NOT NULL, namespace TEXT NOT NULL,
+              remaining INTEGER NOT NULL CHECK(remaining BETWEEN 1 AND 14400),
+              saved INTEGER NOT NULL
+            ) STRICT, WITHOUT ROWID;",
+        )
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.connection
     }

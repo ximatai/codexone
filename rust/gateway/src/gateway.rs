@@ -346,8 +346,8 @@ async fn run_configured(
     let pool = if let Some(pool_config) = pool_config {
         let execution = execution.as_ref().ok_or(Service)?;
         let pool = pool.ok_or(Service)?;
-        if let Some((records, saved)) = turn_handoff {
-            pool.restore_turn_handoff(records, saved);
+        if let Some(handoff) = turn_handoff {
+            pool.restore_turn_handoff(handoff);
         }
         pool.open_directory(execution, &pool_config)
             .await

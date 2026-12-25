@@ -30,6 +30,23 @@ test("usage filters, cursor pages and request drawer stay usable on desktop and 
           : { error: { code: "unauthorized" } },
       });
     }
+    if (url.pathname === "/api/accounts")
+      return route.fulfill({
+        json: {
+          accounts: [
+            {
+              id: "slot-002",
+              displayName: "工作站 2",
+              revision: 1,
+              credentialVersion: 1,
+              mode: "enabled",
+              authorization: "ready",
+              createdAtUnixSeconds: 1,
+            },
+          ],
+          nextCursor: null,
+        },
+      });
     if (url.pathname === "/api/usage/options")
       return route.fulfill({
         json: {
@@ -89,6 +106,9 @@ test("usage filters, cursor pages and request drawer stay usable on desktop and 
             ...row,
             ...(row.requestID === "request-first"
               ? {
+                  accountID: "slot-002",
+                  routingReason: "least_active",
+                  sessionChange: "rate_limit",
                   outcome: "failed",
                   failure: "indeterminate",
                   upstreamIncompleteReason: "max_output_tokens",
@@ -196,6 +216,9 @@ test("usage filters, cursor pages and request drawer stay usable on desktop and 
   const drawer = page.getByRole("dialog", { name: "请求详情" });
   await expect(page.locator("body")).toHaveCSS("overflow", "hidden");
   await expect(drawer).toContainText("request-first");
+  await expect(drawer).toContainText("工作站 2");
+  await expect(drawer).toContainText("在途请求最少");
+  await expect(drawer).toContainText("原账号触发限流，仍在冷却中");
   await expect(drawer).toContainText("上游未完成 · 达到输出限制");
   await expect(drawer).toContainText("合成团队");
   const originalPrincipal = drawer.getByText(legacyPrincipal, { exact: true });
@@ -235,13 +258,17 @@ test("usage filters, cursor pages and request drawer stay usable on desktop and 
   const requestRow = page.locator(".usage-table tbody tr").first();
   await requestRow.click();
   await expect(drawer.getByText("未命名 Key", { exact: true })).toBeVisible();
+  await expect(drawer).toContainText("原账号触发限流");
+  await expectNoHorizontalOverflow(page);
   await expect(originalPrincipal).toBeHidden();
   await keyIdentifiers.click();
   await expect(originalPrincipal).toBeVisible();
   await drawer.getByRole("button", { name: "关闭", exact: true }).click();
   await privacyToggle.click();
   await requestRow.click();
-  await expect(drawer.getByLabel("已隐藏")).toBeVisible();
+  await expect(drawer.getByLabel("已隐藏").first()).toBeVisible();
+  await expect(drawer).not.toContainText("工作站 2");
+  await expect(drawer).not.toContainText("换号原因");
   await expect(keyIdentifiers).toHaveCount(0);
   await expect(originalPrincipal).toHaveCount(0);
 });

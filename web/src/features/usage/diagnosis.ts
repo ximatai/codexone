@@ -1,6 +1,17 @@
 import { rejectionLabels } from "./format";
 import type { UsageRow } from "./api";
 import { failures } from "../../shared/presentation";
+export const sessionChanges: Readonly<Record<string, string>> = {
+  expired: "会话偏好已过期，重新选择账号",
+  bound: "续接上下文已绑定到其他账号",
+  history: "优先沿用历史对象所属账号",
+  history_preferred: "历史对象的账号偏好优先于会话偏好",
+  authorization: "原账号授权被拒绝",
+  rate_limit: "原账号触发限流，仍在冷却中",
+  overload: "原账号过载，仍在退避中",
+  concurrency: "原账号已达到并发上限",
+  unavailable: "原账号不在本次可用范围内",
+};
 export const clients: Record<string, string> = {
   cli: "Codex CLI",
   exec: "Codex Exec",
@@ -119,6 +130,7 @@ export function diagnostic(row: UsageRow) {
         ].includes(row.routingReason)
           ? row.routingReason
           : null,
+      sessionChange: safe(row.sessionChange, sessionChanges),
       timingMs: {
         queue: row.queueMilliseconds,
         preparation: row.preparationMilliseconds,

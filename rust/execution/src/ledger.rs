@@ -33,6 +33,7 @@ pub(crate) fn record_unadmitted(
         service_tier: None,
         client: None,
         routing_reason: None,
+        session_change: None,
         request_metadata_recorded: None,
         ..original
     };
@@ -643,6 +644,7 @@ mod tests {
             service_tier: None,
             client: None,
             routing_reason: None,
+            session_change: None,
             request_metadata_recorded: None,
         };
         seed.execute(

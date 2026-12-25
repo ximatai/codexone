@@ -548,8 +548,8 @@ impl Pool {
                     .and_then(|affinity| affinity.connection)
                     .cloned(),
                 required,
-                preferred: preferred
-                    .or_else(|| self.sessions.preferred(key_id, &labels, Monotonic::now())),
+                preferred,
+                session: self.sessions.lookup(key_id, &labels, Monotonic::now()),
                 ..policy
             };
             let result = execution

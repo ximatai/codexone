@@ -740,6 +740,7 @@ pub(crate) fn admit_priming(
         service_tier: None,
         client: None,
         routing_reason: None,
+        session_change: None,
         request_metadata_recorded: Some(true),
     };
     let admission = insert_single_identity_intent(tx, admission, now)?;
@@ -877,7 +878,12 @@ pub(crate) fn admit_pool(
         references: &references(&request.references),
         connection: routing.connection.as_ref(),
         required: routing.required.as_ref(),
-        preferred: routing.preferred.as_ref(),
+        preferred: routing.preferred.as_ref().or_else(|| {
+            routing
+                .session
+                .as_ref()
+                .and_then(pool::SessionMatch::active)
+        }),
         policy: routing.policy(&request.requirements, request.mode == Mode::Generation),
     };
     let result = pool::admit(
@@ -887,7 +893,7 @@ pub(crate) fn admit_pool(
         now_micros,
         |tx, now| Ok(key_authorizes(tx, &request, now, day, offset)?),
         |tx, candidate| Ok(catalog_allows(tx, &candidate.identity.id, &request)?),
-        |tx, candidate, now, reason| {
+        |tx, candidate, now, decision| {
             let identity = &candidate.identity;
             let active = active_intents(tx, &identity.namespace, &identity.id)?;
             let dispatch = AccountDispatch {
@@ -907,7 +913,20 @@ pub(crate) fn admit_pool(
                 Some(dispatch.snapshot),
                 day,
             );
-            admission.routing_reason = Some(reason.into());
+            admission.routing_reason = Some(decision.reason.into());
+            admission.session_change = match &routing.session {
+                Some(pool::SessionMatch::Expired(old)) if old != identity => Some("expired"),
+                Some(pool::SessionMatch::Active(old)) if old != identity => match decision.reason {
+                    "bound" => Some("bound"),
+                    "affinity" => Some("history"),
+                    _ if routing.preferred.as_ref().is_some_and(|hint| hint != old) => {
+                        Some("history_preferred")
+                    }
+                    _ => decision.preference_miss,
+                },
+                _ => None,
+            }
+            .map(str::to_owned);
             Ok(insert_intent(tx, admission, now, active)?)
         },
     );
@@ -969,6 +988,7 @@ fn managed_intent(
         client: request.client.clone(),
         service_tier: request.service_tier.clone().map(sanitize_metadata),
         routing_reason: None,
+        session_change: None,
         request_metadata_recorded: Some(true),
     }
 }

@@ -428,7 +428,9 @@ pub struct PoolRouting {
     pub connection: Option<crate::AccountIdentity>,
     /// Verified turn-state owner. This alone does not grant draining access.
     pub required: Option<crate::AccountIdentity>,
-    /// Soft preference from history or session affinity.
+    /// Transport session, including an expired match for diagnosis only.
+    pub session: Option<crate::SessionMatch>,
+    /// Soft preference from object history, ahead of the session.
     pub preferred: Option<crate::AccountIdentity>,
 }
 
@@ -591,6 +593,8 @@ pub struct Admission {
     pub request_metadata_recorded: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routing_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_change: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
