@@ -1,7 +1,8 @@
+import { resetPlanLabel } from "../account-management/quota";
 import { IconChevronRight } from "@tabler/icons-react";
 import { compareQuotaAccounts } from "./quota-order";
 import { overviewRead } from "./overview-reader";
-import { PrivateName } from "../../shared/privacy-mask";
+import { PrivateName, usePrivacyMask } from "../../shared/privacy-mask";
 import { overviewQuery } from "./overview-source";
 import { availabilityBlocker } from "./availability-blocker";
 import { fetchStorage } from "./storage-api";
@@ -57,6 +58,7 @@ export function AdminOverview() {
     refetchOnWindowFocus: baseRefresh.active && live.mode !== "live",
     refetchOnReconnect: baseRefresh.active && live.mode !== "live",
   };
+  const masked = usePrivacyMask();
   const [clock, setClock] = useState(() => performance.now());
   useEffect(() => {
     const timer = window.setInterval(() => setClock(performance.now()), 15000);
@@ -242,6 +244,16 @@ export function AdminOverview() {
                             (item) => item.id === account.id,
                           );
                     const quota = account.observability?.quota;
+                    const resetIn =
+                      quota?.autoResetInSeconds && account.observability
+                        ? quota.autoResetInSeconds -
+                          Math.max(
+                            0,
+                            (Math.max(clock, performance.now()) -
+                              account.observability.receivedAt) /
+                              1000,
+                          )
+                        : 0;
                     const base = quota?.limits.find(
                       (limit) => limit.id === "codex",
                     );
@@ -310,6 +322,17 @@ export function AdminOverview() {
                             {accountStatus}
                           </Text>
                         )}
+                        {!masked &&
+                          !accounts.isError &&
+                          !accountStatus &&
+                          !quotaStatus &&
+                          !quota?.failure &&
+                          resetIn > 0 &&
+                          resetIn <= 1800 && (
+                            <Text size="xs" c="orange">
+                              {resetPlanLabel(resetIn)}
+                            </Text>
+                          )}
                         {(base?.primary || base?.secondary) && (
                           <div className={styles.quotaWindows}>
                             {base.primary && (

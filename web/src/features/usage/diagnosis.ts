@@ -114,6 +114,8 @@ export function diagnostic(row: UsageRow) {
           "quota_fallback",
           "available_quota",
           "soonest_reset",
+          "quota_progress",
+          "reset_due",
         ].includes(row.routingReason)
           ? row.routingReason
           : null,

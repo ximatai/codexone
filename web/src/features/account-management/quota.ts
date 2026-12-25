@@ -28,3 +28,14 @@ export function quotaProjection(
     remainingAtReset: Math.max(0, remaining - pointsPerSecond * (reset - at)),
   };
 }
+
+export function resetPlanLabel(seconds: number) {
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes <= 1) return "1 分钟内尝试自动使用重置卡";
+  const hours = Math.floor(minutes / 60);
+  const parts = [
+    hours && hours + " 小时",
+    minutes % 60 && (minutes % 60) + " 分钟",
+  ].filter(Boolean);
+  return "约 " + parts.join(" ") + "后尝试自动使用重置卡";
+}

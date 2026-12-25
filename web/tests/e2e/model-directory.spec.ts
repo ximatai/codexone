@@ -232,6 +232,10 @@ for (const width of [1320, 390]) {
       return route.fulfill({ json: { keys: [key], nextCursor: null } });
     });
     await page.goto("/#/models");
+    await page
+      .getByRole("button", { name: "详情", exact: true })
+      .first()
+      .click();
     await page.getByRole("button", { name: "推理设置" }).first().click();
     const settings = page.getByRole("dialog", { name: "推理设置" });
     await settings.getByRole("checkbox", { name: "xhigh" }).uncheck();
@@ -241,6 +245,10 @@ for (const width of [1320, 390]) {
     await settings.getByRole("button", { name: "保存" }).click();
     await expect(page.getByText("推理设置已保存。")).toBeVisible();
     await expect(page.getByText("默认 high", { exact: true })).toBeVisible();
+    await page
+      .getByRole("button", { name: "发现模型", exact: true })
+      .first()
+      .click();
     await page.getByRole("button", { name: "刷新候选" }).click();
     await expect(page.getByText("demo-edge", { exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);
@@ -365,6 +373,7 @@ test("edits active model rates at microdollar precision and reloads after a conf
     await route.fulfill({ json: document() });
   });
   await page.goto("/#/models");
+  await page.getByRole("button", { name: "详情", exact: true }).first().click();
   await expect(
     page.getByText("输入 0.000001 · 输出 500 美元／百万 Token"),
   ).toBeVisible();
@@ -472,7 +481,8 @@ test("diagnoses the selected Key's actual catalog and warns before discovery", a
     });
   });
   await page.goto("/#/models");
-  await page.getByRole("button", { name: "检查 Key 目录" }).click();
+  await page.getByRole("tab", { name: "路由诊断" }).click();
+  await page.getByRole("button", { name: "检查可见模型" }).click();
   const diagnosticKey = page.getByRole("combobox", { name: "诊断 Key" });
   await expect(diagnosticKey).toHaveAttribute("placeholder", "选择 Key");
   await diagnosticKey.click();
@@ -627,7 +637,8 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
         });
   });
   await page.goto("/#/models");
-  await page.getByRole("button", { name: "检查 Key 目录" }).click();
+  await page.getByRole("tab", { name: "路由诊断" }).click();
+  await page.getByRole("button", { name: "检查可见模型" }).click();
   const select = async (label: string, value: string) => {
     await page.getByRole("combobox", { name: label }).click();
     await page.getByRole("option", { name: value, exact: true }).click();
@@ -825,15 +836,24 @@ test("replaces only reviewed models and previews single-model recovery", async (
     return route.fulfill({ json: data() });
   });
   await page.goto("/#/models");
+  await page.getByRole("tab", { name: "路由配置" }).click();
   await page.getByRole("button", { name: "替换路由账号" }).click();
   const select = async (label: string, value: RegExp) => {
     await page.getByRole("combobox", { name: label }).click();
     await page.getByRole("option", { name: value }).click();
   };
+  await select("发现账号", /合成账号 3/);
+  await expect(page.getByRole("combobox", { name: "待替换账号" })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText(/请先刷新候选/)).toBeVisible();
+  await select("发现账号", /新账号/);
   await select("待替换账号", /原账号/);
-  await expect(page.getByRole("checkbox", { name: "missing" })).toBeDisabled();
+  await expect(
+    page.getByRole("checkbox", { name: "missing", exact: true }),
+  ).toBeDisabled();
   await expect(page.getByText(/最新列表未确认/)).toBeVisible();
-  await page.getByRole("checkbox", { name: "demo-sol" }).check();
+  await page.getByRole("checkbox", { name: "demo-sol", exact: true }).check();
   for (const [i, reason] of [
     "当前匹配",
     "档位不匹配",
@@ -846,6 +866,7 @@ test("replaces only reviewed models and previews single-model recovery", async (
   await page.getByRole("button", { name: /确认替换账号/ }).click();
   await expect(page.getByText("已更新 1 个模型。")).toBeVisible();
   expect(reads).toBe(0);
+  await page.getByRole("tab", { name: "模型管理" }).click();
   await page.getByRole("button", { name: /配置历史/ }).click();
   await select("变更前版本", /版本 5/);
   expect(reads).toBe(1);
@@ -853,6 +874,7 @@ test("replaces only reviewed models and previews single-model recovery", async (
   await expect(page.getByText(/恢复后 · 启用 · 原账号/)).toBeVisible();
   await page.getByRole("button", { name: "确认恢复此模型" }).click();
   await expect(page.getByText("已恢复 demo-sol 的配置。")).toBeVisible();
+  await page.getByRole("button", { name: "详情", exact: true }).first().click();
   await page.getByRole("link", { name: "诊断模型" }).first().click();
   await expect(page.getByText("demo-sol · 当前已启用")).toBeVisible();
 });

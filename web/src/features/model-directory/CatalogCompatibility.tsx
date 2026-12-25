@@ -76,14 +76,14 @@ export function CatalogCompatibility({
       <Stack>
         <Group justify="space-between">
           <Title order={2} size="h4">
-            Codex 目录兼容性
+            Key 能看到哪些模型？
           </Title>
           <Button
             variant="default"
             aria-expanded={open}
             onClick={() => setOpen(!open)}
           >
-            {open ? "收起诊断" : "检查 Key 目录"}
+            {open ? "收起诊断" : "检查可见模型"}
           </Button>
         </Group>
         {open && (

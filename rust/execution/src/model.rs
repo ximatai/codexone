@@ -419,7 +419,8 @@ pub struct ManagedAdmissionRequest {
 #[derive(Clone, Debug, Default)]
 pub struct PoolRouting {
     pub listings: std::sync::Arc<crate::ModelListings>,
-    pub prefer_soonest_reset: bool,
+    pub quota_order: Option<crate::QuotaOrder>,
+    pub reset_plans: Option<std::sync::Arc<codexone_identity_runtime::ResetPlans>>,
     pub priority: Vec<String>,
     /// Directory snapshot used to validate and price this turn.
     pub catalog_revision: Option<i64>,

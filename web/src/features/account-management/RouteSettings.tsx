@@ -1,4 +1,8 @@
-import { routeReasons } from "../model-directory/routeReasons";
+import { resetPlanLabel } from "../account-management/quota";
+import {
+  quotaProgressLabel,
+  routeReasons,
+} from "../model-directory/routeReasons";
 import styles from "./accounts.module.css";
 import { useState } from "react";
 import {
@@ -31,6 +35,7 @@ import type { Account } from "./api";
 export const names: Record<Strategy, string> = {
   inherit: "继承服务配置",
   balanced: "均衡分配",
+  quota_progress: "额度进度均衡",
   soonest_reset: "最早重置优先",
   priority: "主备模式",
 };
@@ -38,6 +43,8 @@ export const descriptions: Record<Strategy, string> = {
   inherit: "使用服务启动时的配置。升级后未设置策略的网关默认沿用该配置。",
   balanced:
     "优先使用在途请求最少的账号，负载相同时优先考虑近期成功或列表列出的账号，再按请求标识分配。",
+  quota_progress:
+    "负载相同时，优先用消耗较慢的账号。任一周期消耗过快会降低优先级。临近自动用卡且重置范围明确时，可优先使用该账号。额度数据不足时按均衡分配。",
   soonest_reset:
     "负载相同的纯文本对话优先使用有余额且重置更早的账号。有任何候选缺少可信额度时整组退回均衡分配。",
   priority:
@@ -273,7 +280,7 @@ export function RouteSimulation({
   return (
     <Stack>
       <Text size="sm">
-        当前策略 · {names[directory.routing!.effective]}·
+        当前策略 · {names[directory.routing!.effective]} ·
         仅本地模拟，不消耗额度。
       </Text>
       <details>
@@ -396,6 +403,16 @@ export function RouteSimulation({
               </>
             )}
             {routeReasons[result.reason] ?? "未记录原因"}
+            {!masked && result.autoResetInSeconds && (
+              <Text size="sm" mt={4}>
+                {resetPlanLabel(result.autoResetInSeconds)}
+              </Text>
+            )}
+            {!masked && result.quotaProgress && (
+              <Text size="sm" mt={4}>
+                {quotaProgressLabel(result.quotaProgress)}
+              </Text>
+            )}
           </Alert>
           {!!result.candidates.length && (
             <Table.ScrollContainer minWidth={420}>

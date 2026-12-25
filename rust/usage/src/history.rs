@@ -371,7 +371,7 @@ fn record(row: &Row<'_>, now: i64) -> rusqlite::Result<(Value, Cursor)> {
         "firstTokenMilliseconds": count(37)?, "firstTextMilliseconds": count(38)?,
         "routingReason": text(36)?.filter(|reason| matches!(reason.as_str(),
             "bound" | "affinity" | "only_ready" | "priority" | "least_active" | "balanced" |
-            "model_evidence" | "quota_fallback" | "available_quota" | "soonest_reset")),
+            "model_evidence" | "quota_fallback" | "available_quota" | "soonest_reset" | "quota_progress" | "reset_due")),
     });
     Ok((value, cursor))
 }

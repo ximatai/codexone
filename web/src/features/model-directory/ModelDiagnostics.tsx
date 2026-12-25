@@ -1,3 +1,4 @@
+import { resetPlanLabel } from "../account-management/quota";
 import {
   Alert,
   Badge,
@@ -25,7 +26,7 @@ import {
   type ModelEvidence,
   type Preview,
 } from "./api";
-import { routeReasons } from "./routeReasons";
+import { quotaProgressLabel, routeReasons } from "./routeReasons";
 
 type Props = {
   directory: Directory;
@@ -73,6 +74,14 @@ function Results({
           检查于 {localTime(checkedAt)}
         </Text>
       </Group>
+      {preview.autoResetInSeconds && (
+        <Text size="sm">{resetPlanLabel(preview.autoResetInSeconds)}</Text>
+      )}
+      {preview.quotaProgress && (
+        <Text size="sm">
+          预计选中账号 · {quotaProgressLabel(preview.quotaProgress)}
+        </Text>
+      )}
       {!history && (
         <Text c="orange" size="sm">
           近期记录暂不可用。可以稍后重新模拟。

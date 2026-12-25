@@ -7,22 +7,35 @@ import type { Directory } from "./api";
 
 export type ScopeDraft = { automatic: boolean; ids: string[] };
 export function ScopeSummary({
+  retired,
   ids,
   accounts,
   model,
   now,
 }: {
+  retired: boolean;
   ids: string[];
   accounts?: Account[];
   model: string;
   now: number;
 }) {
+  const masked = usePrivacyMask();
+  const fixed =
+    !masked &&
+    ids.length === 1 &&
+    accounts?.find((a) => a.id === ids[0])?.displayName;
   const status = accounts && routeStatus(ids, accounts, model, now);
   const mode =
     ids.length === 0 ? "自动调度" : ids.length === 1 ? "固定账号" : "指定账号";
+  if (retired)
+    return (
+      <Text size="xs" c="dimmed">
+        已保存 · {fixed || mode}
+      </Text>
+    );
   return (
     <Text size="xs" c={status?.count === 0 ? "orange" : "dimmed"}>
-      {mode} ·{" "}
+      {fixed || mode} ·{" "}
       {status
         ? status.count
           ? `可选账号 ${status.count}/${status.total}`

@@ -8,7 +8,7 @@ CodexOne is a personal, self-hosted gateway written in Rust. Connect your own Ch
 
 - **Manage accounts and devices.** Authorize your accounts in the admin console, monitor subscription quotas, and choose which models, vision inputs, and image tools each key can use. Set a concurrency limit per key.
 - **Connect Codex CLI and Desktop.** The gateway supports Responses over HTTP/SSE and WebSocket, including tool calls, image generation, and reference-image edits. If the provider may already have executed a request, the gateway will not replay it automatically. [Client compatibility](docs/reference/compatibility.md)
-- **Route new requests.** Choose balanced, earliest-reset, or primary and backup routing. Preview which accounts can handle a particular key and model, and see why others need to wait.
+- **Route new requests.** Choose balanced, quota-progress, earliest-reset, or primary and backup routing. Preview which accounts can handle a particular key and model, and see why others need to wait.
 - **Diagnose requests.** Compare volume, time to first token, and output rates across clients, accounts, and models. Inspect failures and estimate costs from your configured rates. Missing usage is marked as unknown.
 - **Maintain the gateway.** Pause new requests, monitor in-flight work, and check backup verification results. Standard Compose installations include a [host tool](docs/guide/backup-upgrade.md) for switching between compatible images.
 

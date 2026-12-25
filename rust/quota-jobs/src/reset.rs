@@ -33,6 +33,7 @@ const RETRY: f64 = 60.;
 struct Target {
     id: String,
     expiry: f64,
+    full: bool,
 }
 
 #[derive(Clone)]
@@ -185,8 +186,20 @@ impl<W: Writer> ResetSupervisor<W> {
         let owner = self.clone();
         // A client disconnect cannot detach the active slot from the network work.
         tokio::spawn(async move {
-            let work = owner.prepare(&lease.id).await?;
-            owner.fetch_list(work.headers).await
+            let result = async {
+                let work = owner.prepare(&lease.id).await?;
+                owner.fetch_list(work.headers).await
+            }
+            .await;
+            let expiry = result
+                .as_ref()
+                .ok()
+                .and_then(|list| Self::known_expiry(list, (owner.clock)()));
+            owner
+                .identity
+                .reset_plans()
+                .check_listing(&lease.id, expiry.map(|at| at as i64));
+            result
         })
         .await
         .map_err(|_| Error::Unavailable)?
@@ -210,6 +223,7 @@ impl<W: Writer> ResetSupervisor<W> {
             return Err(Error::InvalidCommand);
         }
         let lease = self.acquire(id)?;
+        self.identity.reset_plans().cancel(id);
         let owner = self.clone();
         tokio::spawn(async move {
             let work = owner.prepare(&lease.id).await?;
@@ -227,6 +241,30 @@ impl<W: Writer> ResetSupervisor<W> {
             _ = self.stop.cancelled() => Err(Error::AuthorizationUnavailable),
             work = self.identity.prepare_quota_access(id) => work,
         }
+    }
+
+    fn available_targets(list: &ResetList, now: f64) -> Vec<Target> {
+        let mut available = list
+            .credits
+            .iter()
+            .filter(|card| card.status == "available")
+            .filter_map(|card| {
+                Some(Target {
+                    id: card.id.clone(),
+                    full: card.kind == "codex_rate_limits",
+                    expiry: card.expires()?,
+                })
+            })
+            .filter(|target| target.expiry > now)
+            .collect::<Vec<_>>();
+        available.sort_by(|a, b| a.expiry.total_cmp(&b.expiry).then_with(|| a.id.cmp(&b.id)));
+        available
+    }
+
+    fn known_expiry(list: &ResetList, now: f64) -> Option<f64> {
+        let targets = Self::available_targets(list, now);
+        let first = targets.first()?;
+        (list.available_count > 0 && first.full).then_some(first.expiry)
     }
 
     async fn fetch_list(&self, headers: codexone_http_upstream::HeaderMap) -> Result<ResetList> {
@@ -249,6 +287,7 @@ impl<W: Writer> ResetSupervisor<W> {
             return Err(Error::AuthorizationUnavailable);
         }
         let id = work.account.id.clone();
+        let observed_id = id.clone();
         let access_expires_at = work.expires_at_unix_seconds;
         let attempt = self
             .writer
@@ -288,20 +327,26 @@ impl<W: Writer> ResetSupervisor<W> {
                 .await
                 .map_or(ResetResult::UNKNOWN, ResetResult::parse)
         };
-        self.writer
+        let identity = self.identity.clone();
+        let needs_refresh = self
+            .writer
             .run(Work::Critical, move |db, now, _| {
                 let tx = db.begin_immediate()?;
                 store::finish(&tx, &id, &attempt, result.code, now)?;
                 tx.commit()?;
-                Ok(())
+                Ok(result.code == ResetCode::Reset && !identity.mark_reset_pending(&id))
             })
             .await?;
+        if needs_refresh {
+            self.identity.observe_after_reset(&observed_id);
+        }
         Ok(result)
     }
 
     pub fn stop(&self) {
         let _active = self.active.lock().expect("active reset jobs");
         self.stop.cancel();
+        self.identity.reset_plans().clear();
     }
 
     /// Stop admitting jobs, cancel provider work, and wait for critical completion.
@@ -405,6 +450,7 @@ impl<W: Writer> ResetSupervisor<W> {
     }
 
     async fn cycle(&self, id: &str, previous: Option<Schedule>) -> Result<Schedule> {
+        self.identity.reset_plans().cancel(id);
         let (account, state) = self.snapshot(id).await?;
         let revision = account.revision;
         let now = (self.clock)();
@@ -491,19 +537,7 @@ impl<W: Writer> ResetSupervisor<W> {
         };
         let now = (self.clock)();
         let lead = f64::from(state.settings.lead_minutes) * 60.;
-        let mut available = list
-            .credits
-            .iter()
-            .filter(|card| card.status == "available")
-            .filter_map(|card| {
-                Some(Target {
-                    id: card.id.clone(),
-                    expiry: card.expires()?,
-                })
-            })
-            .filter(|target| target.expiry > now)
-            .collect::<Vec<_>>();
-        available.sort_by(|a, b| a.expiry.total_cmp(&b.expiry).then_with(|| a.id.cmp(&b.id)));
+        let available = Self::available_targets(&list, now);
         let earliest = available.first().cloned();
         if let Some(due) = earliest
             .as_ref()
@@ -519,6 +553,7 @@ impl<W: Writer> ResetSupervisor<W> {
                 .and_then(|card| {
                     card.expires().map(|expiry| Target {
                         id: card.id.clone(),
+                        full: card.kind == "codex_rate_limits",
                         expiry,
                     })
                 })
@@ -557,6 +592,20 @@ impl<W: Writer> ResetSupervisor<W> {
             }
         } else if state.intent.is_none() {
             self.clear_poll_failures(id, revision).await?;
+            if let Some(target) = schedule.target.as_ref()
+                && list.available_count > 0
+                && target.full
+                && target.expiry - lead > now
+                && !self.stop.is_cancelled()
+            {
+                self.identity.reset_plans().schedule(
+                    id,
+                    revision,
+                    now as i64,
+                    (target.expiry - lead) as i64,
+                    target.expiry as i64,
+                );
+            }
         }
         Ok(schedule)
     }

@@ -216,7 +216,7 @@ options 增加 defaultReasoningEfforts（模型 ID → 有界默认值），从�
 
 模型目录 active 和 retired 项返回 `routeAccounts`。空数组表示按账号池策略自动调度，单选时兼容字段 `account` 返回固定账号，多选时仅在指定集合内调度，不按数组顺序排序。`PUT /api/models/scope` 接受 model、revision、routeAccounts，已停用模型也可编辑。数组最多 64 个互异的已有账号，允许保留不可用账号。事务检查目录修订和账号存在性，保存目录、路由与档位后发布内存快照。自动范围没有发现记录门槛，不保证上游可调用。账号页按当前账号状态、并发、认证和模型冷却提示停用影响，不代替模拟与实际准入。
 
-「模型与路由」分为模型管理、路由配置和路由诊断。配置矩阵按模型和账号展开，分别呈现允许范围、当前账号阻断和模型列表证据。账号接入及账号页反向查看同一范围。授权不启用账号；接入检查允许先保存路由，再单独确认启用。启用时从接入检查发起一次模型列表刷新，失败单独提示，重试只刷新模型列表，保留已经提交的启用状态。无可读目录时仍可单独启用。刷新不扩大已有范围。既有绑定、亲和和调度顺序不变。新请求模拟不推断历史决策。
+「模型与路由」分为模型管理、路由配置和路由诊断。模型管理优先展示网关模型，发现候选需单独审核。路由配置提供账号替换与可用性矩阵。Key 目录检查和带模型或 Key 的诊断跳转位于路由诊断。配置矩阵按模型和账号展开，分别呈现允许范围、当前账号阻断和模型列表证据。账号接入及账号页反向查看同一范围。授权不启用账号；接入检查允许先保存路由，再单独确认启用。启用时从接入检查发起一次模型列表刷新，失败单独提示，重试只刷新模型列表，保留已经提交的启用状态。无可读目录时仍可单独启用。刷新不扩大已有范围。既有绑定、亲和和调度顺序不变。新请求模拟不推断历史决策。
 
 账号卡在有可靠样本时提示未覆盖的常用模型，停用风险按数量提示，模型名单按需展开。首页只有一个账号且可用时，省略单一候选提醒，保留其他异常。路由配置在窄屏按模型展开，选中模型后显示批量操作。保存结果可关闭。配置与只读诊断间切换时保留所选账号。诊断可跳转至按该账号筛选的请求记录，隐私模式下隐藏此入口。
 
@@ -263,8 +263,8 @@ lastResult 为 pending/success/unknown 或固定 ExecutionFailure 分类，结�
 
 沿用同源管理员会话、写入防跨站请求检查和 no-store。路由操作只接受已配置的账号池。`GET /api/models` 返回 `routing` 的 strategy、priority、inherited 与 effective。账号发现同时更新可跨重启读取的 `observations`，最多 64 个账号，`observationTtlSeconds` 为 900 秒。矩阵按账号修订、时效和模型的固定归属分别显示，缺测不推断为支持或禁用。
 
-- `PUT /api/models/routing` 提交 revision、strategy 及 priority。可选策略为 `inherit`、`balanced`、`soonest_reset` 和 `priority`，最后一项要求非空、不重复的账号 ID 顺序，其他策略使用空数组。版本冲突返回 409。首次保存沿用目录接管规则，见[路由顺序](identity.md)。
-- `POST /api/models/preview` 提交 revision、key（仅 ID）、model、kind（text、vision 或 images），对话可选 effort。返回 selected、reason 和 candidates，候选包含 id、reason、active 与 until。被拒绝时没有选中项。仅模拟新请求，运行时负载、亲和和实际凭证准备均可能改变最终结果。
+- `PUT /api/models/routing` 提交 revision、strategy 及 priority。可选策略为 `inherit`、`balanced`、`quota_progress`、`soonest_reset` 和 `priority`，最后一项要求非空、不重复的账号 ID 顺序，其他策略使用空数组。版本冲突返回 409。首次保存沿用目录接管规则，见[路由顺序](identity.md)。
+- `POST /api/models/preview` 提交 revision、key（仅 ID）、model、kind（text、vision 或 images），对话可选 effort。返回 selected、reason 和 candidates，候选包含 id、reason、active 与 until。额度进度均衡通过额度比较缩小候选范围时，另返回选中账号的 quotaProgress 数组，每项含 durationSeconds 和带符号的 deviation（百分点，保留一位小数），最多两个窗口。因临期提升追平其他账号并胜出时也返回 quotaProgress，并以 reset_due 解释选择。临期计划有效时可另返回 autoResetInSeconds（1 至 21600 秒），账号观测的 quota 也可包含此字段。首页仅在最后 30 分钟且账号正常、额度新鲜、隐私遮罩关闭时提示计划尝试。被拒绝时没有选中项。仅模拟新请求，运行时负载、亲和和实际凭证准备均可能改变最终结果。
 - `GET /api/usage/model-evidence?key=...&model=...` 要求管理员会话、Key ID 与模型 ID。返回近 24 小时内同一 Key 和模型在各账号的最近成功、最近失败和性能统计，见[计量范围](usage.md)。查询失败时保留独立的本次选路结果，禁止沿用上次历史。
 
 - `PUT /api/models/discovery` 接受 revision、enabled。后台发现默认关闭。开启后每 10 秒最多启动一次列表读取，按账号轮转，修订变化或距成功至少 12 分钟的启用且授权就绪账号可参与，同一账号尝试间隔至少 5 分钟。和手动刷新共用一个并发槽，失败保留旧观测，关停时取消。仅手动刷新生成 15 分钟审核候选，返回 candidateModels、candidateAccountRevision 和 candidateRevision，重启即失效。后台不生成、不更新模型资料和启用状态。

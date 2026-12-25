@@ -22,6 +22,7 @@ export interface AccountObservability {
     freshForSeconds: number;
     failure: string | null;
     additionalCount: number;
+    autoResetInSeconds?: number;
     limits: QuotaLimit[];
     usageCredits?: string;
   };
@@ -170,6 +171,10 @@ export function parseObservability(raw: unknown): AccountObservability {
       ageSeconds: age,
       freshForSeconds: remaining,
       failure: code,
+      autoResetInSeconds:
+        quota.autoResetInSeconds == null
+          ? undefined
+          : integer(quota.autoResetInSeconds, 21600),
       additionalCount: integer(quota.additionalCount, 16),
       usageCredits: usageCreditBalance(quota.usageCredits),
       limits,

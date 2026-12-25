@@ -33,6 +33,7 @@ type ObservationListener = Arc<dyn Fn(&str, &Observation) + Send + Sync>;
 struct Job {
     reply: Reply,
     manual: bool,
+    reset_pending: bool,
 }
 
 struct Inner<W> {
@@ -43,6 +44,7 @@ struct Inner<W> {
     refresh: RefreshService<W, SubscriptionProvider>,
     jobs: Mutex<HashMap<String, Job>>,
     observation_listener: Mutex<Option<ObservationListener>>,
+    reset_plans: Arc<crate::ResetPlans>,
     waiters: Semaphore,
     parallel: Semaphore,
     stop: CancellationToken,
@@ -87,12 +89,35 @@ impl<W: Writer> IdentityRuntime<W> {
                 provider,
                 jobs: Mutex::new(HashMap::new()),
                 observation_listener: Mutex::new(None),
+                reset_plans: Default::default(),
                 waiters: Semaphore::new(CAPACITY),
                 parallel: Semaphore::new(PARALLEL),
                 stop: CancellationToken::new(),
                 periodic: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
             }),
+        }
+    }
+
+    pub fn reset_plans(&self) -> Arc<crate::ResetPlans> {
+        self.inner.reset_plans.clone()
+    }
+
+    /// Called by the shared writer immediately after committing a reset.
+    /// An in-flight read cannot satisfy this refresh, even if it returns later.
+    pub fn mark_reset_pending(&self, id: &str) -> bool {
+        let mut jobs = self.inner.jobs.lock().expect("observation jobs");
+        if let Some(job) = jobs.get_mut(id) {
+            job.reset_pending = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn observe_after_reset(&self, id: &str) {
+        // Best effort. Capacity failures fall back to the existing periodic observation.
+        if validate_id(id).is_ok() {
+            let _ = self.enqueue(id, false);
         }
     }
 
@@ -270,12 +295,12 @@ impl<W: Writer> IdentityRuntime<W> {
     async fn observation_dto(&self, account: &str, detail: bool) -> Result<Value> {
         validate_id(account)?;
         let id = account.to_owned();
-        let (quota, mut health, now) = self
+        let (quota, mut health, now, revision) = self
             .read(move |db, now, _| {
-                store::require_account(db.connection(), &id)?;
+                let revision = store::require_account(db.connection(), &id)?;
                 let quota = store::load_quota(db.connection(), &id)?;
                 let health = store::health(db.connection(), &id, now)?;
-                Ok((quota, health, now))
+                Ok((quota, health, now, revision))
             })
             .await?;
         if !detail {
@@ -284,8 +309,12 @@ impl<W: Writer> IdentityRuntime<W> {
                 .expect("health DTO")
                 .remove("cooldowns");
         }
+        let mut quota = quota_dto(quota, now, detail);
+        if let Some(seconds) = self.inner.reset_plans.seconds_until(account, revision, now) {
+            quota["autoResetInSeconds"] = json!(seconds);
+        }
         Ok(json!({
-            "quota": quota_dto(quota, now, detail),
+            "quota": quota,
             "health": health,
             "observing": !self.inner.stop.is_cancelled(),
         }))
@@ -389,13 +418,14 @@ impl<W: Writer> IdentityRuntime<W> {
             Job {
                 reply: reply.clone(),
                 manual,
+                reset_pending: false,
             },
         );
         let task = Task {
             runtime: self.clone(),
             id: id.into(),
             publish,
-            result: None,
+            finished: false,
         };
         tokio::spawn(task.run());
         Ok(reply)
@@ -571,12 +601,27 @@ impl<W: Writer> IdentityRuntime<W> {
         if self.inner.stop.is_cancelled() {
             return Err(Error::AuthorizationUnavailable);
         }
+        let plans = self.reset_plans();
+        let inner = self.inner.clone();
         self.inner
             .writer
             .run(Work::Optional, move |db, now, _| {
+                // Serialized with mark_reset_pending. Never record a pre-reset
+                // response (including failures) as a new observation.
+                if inner
+                    .jobs
+                    .lock()
+                    .expect("observation jobs")
+                    .get(&account.id)
+                    .is_some_and(|job| job.reset_pending)
+                {
+                    return Err(Error::AccountConflict);
+                }
+                let until = result.as_ref().ok().and_then(|quota| quota.covered_until);
                 let tx = db.begin_immediate()?;
                 let observation = store::record_quota(&tx, &account, now, result)?;
                 tx.commit()?;
+                plans.observe(&account.id, account.revision, now, until);
                 Ok(observation)
             })
             .await
@@ -587,11 +632,29 @@ struct Task<W> {
     runtime: IdentityRuntime<W>,
     id: String,
     publish: watch::Sender<Option<Result<Observation>>>,
-    result: Option<Result<Observation>>,
+    finished: bool,
 }
 
 impl<W: Writer> Task<W> {
     async fn run(mut self) {
+        loop {
+            let result = self.run_once().await;
+            // Atomically consume the reset signal or retire this job, so a
+            // concurrent reset always finds a live owner or starts a new one.
+            let mut jobs = self.runtime.inner.jobs.lock().expect("observation jobs");
+            let job = jobs.get_mut(&self.id).expect("active observation");
+            if job.reset_pending && !self.runtime.inner.stop.is_cancelled() {
+                job.reset_pending = false;
+                continue;
+            }
+            jobs.remove(&self.id);
+            self.finished = true;
+            self.publish.send_replace(Some(result));
+            return;
+        }
+    }
+
+    async fn run_once(&self) -> Result<Observation> {
         let result = self.runtime.execute(&self.id).await;
         if let Ok(observation) = &result
             && observation.failure.is_none()
@@ -615,16 +678,18 @@ impl<W: Writer> Task<W> {
             self.runtime.inner.failed.store(true, Ordering::Release);
             self.runtime.inner.stop.cancel();
         }
-        self.result = Some(result);
+        result
     }
 }
 
 impl<W> Drop for Task<W> {
     fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
         let mut jobs = self.runtime.inner.jobs.lock().expect("observation jobs");
         jobs.remove(&self.id);
-        self.publish
-            .send_replace(Some(self.result.take().unwrap_or(Err(Error::Unavailable))));
+        self.publish.send_replace(Some(Err(Error::Unavailable)));
     }
 }
 
@@ -658,7 +723,6 @@ impl<W: Writer> AccountRuntime for IdentityRuntime<W> {
         self.observation_dto(account, false).await
     }
 }
-
 
 fn quota_dto(observation: Observation, now: i64, detail: bool) -> Value {
     let limits = observation

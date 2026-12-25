@@ -44,7 +44,12 @@ export async function fetchHistory(revision: number, signal: AbortSignal) {
   return result.data.history;
 }
 
-const strategy = z.enum(["balanced", "soonest_reset", "priority"]);
+const strategy = z.enum([
+  "balanced",
+  "quota_progress",
+  "soonest_reset",
+  "priority",
+]);
 export type Strategy = z.infer<typeof strategy> | "inherit";
 const directory = z.object({
   autoDiscovery: z.boolean().optional(),
@@ -53,7 +58,7 @@ const directory = z.object({
   revision: z.number().int().nonnegative(),
   routing: z
     .object({
-      strategy: z.enum(["inherit", "balanced", "soonest_reset", "priority"]),
+      strategy: z.union([z.literal("inherit"), strategy]),
       effective: strategy,
       inherited: strategy,
       priority: z.array(z.string().max(64)).max(64),
@@ -92,6 +97,17 @@ export async function fetchDirectory(signal?: AbortSignal) {
   return parse(await request("/api/models", { signal }));
 }
 const previewSchema = z.object({
+  autoResetInSeconds: z.number().int().positive().max(21600).optional(),
+  quotaProgress: z
+    .array(
+      z.object({
+        durationSeconds: z.number().int().positive(),
+        deviation: z.number().min(-100).max(100),
+      }),
+    )
+    .min(1)
+    .max(2)
+    .optional(),
   selected: z.string().max(64).nullable(),
   reason: z.string().max(48),
   candidates: z

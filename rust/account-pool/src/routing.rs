@@ -29,10 +29,71 @@ impl Candidate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ResetRank {
-    Available(i64),
-    Exhausted,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuotaOrder {
+    SoonestReset,
+    Progress,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowDeviation {
+    pub duration_seconds: i64,
+    /// Signed tenths of a percentage point, matching the overview.
+    pub tenths: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct QuotaRank {
+    pub earliest: i64,
+    pub auto_reset_in: Option<i64>,
+    pub exhausted: bool,
+    pub windows: [Option<WindowDeviation>; 2],
+}
+
+impl QuotaRank {
+    fn progress(self) -> i64 {
+        progress_band(self.windows.into_iter().flatten().map(|w| w.tenths))
+    }
+
+    fn score(self, order: QuotaOrder) -> i64 {
+        if self.exhausted {
+            return i64::MAX;
+        }
+        match order {
+            QuotaOrder::SoonestReset => self.earliest,
+            QuotaOrder::Progress => {
+                let base = self.progress();
+                match self.auto_reset_in {
+                    Some(1..=1800) => -6,
+                    Some(1801..=7200) => -5,
+                    Some(7201..=21600) if base > 0 => base - 1,
+                    _ => base,
+                }
+            }
+        }
+    }
+}
+
+// A tight window always wins over spare capacity in the other window.
+// One reported window is sufficient. Never infer headroom from a missing field.
+fn progress_band(deviations: impl Iterator<Item = i32>) -> i64 {
+    let mut bands = deviations.map(|d| match d {
+        ..=-200 => -2,
+        -199..=-51 => -1,
+        -50..=50 => 0,
+        51..=199 => 1,
+        _ => 2,
+    });
+    let first = bands.next().unwrap_or(0);
+    let second = bands.next().unwrap_or(first);
+    let worst = first.max(second);
+    if worst > 0 {
+        worst
+    } else if worst == 0 {
+        first.min(second).max(-1)
+    } else {
+        first + second
+    }
 }
 
 pub struct Selection<'a> {
@@ -49,13 +110,15 @@ pub struct Selection<'a> {
     pub policy: RoutingPolicy<'a>,
 }
 
-type ReadRank = fn(&Connection, &str, i64) -> Option<ResetRank>;
+pub trait QuotaReader {
+    fn rank(&self, db: &Connection, id: &str, revision: i64, now: i64) -> Option<QuotaRank>;
+}
 
 #[derive(Default, Clone, Copy)]
 pub struct RoutingPolicy<'a> {
     /// Listed healthy primaries win in order. Unlisted backups balance normally.
     pub priority: &'a [String],
-    pub reset_rank: Option<ReadRank>,
+    pub quota: Option<(QuotaOrder, &'a dyn QuotaReader)>,
     pub listings: Option<&'a crate::ModelListings>,
 }
 
@@ -353,7 +416,7 @@ fn choose_ready<'a>(
     {
         return Ranked::Account(candidate, "affinity");
     }
-    let (candidate, reason) = choose_fresh(
+    let (candidate, reason, _) = choose_fresh(
         tx,
         health,
         selection.model,
@@ -375,70 +438,110 @@ fn choose_fresh<'a, T: Copy>(
     seed: &str,
     now: i64,
     mut ready: Vec<(i64, &'a Identity, T, i64)>,
-) -> (T, &'static str) {
+) -> (T, &'static str, Option<QuotaRank>) {
     if ready.len() == 1 {
-        return (ready[0].2, "only_ready");
+        return (ready[0].2, "only_ready", None);
     }
     for id in policy.priority {
         if let Some((_, _, value, _)) = ready.iter().find(|(_, identity, _, _)| &identity.id == id)
         {
-            return (*value, "priority");
+            return (*value, "priority", None);
         }
     }
     let least = ready.iter().map(|(active, _, _, _)| *active).min().unwrap();
     ready.retain(|(active, _, _, _)| *active == least);
     if ready.len() == 1 {
-        return (ready[0].2, "least_active");
+        return (ready[0].2, "least_active", None);
     }
-    // Preserve load and explicit quota ordering. Missing listings are neutral.
+    let tie = |identity: &'a Identity| (route_tie(seed, identity), &identity.id);
+    let mut reason = "balanced";
+    if let Some((order, read)) = policy.quota {
+        // Each tied account contributes one snapshot or the entire tie falls back.
+        let scores: Option<Vec<_>> = ready
+            .iter()
+            .map(|row| {
+                let rank = read.rank(tx, &row.1.id, row.3, now)?;
+                Some((rank.score(order), rank, row))
+            })
+            .collect();
+        if let Some(scores) = scores {
+            let best = scores.iter().map(|(score, ..)| *score).min().unwrap();
+            let split = scores.iter().any(|(score, ..)| *score != best);
+            let use_progress = order == QuotaOrder::Progress;
+            // An upcoming reset can bring a trailing account into a tie.
+            // Even when every adjusted score matches, the winner may owe
+            // its eligibility to the reset.
+            if split
+                || (use_progress
+                    && scores
+                        .iter()
+                        .any(|(_, r, _)| !r.exhausted && r.progress() != best))
+            {
+                let reason = match order {
+                    QuotaOrder::Progress
+                        if scores
+                            .iter()
+                            .any(|(score, r, _)| !r.exhausted && *score != best) =>
+                    {
+                        "quota_progress"
+                    }
+                    QuotaOrder::SoonestReset if !scores.iter().any(|(_, r, _)| r.exhausted) => {
+                        "soonest_reset"
+                    }
+                    _ => "available_quota",
+                };
+                let (_, rank, (_, _, value, _)) = scores
+                    .iter()
+                    .filter(|(score, ..)| *score == best)
+                    .min_by_key(|(_, _, (_, id, _, revision))| {
+                        let evidence = policy
+                            .listings
+                            .filter(|_| use_progress)
+                            .map(|l| health.model_rank(id, model, *revision, now, l));
+                        (std::cmp::Reverse(evidence), tie(id))
+                    })
+                    .unwrap();
+                if use_progress
+                    && !rank.exhausted
+                    && rank.progress() != best
+                    && scores.iter().any(|(score, other, _)| {
+                        !other.exhausted
+                            && (other.progress() < rank.progress()
+                                || (*score != best && other.progress() == rank.progress()))
+                    })
+                {
+                    return (*value, "reset_due", Some(*rank));
+                }
+                if split {
+                    return (*value, reason, use_progress.then_some(*rank));
+                }
+            }
+        } else {
+            reason = "quota_fallback";
+        }
+    }
+    // Keep the reset policy's original seed-only tiebreaker.
     if let Some(listings) = policy.listings
-        && policy.reset_rank.is_none()
+        && !matches!(policy.quota, Some((QuotaOrder::SoonestReset, _)))
+        && ready.len() > 1
     {
         let rank = |(_, id, _, revision): &(i64, &Identity, T, i64)| {
             health.model_rank(id, model, *revision, now, listings)
         };
         let best = ready.iter().map(rank).max().unwrap();
         ready.retain(|row| rank(row) == best);
-        if ready.len() == 1 {
-            return (ready[0].2, "model_evidence");
+        if ready.len() == 1 && reason == "balanced" {
+            reason = "model_evidence";
         }
     }
-    let tie = |identity: &'a Identity| (route_tie(seed, identity), &identity.id);
-    let baseline = |reason| {
-        let (_, _, value, _) = ready.iter().min_by_key(|(_, id, _, _)| tie(id)).unwrap();
-        (*value, reason)
-    };
-    let Some(read) = policy.reset_rank else {
-        return baseline("balanced");
-    };
-    // One stale or absent observation degrades the entire tie to balanced routing.
-    let scores: Option<Vec<_>> = ready
-        .iter()
-        .map(|(_, id, value, _)| read(tx, &id.id, now).map(|rank| (rank, *id, *value)))
-        .collect();
-    let Some(scores) = scores else {
-        return baseline("quota_fallback");
-    };
-    let (best, _, value) = scores
-        .iter()
-        .min_by_key(|(rank, id, _)| (*rank, tie(id)))
-        .unwrap();
-    let reason = if scores.iter().all(|(rank, _, _)| rank == best) {
-        "balanced"
-    } else if scores
-        .iter()
-        .any(|(rank, _, _)| *rank == ResetRank::Exhausted)
-    {
-        "available_quota"
-    } else {
-        "soonest_reset"
-    };
-    (*value, reason)
+    let (_, _, value, _) = ready.iter().min_by_key(|(_, id, _, _)| tie(id)).unwrap();
+    (*value, reason, None)
 }
 
 #[derive(Debug)]
 pub struct Preview {
     pub selected: Option<String>,
+    pub progress: Option<QuotaRank>,
     pub reason: &'static str,
     pub candidates: Vec<PreviewCandidate>,
 }
@@ -523,15 +626,16 @@ pub fn preview<E: From<Error>>(
             until,
         });
     }
-    let (selected, reason) = if ready.is_empty() {
-        (None, "unavailable")
+    let (selected, reason, progress) = if ready.is_empty() {
+        (None, "unavailable", None)
     } else {
-        let (i, reason) = choose_fresh(tx, health, model, policy, "preview", now, ready);
+        let (i, reason, progress) = choose_fresh(tx, health, model, policy, "preview", now, ready);
         candidates[i].reason = "selected";
-        (Some(candidates[i].id.clone()), reason)
+        (Some(candidates[i].id.clone()), reason, progress)
     };
     Ok(Preview {
         selected,
+        progress,
         reason,
         candidates,
     })
@@ -583,19 +687,20 @@ fn model_hints_break_only_current_balanced_ties() {
     };
     let mut health = Health::default();
     let pick = |h: &Health, now, active, priority: &[String]| {
-        choose_fresh(
+        let (chosen, reason, _) = choose_fresh(
             &tx,
             h,
             "sol",
             RoutingPolicy {
                 listings: Some(&listings),
                 priority,
-                reset_rank: None,
+                quota: None,
             },
             "test",
             now,
             vec![(active, &a, 0, 1), (0, &b, 1, 1)],
-        )
+        );
+        (chosen, reason)
     };
     assert_eq!(pick(&health, 100, 0, &[]), (0, "model_evidence"));
     assert_eq!(pick(&health, 100, 1, &[]), (1, "least_active"));
@@ -611,4 +716,104 @@ fn model_hints_break_only_current_balanced_ties() {
     health.observe_model(b.clone(), "sol".into(), 2, 104, false);
     health.observe_model(b.clone(), "sol".into(), 1, 105, true);
     assert_eq!(health.model_rank(&b, "sol", 2, 106, &listings), -1);
+}
+
+#[test]
+fn progress_protects_the_tightest_window_and_ignores_small_differences() {
+    let band = |v: &[i32]| progress_band(v.iter().copied());
+    assert_eq!(band(&[-50, 50]), 0);
+    assert_eq!(band(&[51, -400]), 1);
+    assert_eq!(band(&[-400, 200]), 2);
+    assert_eq!(band(&[-200]), band(&[-200, -200]));
+    assert!(band(&[-200, -200]) < band(&[-199, -200]));
+    assert!(band(&[-51, -51]) < band(&[-400, 0]));
+    assert!(band(&[0, -51]) < 0);
+}
+
+#[test]
+fn planned_reset_can_outweigh_progress_only_with_spare_quota_and_equal_load() {
+    struct Ranks(Option<i64>, bool, i32, i32);
+    impl QuotaReader for Ranks {
+        fn rank(&self, _: &Connection, id: &str, _: i64, _: i64) -> Option<QuotaRank> {
+            Some(QuotaRank {
+                earliest: 2500,
+                auto_reset_in: if id == "a" { self.0 } else { None },
+                exhausted: id == "a" && self.1,
+                windows: [Some(WindowDeviation {
+                    duration_seconds: 18000,
+                    tenths: if id == "a" { self.2 } else { self.3 },
+                }); 2],
+            })
+        }
+    }
+    let mut db = Connection::open_in_memory().unwrap();
+    let tx = db.transaction().unwrap();
+    let a = Identity {
+        id: "a".into(),
+        namespace: "a".into(),
+    };
+    let b = Identity {
+        id: "b".into(),
+        namespace: "b".into(),
+    };
+    let pick = |seconds, exhausted, active| {
+        let ranks = Ranks(seconds, exhausted, 250, -250);
+        let (chosen, reason, _) = choose_fresh(
+            &tx,
+            &Health::default(),
+            "sol",
+            RoutingPolicy {
+                listings: None,
+                priority: &[],
+                quota: Some((QuotaOrder::Progress, &ranks)),
+            },
+            "test",
+            100,
+            vec![(active, &a, 0, 1), (0, &b, 1, 1)],
+        );
+        (chosen, reason)
+    };
+    assert_eq!(pick(None, false, 0), (1, "quota_progress"));
+    assert_eq!(pick(Some(7200), false, 0), (0, "reset_due"));
+    assert_eq!(pick(Some(7201), false, 0), (1, "quota_progress"));
+    assert_eq!(pick(Some(60), true, 0), (1, "available_quota"));
+    assert_eq!(pick(Some(60), false, 1), (1, "least_active"));
+    // A was behind, but its scheduled reset draws it level with B.
+    // Only a winner promoted into the tie should report the reset.
+    let tied = |listed: &str, seconds| {
+        let mut listings = crate::ModelListings::default();
+        listings.insert(listed, 1, 100, &["sol".into()]);
+        let ranks = Ranks(seconds, false, 100, 0);
+        let (chosen, reason, rank) = choose_fresh(
+            &tx,
+            &Health::default(),
+            "sol",
+            RoutingPolicy {
+                listings: Some(&listings),
+                priority: &[],
+                quota: Some((QuotaOrder::Progress, &ranks)),
+            },
+            "test",
+            100,
+            vec![(0, &a, 0, 1), (0, &b, 1, 1)],
+        );
+        (chosen, reason, rank.and_then(|r| r.auto_reset_in))
+    };
+    assert_eq!(tied("a", None), (1, "quota_progress", None));
+    assert_eq!(tied("a", Some(10800)), (0, "reset_due", Some(10800)));
+    assert_eq!(tied("b", Some(10800)), (1, "model_evidence", None));
+    for (seconds, score) in [
+        (0, 2),
+        (1, -6),
+        (1800, -6),
+        (1801, -5),
+        (21600, 1),
+        (21601, 2),
+    ] {
+        let rank = Ranks(Some(seconds), false, 250, -250)
+            .rank(&tx, "a", 1, 100)
+            .unwrap();
+        assert_eq!(rank.score(QuotaOrder::Progress), score);
+        assert_eq!(rank.score(QuotaOrder::SoonestReset), 2500);
+    }
 }

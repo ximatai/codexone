@@ -5,6 +5,8 @@ pub mod history;
 pub mod priming;
 mod provider;
 mod quota;
+mod reset_plans;
+pub use reset_plans::ResetPlans;
 mod runtime;
 mod store;
 
