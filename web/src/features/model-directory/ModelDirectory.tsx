@@ -168,8 +168,12 @@ export function ModelDirectory() {
     selection?.key === location.key
       ? selection.id
       : (location.state?.routeAccount ?? null);
-  const tab =
-    params.get("view") === "routes"
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [tool, setTool] = useState<string | null>(null);
+  const discover = tool === "find";
+  const tab = location.state?.diagnose
+    ? "diagnosis"
+    : params.get("view") === "routes"
       ? "routes"
       : params.get("view") === "diagnosis"
         ? "diagnosis"
@@ -236,7 +240,10 @@ export function ModelDirectory() {
     value: item.id,
     label: masked ? `账号 ${index + 1}` : item.displayName || item.id,
   }));
-  const chosen = account ?? labels[0]?.value ?? null;
+  const chosen =
+    labels.find((a) => a.value === (account ?? data?.account))?.value ??
+    labels[0]?.value ??
+    null;
   const observed = labels.find((item) => item.value === data?.account)?.label;
 
   async function refresh() {
@@ -527,201 +534,269 @@ export function ModelDirectory() {
       inputRate !== undefined &&
       outputRate !== undefined;
     const state = states[item.state];
+    const managed = item.state === "enabled" || item.state === "retired";
+    const open = expanded === item.id;
     return (
-      <Group
-        key={item.id}
-        px="md"
-        py="sm"
-        justify="space-between"
-        gap="xs"
-        className={styles.row}
-      >
-        <Stack gap={4}>
-          <Text size="sm" fw={650} className={styles.modelID}>
-            {item.id}
-          </Text>
-          {(item.state === "enabled" || item.state === "retired") && (
-            <ScopeSummary
-              ids={scopeOf(item)}
-              model={item.id}
-              accounts={accounts.data}
-              now={now}
-            />
-          )}
-          {item.state === "retired" && !masked && (
-            <Button
-              component={Link}
-              variant="subtle"
-              size="compact-xs"
-              to="/models"
-              state={{ diagnose: { model: item.id } }}
-            >
-              诊断模型
-            </Button>
-          )}
-          {editable && (
-            <Group gap="xs">
-              {item.visionInput && <Badge variant="light">视觉输入</Badge>}
-              {item.contextWindow != null && (
-                <Text size="xs" c="dimmed">
-                  上下文 {item.contextWindow.toLocaleString("zh-CN")}
-                </Text>
-              )}
-              {item.reasoningEfforts.length > 0 && (
-                <Text size="xs" c="dimmed">
-                  可选档位 {item.reasoningEfforts.join(" · ")}
-                </Text>
-              )}
-              {!masked && (
-                <Button
-                  component={Link}
-                  variant="subtle"
-                  size="compact-xs"
-                  to="/models"
-                  state={{ diagnose: { model: item.id } }}
-                >
-                  诊断模型
-                </Button>
-              )}
-              <Button
-                component={Link}
-                variant="subtle"
-                size="compact-xs"
-                to={"/usage?model=" + encodeURIComponent(item.id)}
-              >
-                用量统计
-              </Button>
-              <Button
-                component={Link}
-                variant="subtle"
-                size="compact-xs"
-                to={
-                  "/usage?view=performance&model=" + encodeURIComponent(item.id)
-                }
-              >
-                性能分析
-              </Button>
-            </Group>
-          )}
-          {item.defaultReasoningEffort && (
-            <Text size="xs" c="dimmed">
-              默认 {item.defaultReasoningEffort}
+      <div key={item.id} className={styles.row}>
+        <div className={styles.grid}>
+          <Stack gap={3}>
+            <Text size="sm" fw={650} className={styles.modelID}>
+              {item.id}
             </Text>
-          )}
-          {editable && (
-            <Text size="xs" c="dimmed">
-              输入 {inputRate / 1_000_000} · 输出 {outputRate / 1_000_000}{" "}
-              美元／百万 Token
-            </Text>
-          )}
-          <Group gap={5}>
-            {item.reasoningEfforts.map((effort) => (
-              <Badge key={effort} size="sm" color="gray" variant="light">
-                {effort}
-              </Badge>
-            ))}
-          </Group>
-        </Stack>
-        <Group gap="xs">
-          {(item.state === "enabled" || item.state === "retired") && (
-            <Button
-              variant="subtle"
-              size="compact-sm"
-              disabled={!!working}
-              onClick={() => openModel(item, true)}
-            >
-              编辑路由
-            </Button>
-          )}
-          {item.state === "retired" &&
-            item.profileUpdate &&
-            data?.candidateRevision && (
+            {item.defaultReasoningEffort && (
+              <Text size="xs" c="dimmed">
+                默认 {item.defaultReasoningEffort}
+              </Text>
+            )}
+          </Stack>
+          <Badge color={state.color} variant="light">
+            {state.label}
+          </Badge>
+          <div>
+            {managed ? (
+              <ScopeSummary
+                retired={item.state === "retired"}
+                ids={scopeOf(item)}
+                model={item.id}
+                accounts={accounts.data}
+                now={now}
+              />
+            ) : (
+              <Text c="dimmed" size="xs">
+                {item.reasoningEfforts.join(" · ")}
+              </Text>
+            )}
+          </div>
+          <Group gap={4} justify="flex-end">
+            {managed && (
               <Button
                 variant="subtle"
                 size="compact-sm"
                 disabled={!!working}
-                onClick={() => openModel(item, false, true)}
+                onClick={() => openModel(item, true)}
               >
-                更新资料并启用
+                编辑路由
               </Button>
             )}
-          {item.state === "enabled" &&
-            item.profileUpdate &&
-            data?.candidateRevision && (
-              <Button
-                variant="subtle"
-                size="compact-sm"
-                disabled={working !== null}
-                onClick={() => {
-                  if (!data?.candidateRevision) return;
-                  setConfirmProfileReset(false);
-                  setProfileReview({
-                    model: item,
-                    revision: data.revision,
-                    candidateRevision: data.candidateRevision,
-                  });
-                }}
-              >
-                资料更新
-              </Button>
-            )}
-          <Badge color={state.color} variant="light">
-            {state.label}
-          </Badge>
-          {editable && (
-            <Button
-              variant="subtle"
-              size="compact-sm"
-              disabled={working !== null}
-              onClick={() => {
-                if (!data) return;
-                setInput(inputRate / 1_000_000);
-                setOutput(outputRate / 1_000_000);
-                setRateError("");
-                setRateEdit({ model: item.id, revision: data.revision });
-              }}
-            >
-              编辑费率
-            </Button>
-          )}
-          {item.state === "enabled" &&
-            (item.supportedReasoningEfforts ?? item.reasoningEfforts).length >
-              0 && (
+            {item.state === "retired" &&
+              item.profileUpdate &&
+              data?.candidateRevision && (
+                <Button
+                  variant="subtle"
+                  size="compact-sm"
+                  disabled={!!working}
+                  onClick={() => openModel(item, false, true)}
+                >
+                  更新资料并启用
+                </Button>
+              )}
+            {item.state === "enabled" &&
+              item.profileUpdate &&
+              data?.candidateRevision && (
+                <Button
+                  variant="subtle"
+                  size="compact-sm"
+                  disabled={working !== null}
+                  onClick={() => {
+                    if (!data?.candidateRevision) return;
+                    setConfirmProfileReset(false);
+                    setProfileReview({
+                      model: item,
+                      revision: data.revision,
+                      candidateRevision: data.candidateRevision,
+                    });
+                  }}
+                >
+                  资料更新
+                </Button>
+              )}
+
+            {item.state !== "enabled" && (
               <Button
                 variant="subtle"
                 size="compact-sm"
                 disabled={working !== null}
                 onClick={() => {
                   if (!data) return;
-                  setReasoningError("");
-                  setReasoning({
-                    model: item,
-                    revision: data.revision,
-                    allowed: item.reasoningEfforts,
-                    preferred: item.configuredDefaultReasoningEffort ?? null,
-                  });
+                  openModel(item);
                 }}
               >
-                推理设置
+                {state.action}
               </Button>
             )}
-          <Button
-            variant="subtle"
-            size="compact-sm"
-            disabled={working !== null}
-            onClick={() => {
-              if (!data) return;
-              openModel(item);
-            }}
-          >
-            {state.action}
-          </Button>
-        </Group>
-      </Group>
+            {managed && (
+              <Button
+                variant="subtle"
+                size="compact-sm"
+                aria-expanded={open}
+                onClick={() => setExpanded(open ? null : item.id)}
+              >
+                {open ? "收起" : "详情"}
+              </Button>
+            )}
+          </Group>
+        </div>
+        {managed && open && (
+          <Stack gap="xs" className={styles.details}>
+            <Group gap="md">
+              {item.visionInput && <Badge variant="light">视觉输入</Badge>}
+              {item.contextWindow != null && (
+                <Text size="xs">
+                  上下文 {item.contextWindow.toLocaleString("zh-CN")}
+                </Text>
+              )}
+              {item.reasoningEfforts.length > 0 && (
+                <Text size="xs">
+                  可选档位 {item.reasoningEfforts.join(" · ")}
+                </Text>
+              )}
+              {editable && (
+                <Text size="xs">
+                  输入 {inputRate / 1_000_000} · 输出 {outputRate / 1_000_000}{" "}
+                  美元／百万 Token
+                </Text>
+              )}
+            </Group>
+            <Group gap="xs">
+              {editable && (
+                <Button
+                  variant="subtle"
+                  size="compact-sm"
+                  disabled={working !== null}
+                  onClick={() => {
+                    if (!data) return;
+                    setInput(inputRate / 1_000_000);
+                    setOutput(outputRate / 1_000_000);
+                    setRateError("");
+                    setRateEdit({ model: item.id, revision: data.revision });
+                  }}
+                >
+                  编辑费率
+                </Button>
+              )}
+              {item.state === "enabled" &&
+                (item.supportedReasoningEfforts ?? item.reasoningEfforts)
+                  .length > 0 && (
+                  <Button
+                    variant="subtle"
+                    size="compact-sm"
+                    disabled={working !== null}
+                    onClick={() => {
+                      if (!data) return;
+                      setReasoningError("");
+                      setReasoning({
+                        model: item,
+                        revision: data.revision,
+                        allowed: item.reasoningEfforts,
+                        preferred:
+                          item.configuredDefaultReasoningEffort ?? null,
+                      });
+                    }}
+                  >
+                    推理设置
+                  </Button>
+                )}
+
+              {!masked && (
+                <Button
+                  component={Link}
+                  variant="subtle"
+                  size="compact-sm"
+                  to="/models?view=diagnosis"
+                  state={{ diagnose: { model: item.id } }}
+                >
+                  诊断模型
+                </Button>
+              )}
+              {editable && (
+                <>
+                  <Button
+                    component={Link}
+                    variant="subtle"
+                    size="compact-sm"
+                    to={"/usage?model=" + encodeURIComponent(item.id)}
+                  >
+                    用量统计
+                  </Button>
+                  <Button
+                    component={Link}
+                    variant="subtle"
+                    size="compact-sm"
+                    to={
+                      "/usage?view=performance&model=" +
+                      encodeURIComponent(item.id)
+                    }
+                  >
+                    性能分析
+                  </Button>
+                </>
+              )}
+              {item.state === "enabled" && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  size="compact-sm"
+                  disabled={working !== null}
+                  onClick={() => {
+                    if (!data) return;
+                    openModel(item);
+                  }}
+                >
+                  {state.action}
+                </Button>
+              )}
+            </Group>
+          </Stack>
+        )}
+      </div>
     );
   }
 
   if (!owner.session) return null;
+  const refreshControls = (
+    <Group gap="xs">
+      <Select
+        aria-label="发现账号"
+        placeholder="没有可选账号"
+        data={labels}
+        value={chosen}
+        onChange={setAccount}
+        disabled={working !== null || !labels.length}
+      />
+      <Button
+        loading={working === "refresh"}
+        disabled={!chosen || !!working}
+        onClick={() => void refresh()}
+      >
+        刷新候选
+      </Button>
+    </Group>
+  );
+  const maintenance = data && !masked && accounts.data && (
+    <ModelMaintenance
+      chosen={chosen}
+      panel={discover || (tool === "replace" && tab !== "routes") ? null : tool}
+      setPanel={setTool}
+      routes={tab === "routes"}
+      refreshControls={refreshControls}
+      onSaving={(active) => setWorking(active ? "maintenance" : null)}
+      onFailure={(message) => {
+        setNotice("");
+        setFailure(message);
+      }}
+      onSaved={(message) => {
+        setTool(null);
+        setFailure("");
+        setNotice(message);
+      }}
+      key={[tab, data.revision, data.candidateRevision].join("/")}
+      directory={data}
+      accounts={accounts.data}
+      csrf={owner.session.csrf}
+      now={now}
+      busy={!!working}
+    />
+  );
   const unavailable =
     query.error instanceof ManagementError && query.error.status === 404;
   return (
@@ -729,10 +804,21 @@ export function ModelDirectory() {
       <PageHeader
         title="模型与路由"
         actions={
-          tab === "catalog" && (
-            <Button component={Link} to="/keys" variant="default">
-              访问密钥
+          tab === "routes" && data && !masked && accounts.data ? (
+            <Button
+              variant="default"
+              disabled={!!working}
+              aria-expanded={tool === "replace"}
+              onClick={() => setTool(tool === "replace" ? null : "replace")}
+            >
+              {tool === "replace" ? "取消替换" : "替换路由账号"}
             </Button>
+          ) : (
+            tab === "catalog" && (
+              <Button component={Link} to="/keys" variant="default">
+                访问密钥
+              </Button>
+            )
           )
         }
       />
@@ -755,6 +841,8 @@ export function ModelDirectory() {
                 setParams(next === "catalog" ? {} : { view: next }, {
                   state: next === "catalog" ? null : { routeAccount },
                 });
+                setTool(null);
+                setExpanded(null);
                 setNotice("");
                 setFailure("");
               }
@@ -800,15 +888,16 @@ export function ModelDirectory() {
               </Button>
             </Alert>
           )}
-          {(tab === "catalog" || focus) && (
+          {tab === "diagnosis" && (
             <CatalogCompatibility
-              key={location.key}
+              key={"catalog-" + location.key}
               focus={focus}
               directory={data}
               accounts={accounts.data ?? []}
               csrf={owner.session.csrf}
             />
           )}
+          {tab === "routes" && tool === "replace" && maintenance}
           {tab !== "catalog" ? (
             accounts.isError ? (
               <ErrorState retry={() => void accounts.refetch()}>
@@ -832,111 +921,95 @@ export function ModelDirectory() {
             )
           ) : (
             <>
-              {!masked && accounts.data && (
-                <ModelMaintenance
-                  onSaving={(active) =>
-                    setWorking(active ? "maintenance" : null)
-                  }
-                  onFailure={(message) => {
-                    setNotice("");
-                    setFailure(message);
-                  }}
-                  onSaved={(message) => {
-                    setFailure("");
-                    setNotice(message);
-                  }}
-                  key={[data.revision, data.candidateRevision].join("/")}
-                  directory={data}
-                  accounts={accounts.data}
-                  csrf={owner.session.csrf}
-                  now={now}
-                  busy={!!working}
-                />
-              )}
-              {accounts.data && accounts.data.length > 0 && (
-                <AvailabilityMatrix directory={data} accounts={accounts.data} />
-              )}
-              <Paper withBorder>
-                <Group p="md" justify="space-between" align="flex-start">
-                  <Stack gap={4}>
-                    <Title order={2} size="h4">
-                      账号发现
-                    </Title>
-                    <Text c="dimmed" size="sm">
-                      {data.fetchedAt
-                        ? [observed, localTime(data.fetchedAt)]
-                            .filter(Boolean)
-                            .join(" · ")
-                        : "刷新账号可见的模型候选"}
-                    </Text>
-                  </Stack>
-                  <Group gap="xs">
-                    <Select
-                      aria-label="发现账号"
-                      placeholder="没有可选账号"
-                      data={labels}
-                      value={chosen}
-                      onChange={setAccount}
-                      disabled={working !== null || !labels.length}
-                    />
-                    <Button
-                      loading={working === "refresh"}
-                      disabled={!chosen || working === "save"}
-                      onClick={() => void refresh()}
-                    >
-                      刷新候选
-                    </Button>
-                  </Group>
-                </Group>
-                {accounts.isError && (
-                  <Text px="md" pb="md" c="red">
-                    无法读取订阅账号。
-                  </Text>
-                )}
-                {data.candidates.length ? (
-                  data.candidates.map(row)
-                ) : (
-                  <Text size="sm" c="dimmed" px="md" pb="md">
-                    {data.fetchedAt
-                      ? "没有新增候选。"
-                      : "选择账号并刷新后，可审核新增模型。"}
-                  </Text>
-                )}
-              </Paper>
-              <Paper withBorder>
-                <Stack p="md" gap={4}>
+              <Group justify="space-between" gap="xs">
+                <Stack gap={3}>
                   <Title order={2} size="h4">
                     网关模型
                   </Title>
-                  <Text c="dimmed" size="sm">
-                    对话 {data.active.length} 个已启用 · 图片{" "}
-                    {data.imageModels.length} 个已启用
+                  <Text c="dimmed" size="xs">
+                    已启用 · 对话 {data.active.length} 个 · 图片{" "}
+                    {data.imageModels.length} 个
                   </Text>
                 </Stack>
-                {[...data.active, ...data.retired].map(row)}
-                {data.imageModels.map((id) => (
-                  <Group
-                    key={id}
-                    px="md"
-                    py="sm"
-                    justify="space-between"
-                    className={styles.row}
+                <Group gap="xs">
+                  {!!data.candidates.length && !discover && (
+                    <Button variant="subtle" onClick={() => setTool("find")}>
+                      {data.candidates.length} 个候选待查看
+                    </Button>
+                  )}
+                  <Button
+                    aria-expanded={discover}
+                    variant={discover ? "default" : "filled"}
+                    onClick={() => setTool(discover ? null : "find")}
                   >
+                    {discover ? "收起发现" : "发现模型"}
+                  </Button>
+                </Group>
+              </Group>
+              {discover && (
+                <Paper withBorder>
+                  <Group p="md" justify="space-between">
                     <Stack gap={4}>
-                      <Text size="sm" fw={650}>
-                        {id}
+                      <Text fw={600} size="sm">
+                        从订阅账号发现模型
                       </Text>
-                      <Text c="dimmed" size="xs">
-                        图片生成与参考图编辑
+                      <Text size="xs" c="dimmed">
+                        {data.fetchedAt
+                          ? ["上次刷新", observed, localTime(data.fetchedAt)]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : "刷新只获取模型列表，审核后才会启用。"}
                       </Text>
                     </Stack>
-                    <Badge color="green" variant="light">
-                      已启用
-                    </Badge>
+                    {refreshControls}
                   </Group>
+                  {accounts.isError && (
+                    <Text px="md" pb="md" c="red">
+                      无法读取订阅账号。
+                    </Text>
+                  )}
+                  {data.candidates.length ? (
+                    data.candidates.map(row)
+                  ) : (
+                    <Text size="sm" c="dimmed" px="md" pb="md">
+                      {data.fetchedAt
+                        ? "没有新增候选。"
+                        : "选择账号并刷新后，可审核新增模型。"}
+                    </Text>
+                  )}
+                </Paper>
+              )}
+              <Paper withBorder className={styles.list}>
+                <div className={styles.head}>
+                  <span>模型</span>
+                  <span>状态</span>
+                  <span>路由范围</span>
+                  <span>操作</span>
+                </div>
+                {[...data.active, ...data.retired].map(row)}
+                {data.imageModels.map((id) => (
+                  <div key={id} className={styles.row}>
+                    <div className={styles.grid}>
+                      <Stack gap={3}>
+                        <Text size="sm" fw={650} className={styles.modelID}>
+                          {id}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          图片生成与参考图编辑
+                        </Text>
+                      </Stack>
+                      <Badge color="green" variant="light">
+                        已启用
+                      </Badge>
+                    </div>
+                  </div>
                 ))}
               </Paper>
+              {maintenance}
             </>
+          )}
+          {tab === "routes" && !!accounts.data?.length && (
+            <AvailabilityMatrix directory={data} accounts={accounts.data} />
           )}
         </Stack>
       )}
