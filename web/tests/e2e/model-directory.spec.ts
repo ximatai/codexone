@@ -245,10 +245,7 @@ for (const width of [1320, 390]) {
     await settings.getByRole("button", { name: "保存" }).click();
     await expect(page.getByText("推理设置已保存。")).toBeVisible();
     await expect(page.getByText("默认 high", { exact: true })).toBeVisible();
-    await page
-      .getByRole("button", { name: "发现模型", exact: true })
-      .first()
-      .click();
+    await page.getByRole("tab", { name: "发现与更新" }).first().click();
     await page.getByRole("button", { name: "刷新候选" }).click();
     await expect(page.getByText("demo-edge", { exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);
@@ -259,12 +256,14 @@ for (const width of [1320, 390]) {
         animations: "disabled",
       });
     }
+    await page.goBack();
     await page.getByRole("button", { name: "重新启用" }).click();
     await expect(page.getByText(/此模型新增视觉输入能力/)).toBeVisible();
     await page
       .getByRole("dialog", { name: "启用模型" })
       .getByRole("button", { name: "取消" })
       .click();
+    await page.getByRole("tab", { name: "发现与更新" }).click();
     await page.getByRole("button", { name: "审核并启用" }).click();
     const confirmation = page.getByRole("dialog", { name: "启用模型" });
     await expect(
@@ -811,7 +810,19 @@ test("replaces only reviewed models and previews single-model recovery", async (
     return route.fulfill({
       json: {
         revision,
-        history: [{ revision: 5, saved: now, models: [previous] }],
+        history: [
+          {
+            revision: 5,
+            saved: now,
+            models: [
+              {
+                ...previous,
+                configuredReasoningEfforts: ["high"],
+                configuredDefaultReasoningEffort: "high",
+              },
+            ],
+          },
+        ],
       },
     });
   });
@@ -871,7 +882,20 @@ test("replaces only reviewed models and previews single-model recovery", async (
   await select("变更前版本", /版本 5/);
   expect(reads).toBe(1);
   await select("要恢复的模型", /demo-sol/);
-  await expect(page.getByText(/恢复后 · 启用 · 原账号/)).toBeVisible();
+  await expect(
+    page
+      .getByRole("row", { name: /路由范围.*原账号/ })
+      .getByRole("cell")
+      .last(),
+  ).toHaveText("原账号");
+  await expect(
+    page.getByRole("row", { name: /推理档位.*跟随模型.*限定/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("row", { name: /默认推理.*自动.*固定/ }),
+  ).toBeVisible();
+  await expect(page.getByText(/普通请求必须显式指定推理档位/)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
   await page.getByRole("button", { name: "确认恢复此模型" }).click();
   await expect(page.getByText("已恢复 demo-sol 的配置。")).toBeVisible();
   await page.getByRole("button", { name: "详情", exact: true }).first().click();
@@ -974,7 +998,7 @@ test("keeps conflict feedback across directory refresh and syncs background disc
     });
   });
   await page.goto("/#/models");
-  await page.getByRole("button", { name: /后台发现 · 已开启/ }).click();
+  await page.getByRole("tab", { name: "发现与更新" }).click();
   await page.getByRole("button", { name: "关闭后台发现" }).click();
   await expect(page.getByText(/配置历史不可用/)).toBeVisible();
   await expect(page.getByText(/配置、账号或候选已变化/)).toBeVisible();
@@ -1041,7 +1065,8 @@ test("pauses polling during maintenance and blocks retiring the last model via r
   await expect(
     page.getByRole("button", { name: "确认恢复此模型" }),
   ).toBeDisabled();
-  await page.getByRole("button", { name: /后台发现 · 已开启/ }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("tab", { name: "发现与更新" }).click();
   // Cross the polling deadline inside the 10-second write timeout.
   await page.clock.fastForward(
     ready + 55000 - (await page.evaluate(() => Date.now())),
@@ -1058,7 +1083,91 @@ test("pauses polling during maintenance and blocks retiring the last model via r
   } finally {
     release();
   }
+  await expect(page.getByText("后台发现 · 已关闭")).toBeVisible();
+});
+
+test("changing discovery account discards the previous batch selection", async ({
+  page,
+}) => {
+  const start = Date.now();
+  await page.clock.setFixedTime(start);
+  const state = await reviewFixture(page);
+  state.accounts[0].displayName = "来源账号";
+  const active = Array.from({ length: 9 }, (_, i) => {
+    const model = {
+      id: "demo-" + i,
+      state: "enabled",
+      reasoningEfforts: ["low"],
+      defaultReasoningEffort: "low",
+      contextWindow: 64000,
+    };
+    return i < 2
+      ? { ...model, profileUpdate: { ...model, contextWindow: 128000 } }
+      : model;
+  });
+  const candidateRevision = "00000000-0000-4000-8000-000000000000";
+  const data = {
+    revision: 3,
+    active,
+    retired: [],
+    imageModels: [],
+    candidates: [],
+    account: state.accounts[0].id,
+    candidateAccountRevision: 1,
+    candidateRevision,
+    candidateModels: active.map((m) => m.id),
+    fetchedAt: Math.floor(Date.now() / 1000),
+  };
+  await page.route("**/api/models", (route) => route.fulfill({ json: data }));
+  await page.route("**/api/models/batch", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      revision: 3,
+      candidateRevision,
+      models: ["demo-1"],
+    });
+    return route.fulfill({
+      json: {
+        ...data,
+        revision: 4,
+        active: active.map((m) =>
+          m.id === "demo-1" && "profileUpdate" in m ? m.profileUpdate : m,
+        ),
+      },
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto("/#/models");
+  await page.getByRole("textbox", { name: "搜索模型" }).fill("demo-8");
+  await expect(page.getByText("demo-8", { exact: true })).toBeVisible();
+  await expect(page.getByText("demo-1", { exact: true })).toBeHidden();
+  await page.getByRole("tab", { name: /发现与更新/ }).click();
+  await page.route("**/api/accounts/*/model-candidates", (route) => {
+    data.fetchedAt = Math.floor(start / 1000) + 8;
+    return route.fulfill({ json: data });
+  });
+  await page.clock.setFixedTime(start + 8000);
+  await page.getByRole("button", { name: "刷新候选" }).click();
+  await expect(page.getByText("候选模型已刷新。")).toBeVisible();
+  await expect(page.getByText(/上次获取的资料已失效/)).toHaveCount(0);
+  const first = page.getByRole("checkbox", { name: "demo-0" });
+  await first.check();
+  const confirm = page.getByRole("button", { name: /确认更新资料/ });
+  await expect(confirm).toBeEnabled();
+  const choose = async (name: string) => {
+    await page.getByRole("combobox", { name: "发现账号" }).click();
+    await page.getByRole("option", { name }).click();
+  };
+  await choose("合成账号 3");
+  await expect(page.getByText(/已切换账号/)).toBeVisible();
+  await expect(confirm).toBeHidden();
+  await choose("来源账号");
+  await expect(first).not.toBeChecked();
+  await page.getByRole("checkbox", { name: "demo-1" }).check();
+  await confirm.click();
+  await expect(page.getByText("已更新 1 个模型。")).toBeVisible();
+  await page.getByRole("button", { name: "审核更新" }).click();
   await expect(
-    page.getByRole("button", { name: /后台发现 · 已关闭/ }),
+    page.getByRole("dialog", { name: "更新模型资料" }),
   ).toBeVisible();
+  await expectNoHorizontalOverflow(page);
 });
