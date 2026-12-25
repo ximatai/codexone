@@ -4,7 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use codexone_execution::{AccountIdentity, DrainedDatabase, TurnStateHandoff, TurnStateOwners};
+use codexone_execution::{
+    AccountIdentity, DrainedDatabase, SessionHandoff, TurnStateHandoff, TurnStateOwners,
+};
 use codexone_storage::Database;
 use rusqlite::{Transaction, params};
 use tokio::{sync::oneshot, time::timeout};
@@ -14,29 +16,99 @@ use super::Pool;
 const HANDOFF_MAX_AGE: i64 = 3600;
 const HANDOFF_WRITE_BUDGET: Duration = Duration::from_millis(750);
 
+pub(crate) struct Handoff {
+    turns: Vec<TurnStateHandoff>,
+    sessions: Vec<SessionHandoff>,
+    saved: i64,
+}
+
 pub(crate) fn take_turn_handoff(
     database: &mut Database,
-) -> codexone_execution::Result<Option<(Vec<TurnStateHandoff>, i64)>> {
+) -> codexone_execution::Result<Option<Handoff>> {
     let tx = database.begin_immediate()?;
-    if !tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_state_handoff')",
+    let (has_turns, has_sessions): (bool, bool) = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_state_handoff'),
+                EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_affinity_handoff')",
         [],
-        |row| row.get::<_, bool>(0),
-    )? {
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !has_turns && !has_sessions {
         return Ok(None);
     }
-    let handoff = match read(&tx, crate::unix_time()) {
-        Ok(handoff) => handoff,
-        Err(_) => {
+    let now = crate::unix_time();
+    let turns = if has_turns {
+        read(&tx, now).unwrap_or_else(|_| {
             eprintln!("warning codexone.routing: turn-state handoff could not be read");
             None
-        }
+        })
+    } else {
+        None
     };
-    // Consume the handoff before the new process accepts requests. A later
-    // crash must not make a previously consumed ownership snapshot active.
-    tx.execute_batch("DROP TABLE turn_state_handoff")?;
+    // A legacy reader may already have consumed the paired turn-state table.
+    // Never trust an orphan preference table or let it invalidate a strong owner.
+    let sessions = if has_turns && has_sessions {
+        read_sessions(&tx, now).unwrap_or_else(|_| {
+            eprintln!("warning codexone.routing: session handoff could not be read");
+            None
+        })
+    } else {
+        None
+    };
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS turn_state_handoff; DROP TABLE IF EXISTS session_affinity_handoff;",
+    )?;
     tx.commit()?;
-    Ok(handoff)
+    let Some(saved) = turns
+        .as_ref()
+        .map(|t| t.1)
+        .or_else(|| sessions.as_ref().map(|s| s.1))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Handoff {
+        turns: turns.map(|t| t.0).unwrap_or_default(),
+        sessions: sessions
+            .filter(|s| s.1 == saved)
+            .map(|s| s.0)
+            .unwrap_or_default(),
+        saved,
+    }))
+}
+
+fn read_sessions(
+    tx: &Transaction<'_>,
+    now: i64,
+) -> rusqlite::Result<Option<(Vec<SessionHandoff>, i64)>> {
+    let mut stmt = tx.prepare(
+        "SELECT CASE WHEN length(digest)=32 THEN digest END,
+        CASE WHEN length(CAST(account AS BLOB))<=64 THEN account END,
+        CASE WHEN length(CAST(namespace AS BLOB))<=512 THEN namespace END,
+        remaining, saved FROM session_affinity_handoff LIMIT ?1",
+    )?;
+    let mut rows = stmt.query([codexone_execution::SessionAffinity::CAPACITY as i64 + 1])?;
+    let mut records = Vec::new();
+    let mut seen = HashSet::new();
+    let mut saved_at = None;
+    while let Some(row) = rows.next()? {
+        let saved: i64 = row.get(4)?;
+        let digest = row.get(0)?;
+        if !(now - HANDOFF_MAX_AGE..=now).contains(&saved)
+            || saved_at.replace(saved).is_some_and(|prior| prior != saved)
+            || records.len() == codexone_execution::SessionAffinity::CAPACITY
+            || !seen.insert(digest)
+        {
+            return Ok(None);
+        }
+        records.push(SessionHandoff {
+            digest,
+            account: AccountIdentity {
+                id: row.get(1)?,
+                namespace: row.get(2)?,
+            },
+            remaining_seconds: u64::from(row.get::<_, u16>(3)?),
+        });
+    }
+    Ok(saved_at.map(|saved| (records, saved)))
 }
 
 fn read(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<Option<(Vec<TurnStateHandoff>, i64)>> {
@@ -80,22 +152,26 @@ fn read(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<Option<(Vec<TurnStat
 }
 
 impl Pool {
-    pub(crate) fn restore_turn_handoff(&self, records: Vec<TurnStateHandoff>, saved: i64) {
+    pub(crate) fn restore_turn_handoff(&self, handoff: Handoff) {
         let now = crate::unix_time();
-        if (now - HANDOFF_MAX_AGE..=now).contains(&saved) {
-            self.turn_states
-                .restore(records, (now - saved) as u64, Instant::now());
+        if (now - HANDOFF_MAX_AGE..=now).contains(&handoff.saved) {
+            let elapsed = (now - handoff.saved) as u64;
+            let instant = Instant::now();
+            self.turn_states.restore(handoff.turns, elapsed, instant);
+            self.sessions.restore(handoff.sessions, elapsed, instant);
         }
     }
 
     pub(crate) async fn save_turn_handoff(&self, database: DrainedDatabase) {
-        let records = self.turn_states.handoff(Instant::now());
-        if records.is_empty() {
+        let now = Instant::now();
+        let saved = crate::unix_time();
+        let records = self.turn_states.handoff(now);
+        let sessions = self.sessions.handoff(now);
+        if records.is_empty() && sessions.is_empty() {
             return;
         }
-        let saved = crate::unix_time();
         if !try_handoff(HANDOFF_WRITE_BUDGET, move |done| {
-            write(database, records, saved, done).is_ok()
+            write(database, records, sessions, saved, done).is_ok()
         })
         .await
         {
@@ -127,6 +203,7 @@ async fn try_handoff(
 fn write(
     mut database: DrainedDatabase,
     records: Vec<TurnStateHandoff>,
+    sessions: Vec<SessionHandoff>,
     saved: i64,
     done: &oneshot::Sender<bool>,
 ) -> codexone_execution::Result<()> {
@@ -148,6 +225,20 @@ fn write(
                 account,
                 namespace,
                 record.remaining_seconds as i64,
+                saved
+            ])?;
+        }
+    }
+    if !sessions.is_empty() {
+        Database::ensure_session_handoff(&tx)?;
+        let mut statement =
+            tx.prepare("INSERT INTO session_affinity_handoff VALUES (?1,?2,?3,?4,?5)")?;
+        for s in sessions {
+            statement.execute(params![
+                s.digest,
+                s.account.id,
+                s.account.namespace,
+                s.remaining_seconds as i64,
                 saved
             ])?;
         }
@@ -188,6 +279,91 @@ mod tests {
                 )
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn legacy_turn_owners_survive_missing_or_invalid_session_tables() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Database::open_or_create(root.path().join("core.sqlite")).unwrap();
+        for broken in [false, true] {
+            let tx = db.begin_immediate().unwrap();
+            Database::ensure_turn_state_handoff(&tx).unwrap();
+            tx.execute(
+                "INSERT INTO turn_state_handoff VALUES(zeroblob(32),'a','synthetic',7200,?1)",
+                [crate::unix_time()],
+            )
+            .unwrap();
+            if broken {
+                tx.execute_batch("CREATE TABLE session_affinity_handoff(unexpected TEXT)")
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+            let snapshot = take_turn_handoff(&mut db).unwrap().unwrap();
+            assert_eq!(snapshot.turns.len(), 1);
+            assert!(snapshot.sessions.is_empty());
+            assert!(take_turn_handoff(&mut db).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn orphaned_or_stale_soft_preferences_are_discarded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Database::open_or_create(root.path().join("core.sqlite")).unwrap();
+        for paired in [false, true] {
+            let tx = db.begin_immediate().unwrap();
+            let mut saved = crate::unix_time();
+            if paired {
+                Database::ensure_turn_state_handoff(&tx).unwrap();
+                saved -= HANDOFF_MAX_AGE + 1;
+            }
+            Database::ensure_session_handoff(&tx).unwrap();
+            tx.execute(
+                "INSERT INTO session_affinity_handoff VALUES(zeroblob(32),'a','synthetic',7200,?1)",
+                [saved],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            assert!(take_turn_handoff(&mut db).unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn soft_handoff_is_consumed_once_and_never_confers_turn_ownership() {
+        use codexone_execution::{SessionAffinity, SessionLabel};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("core.sqlite");
+        let service = ExecutionService::open_database(
+            Database::open_or_create(&path).unwrap(),
+            Options::new("synthetic"),
+        )
+        .await
+        .unwrap();
+        service.maintain_storage().await.unwrap();
+        let database = service.shutdown_for_handoff().await.unwrap().unwrap();
+        let now = Instant::now();
+        let owner = AccountIdentity {
+            id: "account-a".into(),
+            namespace: "synthetic".into(),
+        };
+        let labels = [(SessionLabel::ThreadId, "synthetic-thread")];
+        let sessions = SessionAffinity::default();
+        sessions.observe("key", &labels, &owner, now);
+        let (sender, _reply) = oneshot::channel();
+        write(
+            database,
+            vec![],
+            sessions.handoff(now),
+            crate::unix_time(),
+            &sender,
+        )
+        .unwrap();
+        let mut db = Database::open_or_create(path).unwrap();
+        let snapshot = take_turn_handoff(&mut db).unwrap().unwrap();
+        assert!(snapshot.turns.is_empty());
+        let restored = SessionAffinity::default();
+        restored.restore(snapshot.sessions, 0, now);
+        assert_eq!(restored.preferred("key", &labels, now), Some(owner));
+        assert!(take_turn_handoff(&mut db).unwrap().is_none());
     }
 
     #[tokio::test]

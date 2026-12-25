@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -8,39 +8,36 @@ use sha2::{Digest, Sha256};
 
 use crate::{Identity, valid_field};
 
-const TTL: Duration = Duration::from_secs(3600);
+const SESSION_TTL: Duration = Duration::from_secs(4 * 3600);
 const TURN_STATE_TTL: Duration = Duration::from_secs(4 * 3600);
 const CAPACITY: usize = 1024;
 type Hash = [u8; 32];
 
-struct Entry<T> {
-    value: T,
-    observed: Instant,
+struct SessionEntry {
+    account: Identity,
+    expires: Instant,
 }
 
-type Entries<T> = HashMap<Hash, Entry<T>>;
-
-fn prune<T>(entries: &mut Entries<T>, now: Instant) {
-    entries.retain(|_, entry| now.saturating_duration_since(entry.observed) < TTL);
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionMatch {
+    Active(Identity),
+    Expired(Identity),
 }
 
-fn insert<T>(entries: &mut Entries<T>, digest: Hash, value: T, now: Instant) {
-    if entries.len() >= CAPACITY
-        && !entries.contains_key(&digest)
-        && let Some(oldest) = entries
-            .iter()
-            .min_by_key(|(hash, entry)| (entry.observed, *hash))
-            .map(|(&hash, _)| hash)
-    {
-        entries.remove(&oldest);
+impl SessionMatch {
+    pub fn active(&self) -> Option<&Identity> {
+        match self {
+            Self::Active(owner) => Some(owner),
+            Self::Expired(_) => None,
+        }
     }
-    entries.insert(
-        digest,
-        Entry {
-            value,
-            observed: now,
-        },
-    );
+}
+
+/// A soft preference must never be restored into the trusted turn-state map.
+pub struct SessionHandoff {
+    pub digest: Hash,
+    pub account: Identity,
+    pub remaining_seconds: u64,
 }
 
 fn digest(key: &str, label: Option<SessionLabel>, value: &str) -> Hash {
@@ -90,36 +87,97 @@ impl SessionLabel {
 fn labels<'a>(
     key: &'a str,
     headers: &'a [(SessionLabel, &str)],
-) -> impl Iterator<Item = (SessionLabel, Hash)> + 'a {
+) -> impl Iterator<Item = Hash> + 'a {
     SessionLabel::PRIORITY.into_iter().filter_map(move |label| {
         let (_, value) = headers.iter().find(|(name, _)| *name == label)?;
-        (!value.is_empty() && value.len() <= 8192).then(|| (label, digest(key, Some(label), value)))
+        (!value.is_empty() && value.len() <= 8192).then(|| digest(key, Some(label), value))
     })
 }
 
 /// Key-scoped soft preferences. Each transport supplies its first value for each known label.
 #[derive(Default)]
 pub struct SessionAffinity {
-    entries: Mutex<Entries<Identity>>,
+    entries: Mutex<HashMap<Hash, SessionEntry>>,
+}
+
+/// Only digests cross the preparation queue. Resolve again on every admission attempt.
+#[derive(Clone)]
+pub struct SessionLookup {
+    sessions: Arc<SessionAffinity>,
+    hashes: Vec<Hash>,
+}
+
+impl std::fmt::Debug for SessionLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionLookup").finish_non_exhaustive()
+    }
+}
+
+impl SessionLookup {
+    pub fn resolve(&self, now: Instant) -> Option<SessionMatch> {
+        self.sessions
+            .lookup_hashes(self.hashes.iter().copied(), now)
+    }
 }
 
 impl SessionAffinity {
+    pub fn for_admission(
+        self: &Arc<Self>,
+        key: &str,
+        headers: &[(SessionLabel, &str)],
+    ) -> Option<SessionLookup> {
+        if !valid_field(key, 256) {
+            return None;
+        }
+        let hashes: Vec<_> = labels(key, headers).collect();
+        (!hashes.is_empty()).then(|| SessionLookup {
+            sessions: Arc::clone(self),
+            hashes,
+        })
+    }
+
+    pub const CAPACITY: usize = CAPACITY;
+
     pub fn preferred(
         &self,
         key: &str,
         headers: &[(SessionLabel, &str)],
         now: Instant,
     ) -> Option<Identity> {
+        match self.lookup(key, headers, now)? {
+            SessionMatch::Active(owner) => Some(owner),
+            SessionMatch::Expired(_) => None,
+        }
+    }
+
+    pub fn lookup(
+        &self,
+        key: &str,
+        headers: &[(SessionLabel, &str)],
+        now: Instant,
+    ) -> Option<SessionMatch> {
         if !valid_field(key, 256) {
             return None;
         }
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        prune(&mut entries, now);
-        labels(key, headers)
-            .find_map(|(_, hash)| entries.get(&hash).map(|entry| entry.value.clone()))
+        self.lookup_hashes(labels(key, headers), now)
+    }
+
+    fn lookup_hashes(
+        &self,
+        hashes: impl Iterator<Item = Hash>,
+        now: Instant,
+    ) -> Option<SessionMatch> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut expired = None;
+        for hash in hashes {
+            if let Some(entry) = entries.get(&hash) {
+                if entry.expires > now {
+                    return Some(SessionMatch::Active(entry.account.clone()));
+                }
+                expired.get_or_insert(&entry.account);
+            }
+        }
+        expired.cloned().map(SessionMatch::Expired)
     }
 
     pub fn observe(
@@ -132,14 +190,72 @@ impl SessionAffinity {
         if !valid_field(key, 256) || !account.valid() {
             return;
         }
-        let mut entries = self
-            .entries
+        let hashes: Vec<_> = labels(key, headers).collect();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let expires = now + SESSION_TTL;
+        for (index, &hash) in hashes.iter().enumerate() {
+            if let Some(entry) = entries.get_mut(&hash) {
+                // A thread can move without redirecting unrelated threads sharing a session.
+                if index == 0 || entry.expires <= now {
+                    entry.account = account.clone();
+                }
+                entry.expires = expires;
+                continue;
+            }
+            if entries.len() >= CAPACITY
+                && let Some(oldest) = entries
+                    .iter()
+                    // A new thread must not evict its own shared session before renewal.
+                    .filter(|(hash, _)| !hashes.contains(hash))
+                    .min_by_key(|(hash, e)| (e.expires, *hash))
+                    .map(|(&k, _)| k)
+            {
+                entries.remove(&oldest);
+            }
+            entries.insert(
+                hash,
+                SessionEntry {
+                    account: account.clone(),
+                    expires,
+                },
+            );
+        }
+    }
+
+    pub fn handoff(&self, now: Instant) -> Vec<SessionHandoff> {
+        self.entries
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        prune(&mut entries, now);
-        for (label, hash) in labels(key, headers) {
-            if label == SessionLabel::ThreadId || !entries.contains_key(&hash) {
-                insert(&mut entries, hash, account.clone(), now);
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|(&digest, entry)| {
+                let remaining_seconds = entry.expires.checked_duration_since(now)?.as_secs();
+                (remaining_seconds > 0).then(|| SessionHandoff {
+                    digest,
+                    account: entry.account.clone(),
+                    remaining_seconds,
+                })
+            })
+            .collect()
+    }
+
+    pub fn restore(&self, records: Vec<SessionHandoff>, elapsed_seconds: u64, now: Instant) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if !entries.is_empty() || records.len() > CAPACITY {
+            return;
+        }
+        for record in records {
+            let remaining = record.remaining_seconds.saturating_sub(elapsed_seconds);
+            if remaining > 0
+                && record.remaining_seconds <= SESSION_TTL.as_secs()
+                && record.account.valid()
+            {
+                entries.insert(
+                    record.digest,
+                    SessionEntry {
+                        account: record.account,
+                        expires: now + Duration::from_secs(remaining),
+                    },
+                );
             }
         }
     }

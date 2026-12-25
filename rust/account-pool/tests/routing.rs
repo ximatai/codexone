@@ -249,6 +249,19 @@ fn rechecks_candidate_changes_key_policy_and_live_capacity() {
     for active in 2..=16 {
         insert(&tx, &format!("active-{active}"), &a.identity, "intent");
     }
+    let miss: Result<_> = admit(
+        &tx,
+        &health,
+        Selection {
+            preferred: Some(&a.identity),
+            ..selection(&candidates)
+        },
+        NOW * MICROS,
+        |_, _| Ok(()),
+        |_, _| Ok(true),
+        |_, _, _, decision| Ok(decision.preference_miss),
+    );
+    assert_eq!(miss, Ok(Some("concurrency")));
     assert_eq!(
         choose(
             &tx,

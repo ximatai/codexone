@@ -4,6 +4,7 @@ import {
   faults,
   outputRate,
   stage,
+  sessionChanges,
   suggestion,
   transports,
 } from "./diagnosis";
@@ -192,6 +193,12 @@ export function UsageDetail({
                 detail.routingReason &&
                 Object.hasOwn(routingReasons, detail.routingReason)
                   ? [["选路原因", routingReasons[detail.routingReason]]]
+                  : []),
+                ...(!masked &&
+                detail.kind === "admitted" &&
+                detail.sessionChange &&
+                Object.hasOwn(sessionChanges, detail.sessionChange)
+                  ? [["换号原因", sessionChanges[detail.sessionChange]]]
                   : []),
                 ["模型", detail.model ?? "未记录"],
                 ["模式", modes[detail.mode]],

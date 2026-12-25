@@ -128,7 +128,8 @@ class Docker:
                 assert not mount.endswith(',readonly')
                 return str(int(self.handoff))
             assert not mount.endswith(',readonly')
-            assert argv[-1] == 'DROP TABLE IF EXISTS turn_state_handoff;'
+            assert argv[-1] == ('BEGIN IMMEDIATE; DROP TABLE IF EXISTS turn_state_handoff; '
+                                'DROP TABLE IF EXISTS session_affinity_handoff; COMMIT;')
             self.steps.append('clear-turn-state-handoff')
             self.handoff = False
             return ''

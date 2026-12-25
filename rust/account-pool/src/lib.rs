@@ -7,11 +7,12 @@ mod waiters;
 
 pub use health::{Health, HealthObservation, HealthOutcome, HealthUpdate, ModelListings};
 pub use routing::{
-    Candidate, Preview, PreviewCandidate, QuotaOrder, QuotaRank, QuotaReader, RoutingPolicy,
-    Selection, WindowDeviation, admit, preview, resolve_affinity, resolve_hint,
+    Candidate, Preview, PreviewCandidate, QuotaOrder, QuotaRank, QuotaReader, RoutingDecision,
+    RoutingPolicy, Selection, WindowDeviation, admit, preview, resolve_affinity, resolve_hint,
 };
 pub use session::{
-    SessionAffinity, SessionLabel, TurnStateHandoff, TurnStateOwners, TurnStateProblem,
+    SessionAffinity, SessionHandoff, SessionLabel, SessionLookup, SessionMatch, TurnStateHandoff,
+    TurnStateOwners, TurnStateProblem,
 };
 pub use waiters::PacingWaiters;
 
