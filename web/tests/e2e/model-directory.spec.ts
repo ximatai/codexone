@@ -810,7 +810,19 @@ test("replaces only reviewed models and previews single-model recovery", async (
     return route.fulfill({
       json: {
         revision,
-        history: [{ revision: 5, saved: now, models: [previous] }],
+        history: [
+          {
+            revision: 5,
+            saved: now,
+            models: [
+              {
+                ...previous,
+                configuredReasoningEfforts: ["high"],
+                configuredDefaultReasoningEffort: "high",
+              },
+            ],
+          },
+        ],
       },
     });
   });
@@ -876,6 +888,14 @@ test("replaces only reviewed models and previews single-model recovery", async (
       .getByRole("cell")
       .last(),
   ).toHaveText("原账号");
+  await expect(
+    page.getByRole("row", { name: /推理档位.*跟随模型.*限定/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("row", { name: /默认推理.*自动.*固定/ }),
+  ).toBeVisible();
+  await expect(page.getByText(/普通请求必须显式指定推理档位/)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
   await page.getByRole("button", { name: "确认恢复此模型" }).click();
   await expect(page.getByText("已恢复 demo-sol 的配置。")).toBeVisible();
   await page.getByRole("button", { name: "详情", exact: true }).first().click();
@@ -1069,6 +1089,8 @@ test("pauses polling during maintenance and blocks retiring the last model via r
 test("changing discovery account discards the previous batch selection", async ({
   page,
 }) => {
+  const start = Date.now();
+  await page.clock.setFixedTime(start);
   const state = await reviewFixture(page);
   state.accounts[0].displayName = "来源账号";
   const active = Array.from({ length: 9 }, (_, i) => {
@@ -1119,6 +1141,14 @@ test("changing discovery account discards the previous batch selection", async (
   await expect(page.getByText("demo-8", { exact: true })).toBeVisible();
   await expect(page.getByText("demo-1", { exact: true })).toBeHidden();
   await page.getByRole("tab", { name: /发现与更新/ }).click();
+  await page.route("**/api/accounts/*/model-candidates", (route) => {
+    data.fetchedAt = Math.floor(start / 1000) + 8;
+    return route.fulfill({ json: data });
+  });
+  await page.clock.setFixedTime(start + 8000);
+  await page.getByRole("button", { name: "刷新候选" }).click();
+  await expect(page.getByText("候选模型已刷新。")).toBeVisible();
+  await expect(page.getByText(/上次获取的资料已失效/)).toHaveCount(0);
   const first = page.getByRole("checkbox", { name: "demo-0" });
   await first.check();
   const confirm = page.getByRole("button", { name: /确认更新资料/ });

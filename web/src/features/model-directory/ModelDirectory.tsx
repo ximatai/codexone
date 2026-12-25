@@ -185,7 +185,7 @@ export function ModelDirectory() {
   const [account, setAccount] = useState<string | null>(null);
   const [scopeOnly, setScopeOnly] = useState(false);
   const [scope, setScope] = useState<ScopeDraft>({ automatic: true, ids: [] });
-  const [now, setNow] = useState(() => Date.now() / 1000);
+  const [clockTick, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 15000);
     return () => clearInterval(timer);
@@ -234,6 +234,8 @@ export function ModelDirectory() {
     queryFn: ({ signal }) => fetchAccounts(signal),
     enabled: !!owner.session && !!query.data,
   });
+  // A fresh directory can arrive between the 15-second clock ticks.
+  const now = Math.max(clockTick, query.dataUpdatedAt / 1000);
   const data = query.data;
   const activeAccounts = (accounts.data ?? []).filter(
     (item) => item.mode === "enabled" && item.authorization === "ready",

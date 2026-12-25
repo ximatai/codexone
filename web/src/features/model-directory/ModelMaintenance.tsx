@@ -174,8 +174,22 @@ export function ModelMaintenance({
         .map((v) => v?.toLocaleString() ?? "未知")
         .join(" / "),
     ],
-    ["推理档位", m.reasoningEfforts.join(" / ") || "无"],
-    ["默认推理", m.defaultReasoningEffort ?? "自动"],
+    [
+      "推理档位",
+      m.configuredReasoningEfforts
+        ? "限定 · " + m.configuredReasoningEfforts.join(" / ")
+        : m.reasoningEfforts.length
+          ? "跟随模型 · " + m.reasoningEfforts.join(" / ")
+          : "无",
+    ],
+    [
+      "默认推理",
+      m.configuredDefaultReasoningEffort
+        ? "固定 · " + m.configuredDefaultReasoningEffort
+        : m.defaultReasoningEffort
+          ? "自动 · " + m.defaultReasoningEffort
+          : "自动",
+    ],
     [
       "输入 / 输出费率",
       [m.inputMicrosPerMillion, m.outputMicrosPerMillion]
@@ -536,6 +550,12 @@ export function ModelMaintenance({
               <Text size="xs" c="dimmed">
                 费率单位为美元／百万 Token。
               </Text>
+              {!before.configuredReasoningEfforts &&
+                after.configuredReasoningEfforts && (
+                  <Alert color="yellow">
+                    恢复后，普通请求必须显式指定推理档位，省略档位的请求会被拒绝。
+                  </Alert>
+                )}
               <Alert color="orange">
                 恢复该模型的完整资料、费率、启停状态、推理设置与账号范围。历史账单与其他模型保持原样。当前可选账号{" "}
                 {routeStatus(scopeOf(after), accounts, after.id, now).count}{" "}
