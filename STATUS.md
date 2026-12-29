@@ -8,6 +8,8 @@
 
 v1.26.84 支持在管理台在线启用图片模型配置，配置立即对新请求生效，并在热更新期间保持统一的图片并发上限和当前模型费率。升级前请排空请求、核验独立备份并保留原镜像摘要。
 
+v1.26.85 增加单订阅账号离线迁移 CLI。管理员可以导出加密迁移包，在另一台服务器通过交互式密码或受控 `--password-fd` 导入。导入使用目标 master key 重新封装凭证，默认拒绝覆盖和重复导入。见[升级指南](docs/guide/backup-upgrade.md)和[变更提案](docs/changes/account-migration/proposal.md)。
+
 v1.26.83 增加短时 debug 模式和隐身 Key。隐身 Key 默认不参与普通管理列表、统计、提醒和实时首页，debug 连接使用独立实时快照。请显式升级并同步宿主工具，升级前排空请求、核验独立备份并保留原镜像摘要。
 
 v1.26.82 改进多轮会话的账号粘性和正常重启后的偏好恢复，重构模型管理、发现与更新及历史对比。请同步本版宿主工具并显式升级，回退时使用新版工具清理两张交接表。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.82)、[发布验证](https://github.com/ximatai/codexone/actions/runs/51738627671)和[升级指南](docs/guide/backup-upgrade.md)。
