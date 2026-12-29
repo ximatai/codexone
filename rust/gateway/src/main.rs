@@ -66,7 +66,7 @@ fn main() -> ExitCode {
                 " | --reconcile-restored ABSOLUTE_BASELINE_JSON | --key-status",
                 " | --reencrypt-credentials ABSOLUTE_NEW_BUNDLE | --resume-reencryption",
                 " | --check-key-retirement ABSOLUTE_INVENTORY_JSON | --help]",
-                " | --account-export ABSOLUTE_PACKAGE ACCOUNT_ID | --account-import ABSOLUTE_PACKAGE]"
+                " | --account-export ABSOLUTE_PACKAGE ACCOUNT_ID [--password-fd FD] | --account-import ABSOLUTE_PACKAGE [--password-fd FD]]"
             ));
             return ExitCode::SUCCESS;
         }

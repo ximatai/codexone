@@ -40,7 +40,17 @@ docker compose exec gateway /usr/local/bin/codexone \
   --account-import /var/backups/codexone/account-migration.pkg
 ```
 
-不要对正常运行并持有数据库锁的网关执行迁移命令。不要加 `-T`，命令需要保留 TTY 才能从 `/dev/tty` 读取隐藏密码。迁移包只允许当前运维用户读取，文件权限应为 `0600`。确认目标端成功导入并完成核对后，删除源端和目标端的迁移包。
+不要对正常运行并持有数据库锁的网关执行迁移命令。默认命令需要保留 TTY 才能从 `/dev/tty` 读取隐藏密码。需要由 SSH Agent 代操作时，可以把密码通过受控文件描述符传入，密码不会出现在参数、环境变量或日志中。
+
+```sh
+# Docker 场景把密码文件重定向到容器 stdin，容器内使用 FD 0
+# -T 表示非交互模式，密码不会进入命令参数或环境变量
+docker compose exec -T gateway /usr/local/bin/codexone \
+  --account-import /secure/account-migration.pkg --password-fd 0 \
+  < /secure/migration-password
+```
+
+直接运行二进制时，也可以把受控文件描述符传给命令，例如 `codexone --account-import /secure/account-migration.pkg --password-fd 3 3</secure/migration-password`。`--password-fd` 只接受 0 到 1024 的文件描述符，输入只读取一行且不会回显。迁移包只允许当前运维用户读取，文件权限应为 `0600`。确认目标端成功导入并完成核对后，删除源端和目标端的迁移包及密码临时文件。
 
 ## 用安装工具切换同库兼容镜像
 

@@ -65,8 +65,9 @@ pub(crate) fn export(
     account: &str,
     destination: &Path,
     protection: &AccountCredentialCipher,
+    password_fd: Option<i32>,
 ) -> Result<Summary> {
-    let password = read_password("Migration password: ")?;
+    let password = read_password("Migration password: ", password_fd)?;
     export_with_password(database, account, destination, protection, &password)
 }
 
@@ -146,8 +147,9 @@ pub(crate) fn import(
     database: &Path,
     source: &Path,
     protection: &AccountCredentialCipher,
+    password_fd: Option<i32>,
 ) -> Result<Summary> {
-    let password = read_password("Migration password: ")?;
+    let password = read_password("Migration password: ", password_fd)?;
     import_with_password(database, source, protection, &password, true)
 }
 
@@ -309,7 +311,18 @@ fn metadata_aad(package: &Package) -> Result<Vec<u8>> {
     ))
     .map_err(|_| Error::Invalid)
 }
-fn read_password(prompt: &str) -> Result<Zeroizing<Vec<u8>>> {
+fn read_password(prompt: &str, password_fd: Option<i32>) -> Result<Zeroizing<Vec<u8>>> {
+    if let Some(fd) = password_fd {
+        let path = format!("/proc/self/fd/{fd}");
+        let file = OpenOptions::new().read(true).open(path)?;
+        let mut value = String::new();
+        io::BufReader::new(file).read_line(&mut value)?;
+        let value = value.trim_end_matches(['\r', '\n']).as_bytes().to_vec();
+        if value.is_empty() || value.len() > 1024 {
+            return Err(Error::Invalid);
+        }
+        return Ok(Zeroizing::new(value));
+    }
     eprint!("{prompt}");
     io::stderr().flush().map_err(|_| Error::Storage)?;
     let tty = OpenOptions::new()

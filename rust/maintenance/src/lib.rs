@@ -79,8 +79,15 @@ pub enum Command {
     Reencrypt(PathBuf),
     ResumeReencryption,
     CheckKeyRetirement(PathBuf),
-    AccountExport { package: PathBuf, account: String },
-    AccountImport(PathBuf),
+    AccountExport {
+        package: PathBuf,
+        account: String,
+        password_fd: Option<i32>,
+    },
+    AccountImport {
+        package: PathBuf,
+        password_fd: Option<i32>,
+    },
 }
 
 impl Command {
@@ -95,6 +102,21 @@ impl Command {
                 Some(Self::AccountExport {
                     package: PathBuf::from(package),
                     account: account.clone(),
+                    password_fd: None,
+                })
+            }
+            [flag, package, account, fd_flag, fd]
+                if flag == "--account-export"
+                    && fd_flag == "--password-fd"
+                    && Path::new(package).is_absolute()
+                    && !package.contains('\0')
+                    && is_safe_account_id(account)
+                    && is_password_fd(fd) =>
+            {
+                Some(Self::AccountExport {
+                    package: PathBuf::from(package),
+                    account: account.clone(),
+                    password_fd: fd.parse().ok(),
                 })
             }
             [flag, package]
@@ -102,7 +124,22 @@ impl Command {
                     && Path::new(package).is_absolute()
                     && !package.contains('\0') =>
             {
-                Some(Self::AccountImport(PathBuf::from(package)))
+                Some(Self::AccountImport {
+                    package: PathBuf::from(package),
+                    password_fd: None,
+                })
+            }
+            [flag, package, fd_flag, fd]
+                if flag == "--account-import"
+                    && fd_flag == "--password-fd"
+                    && Path::new(package).is_absolute()
+                    && !package.contains('\0')
+                    && is_password_fd(fd) =>
+            {
+                Some(Self::AccountImport {
+                    package: PathBuf::from(package),
+                    password_fd: fd.parse().ok(),
+                })
             }
             [flag] if flag == "--maintenance-status" => Some(Self::Status),
             [flag] if flag == "--key-status" => Some(Self::KeyStatus),
@@ -167,14 +204,34 @@ impl Command {
             Self::CheckKeyRetirement(path) => {
                 serde_json::to_value(keys::check_retirement(database, key()?, &path)?)?
             }
-            Self::AccountExport { package, account } => serde_json::to_value(
-                account_migration::export(database, &account, &package, key()?)?,
-            )?,
-            Self::AccountImport(package) => {
-                serde_json::to_value(account_migration::import(database, &package, key()?)?)?
-            }
+            Self::AccountExport {
+                package,
+                account,
+                password_fd,
+            } => serde_json::to_value(account_migration::export(
+                database,
+                &account,
+                &package,
+                key()?,
+                password_fd,
+            )?)?,
+            Self::AccountImport {
+                package,
+                password_fd,
+            } => serde_json::to_value(account_migration::import(
+                database,
+                &package,
+                key()?,
+                password_fd,
+            )?)?,
         })
     }
+}
+
+fn is_password_fd(value: &str) -> bool {
+    value
+        .parse::<i32>()
+        .is_ok_and(|fd| (0..=1024).contains(&fd))
 }
 
 fn is_safe_account_id(value: &str) -> bool {
@@ -245,4 +302,49 @@ fn require_complete_reencryption(db: &Connection) -> Result<()> {
         return Err(DatabaseError::IncompleteReencryption.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::Command;
+
+    #[test]
+    fn account_migration_accepts_a_bounded_password_fd() {
+        let export = Command::parse(&[
+            "--account-export".into(),
+            "/tmp/account.pkg".into(),
+            "account-a".into(),
+            "--password-fd".into(),
+            "3".into(),
+        ]);
+        assert!(matches!(
+            export,
+            Some(Command::AccountExport {
+                password_fd: Some(3),
+                ..
+            })
+        ));
+        let import = Command::parse(&[
+            "--account-import".into(),
+            "/tmp/account.pkg".into(),
+            "--password-fd".into(),
+            "3".into(),
+        ]);
+        assert!(matches!(
+            import,
+            Some(Command::AccountImport {
+                password_fd: Some(3),
+                ..
+            })
+        ));
+        assert!(
+            Command::parse(&[
+                "--account-import".into(),
+                "/tmp/account.pkg".into(),
+                "--password-fd".into(),
+                "2048".into(),
+            ])
+            .is_none()
+        );
+    }
 }
