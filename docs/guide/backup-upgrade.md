@@ -30,6 +30,16 @@ python3 codexone-ctl.py check --image "$image"
 python3 codexone-ctl.py upgrade --image "$image"
 ```
 
+账号池的上游传输可通过同一维护锁安全切换。该操作会排空请求、创建独立备份、原子更新 `secrets/pool.json`、重启并验证网关；失败时恢复原配置。
+
+```bash
+python3 codexone-ctl.py transport --upstream-transport websocket
+# 或切回 HTTP
+python3 codexone-ctl.py transport --upstream-transport http
+```
+
+传输方式是账号池级别设置。切换为 WebSocket 前须确认反向代理和出站代理都允许 WebSocket 升级。
+
 - `check` 核对唯一安装标识、卷名、运行镜像、平台、构建信息、启动时间对应的容器和健康状态。指定已核验的 GHCR digest 时会拉取目标镜像并用无网络的临时容器读取版本与结构，也可使用已在本机的 `sha256:…` 镜像 ID。普通标签和 `latest` 不可用。此步骤不切换服务。
 - `upgrade` 仅接受更高版本，包含同一版本的候选版到正式版。工具独占本次维护，发起本地暂停，等待在途归零再停机。v1.26.64 等旧版还没有排空接口，必须在反代和所有直连入口停止新流量，确认在途全部结束后，改用 `python3 codexone-ctl.py upgrade --image "$image" --traffic-stopped`。验收通过后才重新开放入口。该参数不能跳过新版排空。
 - `backup` 单独执行排空、停机、完整离线备份与校验，然后重新启动原镜像。每次切换也会自动执行备份和校验，在备份卷中生成独立的 `upgrade-…` 目录，输出可用于异地归档的 bundle 路径。离线副本的轮换需要单独启用下述宿主任务。

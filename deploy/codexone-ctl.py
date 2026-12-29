@@ -270,6 +270,72 @@ class Installation:
                 except FileNotFoundError:
                     pass
 
+    def transport_file(self):
+        path = self.root / 'secrets' / 'pool.json'
+        uid, gid = (int(value) for value in self.gateway_user.split(':', 1))
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and not info.st_mode & 0o077 and info.st_uid == uid,
+                '账号池配置权限或所有者异常。')
+        raw = path.read_bytes()
+        require(len(raw) <= 65536, '账号池配置超过允许的大小。')
+        try:
+            data = json.loads(raw.decode())
+        except (UnicodeDecodeError, ValueError):
+            raise Refused('账号池配置不是有效 JSON。') from None
+        require(isinstance(data, dict), '账号池配置格式无效。')
+        return path, uid, gid, raw, data
+
+    def write_transport_file(self, path, uid, gid, raw):
+        with tempfile.NamedTemporaryFile(dir=str(path.parent), delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                if os.geteuid() == 0:
+                    os.fchown(output.fileno(), uid, gid)
+                os.fchmod(output.fileno(), 0o600)
+                output.write(raw)
+                output.flush()
+                os.fsync(output.fileno())
+                os.replace(temporary, path)
+                directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            finally:
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
+
+    def change_transport(self, args, current, cid, started):
+        path, uid, gid, original, config = self.transport_file()
+        previous = config.get('upstreamTransport', 'http')
+        require(previous in ('http', 'websocket'), '账号池传输配置无效。')
+        if previous == args.upstream_transport:
+            print('上游传输已经是', previous)
+            return
+        if not self.stop(cid, current, started, args):
+            return
+        try:
+            bundle = self.snapshot()
+            backup = path.with_name(path.name + '.before-transport-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+                                    + '-' + secrets.token_hex(5))
+            self.write_transport_file(backup, uid, gid, original)
+            config['upstreamTransport'] = args.upstream_transport
+            updated = (json.dumps(config, ensure_ascii=False, indent=2) + '\n').encode()
+            require(len(updated) <= 65536, '更新后的账号池配置超过允许的大小。')
+            self.write_transport_file(path, uid, gid, updated)
+            self.start(current, args.timeout)
+        except Refused:
+            try:
+                self.write_transport_file(path, uid, gid, original)
+                self.start(current, args.timeout)
+            except Refused:
+                raise Refused('传输切换失败且原网关未能自动恢复，请保留现场核对。') from None
+            raise Refused('传输切换失败，已恢复原配置和网关。') from None
+        print('上游传输切换完成', previous, '->', args.upstream_transport, '备份', bundle)
+
     def unchanged(self):
         require(private_file(self.root / '.env', self.owner.st_uid) == self.env,
                 '维护期间安装清单发生变化。请在本机核对。')
@@ -617,6 +683,9 @@ class Installation:
         except Failed:
             raise Refused('当前网关未就绪，请先核对健康检查、账号及已有暂停状态。') from None
         print('当前网关就绪', current.version, current.revision, 'schema', current.schema)
+        if args.action == 'transport':
+            self.change_transport(args, current, cid, started)
+            return
         target = self.target(current, args)
         self.compatible_routes(target, current, cid)
         if args.action in ('check', 'check-latest') or (latest and target is None):
@@ -667,16 +736,20 @@ class Installation:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('action', choices=['check', 'check-latest', 'backup', 'upgrade', 'upgrade-latest',
-                                           'auto-upgrade', 'rollback'])
+                                           'auto-upgrade', 'rollback', 'transport'])
     parser.add_argument('--image', help='Verified immutable release digest or local image ID')
     parser.add_argument('--timeout', default=120, type=int, help='Drain and startup budgets in seconds')
     parser.add_argument('--traffic-stopped', action='store_true',
                         help='Legacy gateway only. Confirm ingress is isolated and all requests have finished.')
+    parser.add_argument('--upstream-transport', choices=['http', 'websocket'],
+                        help='Target upstream transport for the transport action.')
     args = parser.parse_args()
     if (not 1 <= args.timeout <= 3600 or (args.action == 'upgrade' and not args.image)
             or (args.image and args.action not in ('check', 'upgrade'))
+            or (args.action == 'transport' and not args.upstream_transport)
+            or (args.upstream_transport and args.action != 'transport')
             or (args.traffic_stopped and args.action not in ('upgrade', 'backup', 'rollback'))):
-        parser.error('Specify --image for upgrade only or a preflight check, and a timeout of 1..3600.')
+        parser.error('Specify --image for upgrade, --upstream-transport for transport, or a preflight check.')
     os.umask(0o077)
     try:
         with installation(Path(__file__).resolve().parent) as gateway:
