@@ -1,5 +1,6 @@
 //! Swift-compatible snapshot, scheduling, and offline master-key maintenance.
 
+mod account_migration;
 mod files;
 mod keys;
 mod managed_keys;
@@ -78,11 +79,31 @@ pub enum Command {
     Reencrypt(PathBuf),
     ResumeReencryption,
     CheckKeyRetirement(PathBuf),
+    AccountExport { package: PathBuf, account: String },
+    AccountImport(PathBuf),
 }
 
 impl Command {
     pub fn parse(arguments: &[String]) -> Option<Self> {
         match arguments {
+            [flag, package, account]
+                if flag == "--account-export"
+                    && Path::new(package).is_absolute()
+                    && !package.contains('\0')
+                    && is_safe_account_id(account) =>
+            {
+                Some(Self::AccountExport {
+                    package: PathBuf::from(package),
+                    account: account.clone(),
+                })
+            }
+            [flag, package]
+                if flag == "--account-import"
+                    && Path::new(package).is_absolute()
+                    && !package.contains('\0') =>
+            {
+                Some(Self::AccountImport(PathBuf::from(package)))
+            }
             [flag] if flag == "--maintenance-status" => Some(Self::Status),
             [flag] if flag == "--key-status" => Some(Self::KeyStatus),
             [flag] if flag == "--resume-reencryption" => Some(Self::ResumeReencryption),
@@ -146,8 +167,18 @@ impl Command {
             Self::CheckKeyRetirement(path) => {
                 serde_json::to_value(keys::check_retirement(database, key()?, &path)?)?
             }
+            Self::AccountExport { package, account } => serde_json::to_value(
+                account_migration::export(database, &account, &package, key()?)?,
+            )?,
+            Self::AccountImport(package) => {
+                serde_json::to_value(account_migration::import(database, &package, key()?)?)?
+            }
         })
     }
+}
+
+fn is_safe_account_id(value: &str) -> bool {
+    (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic() && b != b'\0')
 }
 
 const MAX_EPOCH: i64 = 1_000_000_000_000;

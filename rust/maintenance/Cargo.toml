@@ -8,14 +8,18 @@ publish = false
 backup-test-support = []
 
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
 codexone-storage = { path = "../storage" }
 hex = "0.4"
 libc = "0.2"
+pbkdf2 = "0.12"
 rusqlite = { version = "0.43", features = ["backup", "bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

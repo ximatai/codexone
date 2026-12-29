@@ -78,6 +78,17 @@ impl AccountCredential {
     pub fn expires_at_unix_seconds(&self) -> i64 {
         self.0.expires_at_unix_seconds
     }
+
+    /// Serialize the ephemeral credential for an authenticated offline migration.
+    /// Callers must keep the returned bytes in protected memory and never log them.
+    pub fn migration_bytes(&self) -> Result<Vec<u8>, CredentialError> {
+        serde_json::to_vec(&self.0).map_err(|_| CredentialError)
+    }
+
+    /// Reconstruct a credential from an authenticated offline migration payload.
+    pub fn from_migration_bytes(bytes: &[u8]) -> Result<Self, CredentialError> {
+        Self::from_payload(serde_json::from_slice(bytes).map_err(|_| CredentialError)?)
+    }
 }
 
 impl fmt::Debug for AccountCredential {
