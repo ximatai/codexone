@@ -1,5 +1,6 @@
 use std::fs::OpenOptions;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -84,17 +85,7 @@ pub(crate) fn export(
     let key = derive_key(&password, &salt);
     let cipher = Aes256Gcm::new((&*key).into());
     let mut plaintext = Zeroizing::new(credential.migration_bytes()?);
-    let aad = format!(
-        "codexone.account-migration.v1|{}|{}|{}",
-        row.0, row.1, row.3
-    );
-    let tag = cipher
-        .encrypt_in_place_detached(Nonce::from_slice(&nonce), aad.as_bytes(), &mut plaintext)
-        .map_err(|_| Error::Credential)?;
-    let mut combined = Vec::with_capacity(plaintext.len() + tag.len());
-    combined.extend_from_slice(&plaintext);
-    combined.extend_from_slice(&tag);
-    let package = Package {
+    let mut package = Package {
         format: FORMAT,
         account_id: row.0.clone(),
         namespace: row.1.clone(),
@@ -108,8 +99,16 @@ pub(crate) fn export(
         replay_id: hex::encode(random_id()),
         salt: STANDARD.encode(salt),
         nonce: STANDARD.encode(nonce),
-        ciphertext: STANDARD.encode(combined),
+        ciphertext: String::new(),
     };
+    let aad = metadata_aad(&package)?;
+    let tag = cipher
+        .encrypt_in_place_detached(Nonce::from_slice(&nonce), &aad, &mut plaintext)
+        .map_err(|_| Error::Credential)?;
+    let mut combined = Vec::with_capacity(plaintext.len() + tag.len());
+    combined.extend_from_slice(&plaintext);
+    combined.extend_from_slice(&tag);
+    package.ciphertext = STANDARD.encode(combined);
     let encoded = serde_json::to_vec(&package)?;
     if encoded.len() > MAX_PACKAGE {
         return Err(Error::Capacity);
@@ -135,13 +134,19 @@ pub(crate) fn import(
     source: &Path,
     protection: &AccountCredentialCipher,
 ) -> Result<Summary> {
-    let metadata = source.metadata()?;
-    if metadata.mode() & 0o077 != 0 {
+    let metadata = source.symlink_metadata()?;
+    if !metadata.file_type().is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+        || metadata.size() > MAX_PACKAGE as u64
+    {
         return Err(Error::Invalid);
     }
     let mut data = Vec::new();
     OpenOptions::new()
         .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(source)?
         .take((MAX_PACKAGE + 1) as u64)
         .read_to_end(&mut data)?;
@@ -154,7 +159,7 @@ pub(crate) fn import(
         || package.issued_at > current
         || package.expires_at < current
         || package.expires_at - package.issued_at > TTL
-        || package.replay_id.len() != 32
+        || !valid_replay_id(&package.replay_id)
     {
         return Err(Error::Invalid);
     }
@@ -170,14 +175,11 @@ pub(crate) fn import(
         return Err(Error::Invalid);
     }
     let tag = combined.split_off(combined.len() - 16);
-    let aad = format!(
-        "codexone.account-migration.v1|{}|{}|{}",
-        package.account_id, package.namespace, package.credential_version
-    );
+    let aad = metadata_aad(&package)?;
     cipher
         .decrypt_in_place_detached(
             Nonce::from_slice(&nonce),
-            aad.as_bytes(),
+            &aad,
             &mut combined,
             Tag::from_slice(&tag),
         )
@@ -262,16 +264,65 @@ fn decode_fixed<const N: usize>(value: &str) -> Result<[u8; N]> {
     let bytes = STANDARD.decode(value).map_err(|_| Error::Invalid)?;
     bytes.try_into().map_err(|_| Error::Invalid)
 }
+fn valid_replay_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+fn metadata_aad(package: &Package) -> Result<Vec<u8>> {
+    serde_json::to_vec(&(
+        "codexone.account-migration.v1",
+        package.format,
+        &package.account_id,
+        &package.namespace,
+        package.revision,
+        package.credential_version,
+        &package.mode,
+        &package.authorization,
+        package.created_at_epoch,
+        package.issued_at,
+        package.expires_at,
+        &package.replay_id,
+        &package.salt,
+        &package.nonce,
+    ))
+    .map_err(|_| Error::Invalid)
+}
 fn read_password(prompt: &str) -> Result<Zeroizing<Vec<u8>>> {
     eprint!("{prompt}");
     io::stderr().flush().map_err(|_| Error::Storage)?;
+    let tty = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open("/dev/tty")?;
+    let fd = tty.as_raw_fd();
+    let mut original = unsafe { std::mem::zeroed::<libc::termios>() };
+    if unsafe { libc::tcgetattr(fd, &mut original) } != 0 {
+        return Err(Error::Storage);
+    }
+    let mut hidden = original;
+    hidden.c_lflag &= !libc::ECHO;
+    if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &hidden) } != 0 {
+        return Err(Error::Storage);
+    }
+    let _restore = TtyEchoGuard { fd, original };
     let mut value = String::new();
-    io::stdin().read_line(&mut value)?;
+    io::BufReader::new(tty).read_line(&mut value)?;
+    eprintln!();
     let value = value.trim_end_matches(['\r', '\n']).as_bytes().to_vec();
     if value.is_empty() || value.len() > 1024 {
         return Err(Error::Invalid);
     }
     Ok(Zeroizing::new(value))
+}
+
+struct TtyEchoGuard {
+    fd: i32,
+    original: libc::termios,
+}
+impl Drop for TtyEchoGuard {
+    fn drop(&mut self) {
+        unsafe { libc::tcsetattr(self.fd, libc::TCSAFLUSH, &self.original) };
+    }
 }
 
 fn confirm(prompt: &str) -> Result<bool> {
@@ -280,4 +331,67 @@ fn confirm(prompt: &str) -> Result<bool> {
     let mut value = String::new();
     io::stdin().read_line(&mut value)?;
     Ok(value.trim() == "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package() -> Package {
+        Package {
+            format: FORMAT,
+            account_id: "synthetic-account".into(),
+            namespace: "synthetic-namespace".into(),
+            revision: 3,
+            credential_version: 1,
+            mode: "enabled".into(),
+            authorization: "ready".into(),
+            created_at_epoch: 1_700_000_000,
+            issued_at: 1_700_000_100,
+            expires_at: 1_700_086_500,
+            replay_id: "0123456789abcdef0123456789abcdef".into(),
+            salt: STANDARD.encode([7u8; 16]),
+            nonce: STANDARD.encode([8u8; 12]),
+            ciphertext: String::new(),
+        }
+    }
+
+    #[test]
+    fn replay_id_requires_exact_hex_bytes() {
+        assert!(valid_replay_id("0123456789abcdef0123456789abcdef"));
+        assert!(!valid_replay_id("0123456789abcdef"));
+        assert!(!valid_replay_id("0123456789abcdef0123456789abcdegf"));
+    }
+
+    #[test]
+    fn authenticated_metadata_rejects_mutation_and_wrong_password() {
+        let package = package();
+        let aad = metadata_aad(&package).unwrap();
+        let key = derive_key(b"synthetic-password", &[7u8; 16]);
+        let cipher = Aes256Gcm::new((&*key).into());
+        let mut body = b"synthetic credential payload".to_vec();
+        let tag = cipher
+            .encrypt_in_place_detached(Nonce::from_slice(&[8u8; 12]), &aad, &mut body)
+            .unwrap();
+        let mut changed = package;
+        changed.mode = "disabled".into();
+        let changed_aad = metadata_aad(&changed).unwrap();
+        assert!(
+            cipher
+                .decrypt_in_place_detached(
+                    Nonce::from_slice(&[8u8; 12]),
+                    &changed_aad,
+                    &mut body,
+                    &tag
+                )
+                .is_err()
+        );
+        let wrong = derive_key(b"wrong-password", &[7u8; 16]);
+        let wrong_cipher = Aes256Gcm::new((&*wrong).into());
+        assert!(
+            wrong_cipher
+                .decrypt_in_place_detached(Nonce::from_slice(&[8u8; 12]), &aad, &mut body, &tag)
+                .is_err()
+        );
+    }
 }
