@@ -78,8 +78,8 @@ export function ImageCapabilityWizard({
       <Stack gap="md">
         <Alert color="violet" icon={<IconPhoto size={16} />}>
           已从账号发现 {models.map((model) => model.id).join("、")} 的图片能力。
-          在线启用会把图片模型目录写入数据库并立即对新请求生效，不会自动给现有
-          Key 授权。
+          在线启用会把图片模型目录写入数据库并立即对新请求生效。未启用图片能力的
+          Key 不会自动授权，已选择全部图片模型的 Key 会跟随目录变化。
         </Alert>
         <TextInput
           label="图片模型 ID"

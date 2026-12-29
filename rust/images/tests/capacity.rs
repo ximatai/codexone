@@ -35,3 +35,18 @@ async fn capacity_timeout_and_waiter_cancellation_do_not_leak_slots() {
     drop(permit);
     assert!(pool.acquire(&CancellationToken::new()).await.is_ok());
 }
+
+#[tokio::test]
+async fn updating_limit_keeps_waiters_on_the_shared_pool() {
+    let pool = ImageCapacity::new(1).unwrap();
+    let held = pool.acquire(&CancellationToken::new()).await.unwrap();
+    let waiting_pool = pool.clone();
+    let waiter = tokio::spawn(async move { waiting_pool.acquire(&CancellationToken::new()).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!waiter.is_finished());
+
+    pool.set_limit(2).unwrap();
+    let admitted = waiter.await.unwrap().unwrap();
+    drop(admitted);
+    drop(held);
+}

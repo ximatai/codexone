@@ -47,8 +47,8 @@ export function ModelCatalog({
       {imageModels.length === 0 && imageCapableHosts.length > 0 && (
         <Alert color="violet" title="发现图片能力，但服务尚未配置图片模型">
           {imageCapableHosts.map((item) => item.id).join("、")}{" "}
-          已声明支持图片工具。确认图片模型、估算费率和并发上限后，可以在线写入服务状态。已有
-          Key 不会自动获得图片权限。
+          已声明支持图片工具。确认图片模型、估算费率和并发上限后，可以在线写入服务状态。
+          未启用图片能力的 Key 不会自动授权，已选择全部图片模型的 Key 会跟随目录变化。
           <Button
             size="xs"
             variant="light"

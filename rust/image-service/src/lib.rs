@@ -116,6 +116,19 @@ impl<'a> ImageService<'a> {
         config: &'a ResponsesConfiguration,
         upstream: HttpUpstream,
     ) -> Result<Self, ServiceError> {
+        Self::new_with_capacity(
+            config,
+            upstream,
+            ImageCapacity::new(config.image_concurrency.into())?,
+        )
+    }
+
+    pub fn new_with_capacity(
+        config: &'a ResponsesConfiguration,
+        upstream: HttpUpstream,
+        capacity: ImageCapacity,
+    ) -> Result<Self, ServiceError> {
+        capacity.set_limit(config.image_concurrency.into())?;
         let images = config.image_generation.as_ref();
         let render_rates: Vec<_> = images
             .into_iter()
@@ -141,7 +154,7 @@ impl<'a> ImageService<'a> {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             upstream,
-            capacity: ImageCapacity::new(config.image_concurrency.into())?,
+            capacity,
             budget: config.budget,
             default_model: images.map(|images| images.default_model.as_str()),
             model_ids: render_rates.iter().map(|(id, _)| *id).collect(),

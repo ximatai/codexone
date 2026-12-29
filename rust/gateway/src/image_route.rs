@@ -10,7 +10,7 @@ use codexone_http_upstream::HttpUpstream;
 use codexone_image_service::{
     ExchangeContext, ImageAdmission, ImageDispatch, ImageService, ServiceError, StaticImageTarget,
 };
-use codexone_images::{ImageError, ImageOutput, ImageRoute};
+use codexone_images::{ImageCapacity, ImageError, ImageOutput, ImageRoute};
 use codexone_responses::{JsonValue, ProtocolError};
 use futures_util::StreamExt;
 use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header};
@@ -42,6 +42,7 @@ self_cell! {
 pub struct NativeImages {
     base_configuration: ResponsesConfiguration,
     upstream: HttpUpstream,
+    capacity: ImageCapacity,
     configured: Mutex<(i64, Arc<ConfiguredImages>)>,
     base: Uri,
     account_headers: HeaderMap,
@@ -67,13 +68,16 @@ impl NativeImages {
         if let Some(authorization) = authorization {
             account_headers.insert(header::AUTHORIZATION, authorization.clone());
         }
+        let capacity =
+            ImageCapacity::new(configuration.image_concurrency.into()).map_err(|_| ())?;
         let configured = ConfiguredImages::try_new(configuration.clone(), |configuration| {
-            ImageService::new(configuration, upstream.clone())
+            ImageService::new_with_capacity(configuration, upstream.clone(), capacity.clone())
         })
         .map_err(|_| ())?;
         Ok(Self {
             base_configuration: configuration,
             upstream,
+            capacity,
             configured: Mutex::new((-1, Arc::new(configured))),
             base,
             account_headers,
@@ -93,6 +97,7 @@ impl NativeImages {
     fn live_configuration(&self) -> ResponsesConfiguration {
         let mut configuration = self.base_configuration.clone();
         if let Some(snapshot) = self.managed.as_deref().and_then(ManagedRoute::snapshot) {
+            configuration.models = snapshot.active.clone();
             configuration.image_generation = snapshot.image_generation.clone();
             configuration.image_concurrency = snapshot.image_concurrency;
         }
@@ -108,9 +113,12 @@ impl NativeImages {
         let mut configured = self.configured.lock().map_err(|_| ())?;
         if configured.0 != revision {
             let configuration = self.live_configuration();
+            self.capacity
+                .set_limit(configuration.image_concurrency.into())
+                .map_err(|_| ())?;
             let upstream = self.upstream.clone();
             let replacement = ConfiguredImages::try_new(configuration, |configuration| {
-                ImageService::new(configuration, upstream)
+                ImageService::new_with_capacity(configuration, upstream, self.capacity.clone())
             })
             .map_err(|_| ())?;
             *configured = (revision, Arc::new(replacement));
