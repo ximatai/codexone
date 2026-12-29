@@ -18,6 +18,9 @@ use crate::{Error, Result, audit, now};
 
 const FORMAT: i64 = 1;
 const TTL: i64 = 24 * 60 * 60;
+// Offline administrator migrations favor a deliberately expensive password
+// derivation because packages are created infrequently and never in a request
+// path. This keeps one-time passwords costly to guess without another service.
 const KDF_ROUNDS: u32 = 600_000;
 const MAX_PACKAGE: usize = 128 * 1024;
 
