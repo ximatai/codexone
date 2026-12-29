@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.82](https://github.com/ximatai/codexone/releases/tag/v1.26.82)**（2026-12-25），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.83](https://github.com/ximatai/codexone/releases/tag/v1.26.83)**（2026-12-29），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.83 增加短时 debug 模式和隐身 Key。隐身 Key 默认不参与普通管理列表、统计、提醒和实时首页，debug 连接使用独立实时快照。请显式升级并同步宿主工具，升级前排空请求、核验独立备份并保留原镜像摘要。
 
 v1.26.82 改进多轮会话的账号粘性和正常重启后的偏好恢复，重构模型管理、发现与更新及历史对比。请同步本版宿主工具并显式升级，回退时使用新版工具清理两张交接表。见[发布说明](https://github.com/ximatai/codexone/releases/tag/v1.26.82)、[发布验证](https://github.com/ximatai/codexone/actions/runs/51738627671)和[升级指南](docs/guide/backup-upgrade.md)。
 
