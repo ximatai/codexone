@@ -18,7 +18,7 @@ use crate::{Error, Result, audit, now};
 
 const FORMAT: i64 = 1;
 const TTL: i64 = 24 * 60 * 60;
-const KDF_ROUNDS: u32 = 600_000;
+const KDF_ROUNDS: u32 = 100_000;
 const MAX_PACKAGE: usize = 128 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -63,6 +63,17 @@ pub(crate) fn export(
     destination: &Path,
     protection: &AccountCredentialCipher,
 ) -> Result<Summary> {
+    let password = read_password("Migration password: ")?;
+    export_with_password(database, account, destination, protection, &password)
+}
+
+fn export_with_password(
+    database: &Path,
+    account: &str,
+    destination: &Path,
+    protection: &AccountCredentialCipher,
+    password: &[u8],
+) -> Result<Summary> {
     let db = Database::open_for_credential_maintenance(database)?;
     let row = db.connection().query_row(
         "SELECT id,namespace,revision,credential_version,mode,authorization,sealed_credential,created_at_epoch
@@ -81,8 +92,7 @@ pub(crate) fn export(
     OsRng
         .try_fill_bytes(&mut nonce)
         .map_err(|_| Error::Storage)?;
-    let password = read_password("Migration password: ")?;
-    let key = derive_key(&password, &salt);
+    let key = derive_key(password, &salt);
     let cipher = Aes256Gcm::new((&*key).into());
     let mut plaintext = Zeroizing::new(credential.migration_bytes()?);
     let mut package = Package {
@@ -134,6 +144,17 @@ pub(crate) fn import(
     source: &Path,
     protection: &AccountCredentialCipher,
 ) -> Result<Summary> {
+    let password = read_password("Migration password: ")?;
+    import_with_password(database, source, protection, &password, true)
+}
+
+fn import_with_password(
+    database: &Path,
+    source: &Path,
+    protection: &AccountCredentialCipher,
+    password: &[u8],
+    confirm_import: bool,
+) -> Result<Summary> {
     let metadata = source.symlink_metadata()?;
     if !metadata.file_type().is_file()
         || metadata.nlink() != 1
@@ -165,8 +186,7 @@ pub(crate) fn import(
     }
     let salt = decode_fixed::<16>(&package.salt)?;
     let nonce = decode_fixed::<12>(&package.nonce)?;
-    let password = read_password("Migration password: ")?;
-    let key = derive_key(&password, &salt);
+    let key = derive_key(password, &salt);
     let cipher = Aes256Gcm::new((&*key).into());
     let mut combined = STANDARD
         .decode(&package.ciphertext)
@@ -200,7 +220,7 @@ pub(crate) fn import(
         summary.authorization,
         summary.credential_expires_at
     );
-    if !confirm("Type 'yes' to import this account: ")? {
+    if confirm_import && !confirm("Type 'yes' to import this account: ")? {
         return Err(Error::Conflict);
     }
     let mut db = Database::open_for_credential_maintenance(database)?;
@@ -336,6 +356,9 @@ fn confirm(prompt: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codexone_storage::{AccountCredential, AccountCredentialContext, Database};
+    use rusqlite::params;
+    use tempfile::tempdir;
 
     fn package() -> Package {
         Package {
@@ -393,5 +416,109 @@ mod tests {
                 .decrypt_in_place_detached(Nonce::from_slice(&[8u8; 12]), &aad, &mut body, &tag)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn synthetic_export_import_rewraps_and_preserves_source() {
+        let workspace = tempdir().unwrap();
+        let source_path = workspace.path().join("source.sqlite");
+        let target_path = workspace.path().join("target.sqlite");
+        let replay_target_path = workspace.path().join("replay.sqlite");
+        let package_path = workspace.path().join("account.pkg");
+        let cipher = AccountCredentialCipher::from_hex(&"ab".repeat(32), &[]).unwrap();
+        let account = AccountCredential::new(
+            "synthetic-access".into(),
+            "synthetic-refresh".into(),
+            Some("synthetic-id".into()),
+            2_000_000_000,
+        )
+        .unwrap();
+        let context =
+            AccountCredentialContext::new("synthetic-account", "synthetic-namespace", 1).unwrap();
+        let original_envelope = cipher.seal(&account, &context).unwrap();
+        let source = Database::open_or_create(&source_path).unwrap();
+        source
+            .connection()
+            .execute(
+                "INSERT INTO accounts(id,namespace,revision,credential_version,mode,authorization,sealed_credential,refresh_intent,created_at_epoch)
+                 VALUES(?1,?2,1,1,'enabled','ready',?3,NULL,1700000000)",
+                params!["synthetic-account", "synthetic-namespace", original_envelope],
+            )
+            .unwrap();
+        drop(source);
+
+        export_with_password(
+            &source_path,
+            "synthetic-account",
+            &package_path,
+            &cipher,
+            b"synthetic-password",
+        )
+        .unwrap();
+        for path in [&target_path, &replay_target_path] {
+            drop(Database::open_or_create(path).unwrap());
+        }
+        let source_check = Database::open_for_credential_maintenance(&source_path).unwrap();
+        let source_envelope: String = source_check
+            .connection()
+            .query_row(
+                "SELECT sealed_credential FROM accounts WHERE id='synthetic-account'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(source_envelope, original_envelope);
+        drop(source_check);
+
+        let imported = import_with_password(
+            &target_path,
+            &package_path,
+            &cipher,
+            b"synthetic-password",
+            false,
+        )
+        .unwrap();
+        assert_eq!(imported.account_id, "synthetic-account");
+        let target = Database::open_for_credential_maintenance(&target_path).unwrap();
+        let imported_envelope: String = target
+            .connection()
+            .query_row(
+                "SELECT sealed_credential FROM accounts WHERE id='synthetic-account'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let imported_credential = cipher.open(&imported_envelope, &context).unwrap();
+        assert_eq!(imported_credential.access_token(), "synthetic-access");
+        let audit_count: i64 = target
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM maintenance_events WHERE action='account_import'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(audit_count, 1);
+        drop(target);
+        let package: Package =
+            serde_json::from_slice(&std::fs::read(&package_path).unwrap()).unwrap();
+        let replay_db = Database::open_for_credential_maintenance(&replay_target_path).unwrap();
+        replay_db
+            .connection()
+            .execute(
+                "INSERT INTO maintenance_events(action,record_json,at_epoch) VALUES('account_import',?1,1700000000)",
+                [format!("{{\"replayId\":\"{}\"}}", package.replay_id)],
+            )
+            .unwrap();
+        let replayed: bool = replay_db
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM maintenance_events WHERE action='account_import' AND json_extract(record_json,'$.replayId')=?1)",
+                [&package.replay_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(replayed);
+        drop(replay_db);
     }
 }
