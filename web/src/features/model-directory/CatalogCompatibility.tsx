@@ -182,9 +182,12 @@ export function CatalogCompatibility({
                   Fast {report.fastRequested ? "开启" : "关闭"}
                 </Text>
                 <Text size="sm" role="status">
-                  协议诊断 {report.protocol.clientVersion} · Responses HTTP{" "}
-                  {report.protocol.responses.http ? "✓" : "—"} / SSE{" "}
-                  {report.protocol.responses.sse ? "✓" : "—"} / WS{" "}
+                  协议诊断 {report.protocol.clientVersion} · 上游{" "}
+                  {report.protocol.upstreamTransport === "websocket"
+                    ? "WebSocket"
+                    : "HTTP"}{" "}
+                  · Responses HTTP {report.protocol.responses.http ? "✓" : "—"}{" "}
+                  / SSE {report.protocol.responses.sse ? "✓" : "—"} / WS{" "}
                   {report.protocol.responses.websocket ? "✓" : "—"} · 续接{" "}
                   {report.protocol.continuation.previousResponseId &&
                   report.protocol.continuation.incrementalTools

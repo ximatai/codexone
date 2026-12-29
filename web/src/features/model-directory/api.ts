@@ -208,6 +208,7 @@ const compatibility = z.discriminatedUnion("status", [
     ]),
     protocol: z.object({
       clientVersion: z.string().max(64),
+      upstreamTransport: z.enum(["http", "websocket"]),
       responses: z.object({
         http: z.boolean(),
         sse: z.boolean(),

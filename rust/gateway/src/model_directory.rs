@@ -445,10 +445,14 @@ impl Directory {
         });
         report["protocol"] = json!({
             "clientVersion": crate::headers::CODEX_VERSION,
+            "upstreamTransport": match self.config.upstream_transport {
+                UpstreamTransport::Http => "http",
+                UpstreamTransport::WebSocket => "websocket",
+            },
             "responses": {
                 "http": true,
                 "sse": true,
-                "websocket": true,
+                "websocket": self.config.upstream_transport == UpstreamTransport::WebSocket,
             },
             "continuation": {
                 "previousResponseId": true,
