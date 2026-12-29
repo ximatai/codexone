@@ -213,16 +213,35 @@ impl ManagementUsage {
     }
 
     pub fn activity_context(&self, storage: Value, now: i64) -> Context {
+        self.activity_context_with_visibility(storage, now, false)
+    }
+
+    pub fn activity_context_with_visibility(
+        &self,
+        storage: Value,
+        now: i64,
+        include_stealth: bool,
+    ) -> Context {
         Context {
             clients: self.clients.snapshot(),
             live_output_attempts: self.execution.live_output_attempts(now),
+            include_stealth,
             ..self.context(storage)
         }
     }
 
     pub fn attention_context(&self, storage: Value) -> Context {
+        self.attention_context_with_visibility(storage, false)
+    }
+
+    pub fn attention_context_with_visibility(
+        &self,
+        storage: Value,
+        include_stealth: bool,
+    ) -> Context {
         Context {
             protocol_extensions: (self.protocol_extensions)(),
+            include_stealth,
             ..self.context(storage)
         }
     }

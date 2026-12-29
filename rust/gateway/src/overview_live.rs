@@ -49,7 +49,19 @@ const MAX_CONTROL_FRAMES: u8 = 64;
 type Sections = BTreeMap<OverviewSource, OverviewSection>;
 type Stamps = BTreeMap<OverviewSource, OverviewStamp>;
 
+struct DebugFeed {
+    latest: watch::Sender<Option<Arc<Sections>>>,
+    epoch: Uuid,
+}
+
+#[derive(Default)]
+struct DebugGroup {
+    viewers: usize,
+    feed: Option<Arc<DebugFeed>>,
+}
+
 pub struct OverviewHub {
+    debug: watch::Sender<DebugGroup>,
     slots: Arc<Semaphore>,
     transitions: Notify,
     latest: watch::Sender<Option<Arc<Sections>>>,
@@ -59,6 +71,7 @@ pub struct OverviewHub {
 impl OverviewHub {
     pub fn new() -> Self {
         Self {
+            debug: watch::channel(DebugGroup::default()).0,
             slots: Arc::new(Semaphore::new(MAX_VIEWERS)),
             transitions: Notify::new(),
             latest: watch::channel(None).0,
@@ -70,11 +83,30 @@ impl OverviewHub {
         self.slots.available_permits() < MAX_VIEWERS
     }
 
-    fn join(self: &Arc<Self>) -> Option<Viewer> {
+    fn join(self: &Arc<Self>, debug: bool) -> Option<Viewer> {
         let permit = self.slots.clone().try_acquire_owned().ok()?;
+        let mut feed = None;
+        if debug {
+            self.debug.send_if_modified(|group| {
+                group.viewers += 1;
+                feed = Some(
+                    group
+                        .feed
+                        .get_or_insert_with(|| {
+                            Arc::new(DebugFeed {
+                                latest: watch::channel(None).0,
+                                epoch: Uuid::new_v4(),
+                            })
+                        })
+                        .clone(),
+                );
+                group.viewers == 1
+            });
+        }
         self.transitions.notify_one();
         Some(Viewer {
             hub: self.clone(),
+            feed,
             permit: Some(permit),
         })
     }
@@ -90,6 +122,7 @@ impl OverviewHub {
             return;
         };
         let mut state = OverviewState::new(unix_now());
+        let mut groups = self.debug.subscribe();
         loop {
             tokio::select! {
                 _ = stopping.cancelled() => return,
@@ -109,6 +142,7 @@ impl OverviewHub {
                 let mut last_aggregate = None;
                 let mut activity_due = None;
                 let mut dirty = false;
+                let mut debug = None;
                 loop {
                     let now = Instant::now();
                     let at = unix_now();
@@ -167,7 +201,8 @@ impl OverviewHub {
                         reports_due = now + Duration::from_secs(15);
                     }
                     if sample_storage {
-                        let storage = usage.storage_with_resources(storage.unwrap_or_default(), at);
+                        let storage =
+                            usage.storage_with_resources(storage.clone().unwrap_or_default(), at);
                         other.insert(OverviewSource::Storage, Ok(storage));
                         storage_due = now + Duration::from_secs(2);
                     }
@@ -184,6 +219,66 @@ impl OverviewHub {
                         }
                     });
 
+                    // A new group always starts from a full sample. Never reuse a
+                    // previous group's payload or interrupt an existing viewer on join.
+                    let feed = groups.borrow_and_update().feed.clone();
+                    if let Some(feed) = feed {
+                        let fresh = !matches!(&debug, Some((epoch, _)) if *epoch == feed.epoch);
+                        if fresh {
+                            debug = Some((feed.epoch, OverviewState::new(at)));
+                        }
+                        let (_, snapshot) = debug.as_mut().unwrap();
+                        let result = async {
+                            if fresh || sample_aggregate {
+                                let context = usage.activity_context_with_visibility(
+                                    storage.clone().unwrap_or_default(),
+                                    at,
+                                    true,
+                                );
+                                snapshot.update_usage(
+                                    at,
+                                    usage.usage.sample_overview(at, Arc::new(context)).await,
+                                )?;
+                            } else if sample_activity {
+                                let context =
+                                    usage.activity_context_with_visibility(Value::Null, at, true);
+                                let flight =
+                                    usage.usage.sample_activity(at, Arc::new(context)).await;
+                                snapshot.update(
+                                    at,
+                                    BTreeMap::from([(OverviewSource::InFlight, flight)]),
+                                )?;
+                            }
+                            if fresh || sample_reports {
+                                let context = usage.attention_context_with_visibility(
+                                    storage.unwrap_or_default(),
+                                    true,
+                                );
+                                let attention = usage.usage.attention(at, Arc::new(context)).await;
+                                snapshot.update(
+                                    at,
+                                    BTreeMap::from([(OverviewSource::Attention, attention)]),
+                                )?;
+                            }
+                            snapshot.share_public_sections(&state)
+                        }
+                        .await;
+                        if result.is_err() {
+                            feed.latest.send_replace(None);
+                            debug = None;
+                        } else {
+                            feed.latest.send_if_modified(|latest| {
+                                if latest.as_deref() == Some(snapshot.snapshot()) {
+                                    return false;
+                                }
+                                *latest = Some(Arc::new(snapshot.snapshot().clone()));
+                                true
+                            });
+                        }
+                    } else {
+                        debug = None;
+                    }
+
                     let mut next = storage_due.min(aggregate_due).min(reports_due);
                     if let Some(due) = activity_due {
                         next = next.min(due);
@@ -193,6 +288,7 @@ impl OverviewHub {
                     }
                     tokio::select! {
                         _ = time::sleep_until(next) => {}
+                        _ = groups.changed() => {}
                         changed = changed_clients(&mut data_clients), if activity_due.is_none() => {
                             if changed.is_err() { return; }
                             activity_due = Some(Instant::now() + EVENT_DELAY);
@@ -209,6 +305,10 @@ impl OverviewHub {
                 _ = stopping.cancelled() => return,
                 _ = self.wait_for_viewers(false) => {}
                 _ = sample => {
+                    self.latest.send_replace(None);
+                    if let Some(feed) = &groups.borrow().feed {
+                        feed.latest.send_replace(None);
+                    }
                     // Failed cache publication invalidates connected viewers. Wait
                     // for them to release their slots before restarting the sampler.
                     tokio::select! {
@@ -236,12 +336,32 @@ async fn changed_clients(
 }
 
 struct Viewer {
+    feed: Option<Arc<DebugFeed>>,
     hub: Arc<OverviewHub>,
     permit: Option<OwnedSemaphorePermit>,
 }
 
+impl Viewer {
+    fn subscribe(&self) -> (watch::Receiver<Option<Arc<Sections>>>, Uuid) {
+        match &self.feed {
+            Some(feed) => (feed.latest.subscribe(), feed.epoch),
+            None => (self.hub.latest.subscribe(), self.hub.epoch),
+        }
+    }
+}
+
 impl Drop for Viewer {
     fn drop(&mut self) {
+        if self.feed.is_some() {
+            self.hub.debug.send_if_modified(|group| {
+                group.viewers -= 1;
+                if group.viewers == 0 {
+                    group.feed = None;
+                    return true;
+                }
+                false
+            });
+        }
         drop(self.permit.take());
         self.hub.transitions.notify_one();
     }
@@ -299,7 +419,7 @@ pub fn upgrade(
     let accept = derive_accept_key(key.as_bytes());
     let session = router.overview_session(headers)?;
     let viewer = hub
-        .join()
+        .join(session.debug_deadline().is_some())
         .ok_or_else(|| Box::new(codexone_admin::overview_capacity()))?;
     let response = Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
@@ -339,7 +459,7 @@ impl PendingUpgrade {
                 _ => return,
             },
             _ = draining.cancelled() => return,
-            _ = session.revoked() => return,
+            _ = session_ended(&session) => return,
         };
         upgraded.store(true, Ordering::Relaxed);
         let config = WebSocketConfig::default()
@@ -351,11 +471,11 @@ impl PendingUpgrade {
         let mut socket =
             WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(config))
                 .await;
-        let mut samples = viewer.hub.latest.subscribe();
+        let (mut samples, epoch) = viewer.subscribe();
         if samples.borrow().is_some() {
             samples.mark_changed();
         }
-        let epoch = viewer.hub.epoch;
+
         let mut previous = None;
         let mut sequence = 1u64;
         let mut ping = time::interval_at(Instant::now() + PING_PERIOD, PING_PERIOD);
@@ -378,7 +498,7 @@ impl PendingUpgrade {
             tokio::select! {
                 biased;
                 _ = draining.cancelled() => break CloseCode::Away,
-                _ = session.revoked() => break CloseCode::Policy,
+                _ = session_ended(&session) => break CloseCode::Policy,
                 _ = pong_deadline(pong_due) => break CloseCode::Again,
                 _ = ping.tick() => {
                     let payload = Bytes::copy_from_slice(&sequence.to_be_bytes());
@@ -424,7 +544,7 @@ impl PendingUpgrade {
                             tokio::select! {
                                 biased;
                                 _ = draining.cancelled() => break CloseCode::Away,
-                                _ = session.revoked() => break CloseCode::Policy,
+                                _ = session_ended(&session) => break CloseCode::Policy,
                                 sent = time::timeout_at(write_deadline(), socket.flush()) => {
                                     if !matches!(sent, Ok(Ok(()))) { break CloseCode::Again; }
                                 }
@@ -481,8 +601,15 @@ where
     tokio::select! {
         biased;
         _ = draining.cancelled() => Err(CloseCode::Away),
-        _ = session.revoked() => Err(CloseCode::Policy),
+        _ = session_ended(session) => Err(CloseCode::Policy),
         result = time::timeout_at(deadline, writing) => result.unwrap_or(Err(CloseCode::Again)),
+    }
+}
+
+async fn session_ended(session: &OverviewSession) {
+    tokio::select! {
+        _ = session.revoked() => {}
+        _ = pong_deadline(session.debug_deadline().map(Instant::from_std)) => {}
     }
 }
 

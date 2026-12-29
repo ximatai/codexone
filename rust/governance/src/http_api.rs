@@ -255,12 +255,12 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
                     || admin.debug_enabled(request.headers())
             });
             let mut response = response(StatusCode::OK, &payload);
-            if let Some(cookie) = cookie {
-                response.headers_mut().insert(header::SET_COOKIE, cookie);
-            }
             response
                 .headers_mut()
                 .extend(authorized.into_parts().0.headers);
+            if let Some(cookie) = cookie {
+                response.headers_mut().append(header::SET_COOKIE, cookie);
+            }
             return Some(response);
         }
         let debug = admin.debug_enabled(request.headers());
@@ -325,23 +325,39 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
                 let body = body(
                     request,
                     &["principal", "models", "limits"],
-                    &["visionInput", "imageGeneration", "imageModels", "reasoningEfforts", "catalogRevision", "stealth"],
+                    &[
+                        "visionInput",
+                        "imageGeneration",
+                        "imageModels",
+                        "reasoningEfforts",
+                        "catalogRevision",
+                        "stealth",
+                    ],
                     true,
                 )?;
-                let stealth = body.get("stealth").and_then(JsonValue::as_bool).unwrap_or(false);
+                let stealth = body
+                    .get("stealth")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
                 if stealth && !debug {
                     return Err(Error::Unauthorized);
                 }
                 let (key, secret) = if stealth {
-                    self.governance.issue_stealth_key(
-                        string(&body, "principal")?, policy(&body)?, catalog_revision(&body)?,
-                    )
-                    .await?
+                    self.governance
+                        .issue_stealth_key(
+                            string(&body, "principal")?,
+                            policy(&body)?,
+                            catalog_revision(&body)?,
+                        )
+                        .await?
                 } else {
-                    self.governance.issue_key(
-                        string(&body, "principal")?, policy(&body)?, catalog_revision(&body)?,
-                    )
-                    .await?
+                    self.governance
+                        .issue_key(
+                            string(&body, "principal")?,
+                            policy(&body)?,
+                            catalog_revision(&body)?,
+                        )
+                        .await?
                 };
                 return Ok((
                     StatusCode::CREATED,
@@ -369,7 +385,9 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
                         .change_stealth_key(decoded(id)?, revision, change)
                         .await?
                 } else {
-                    self.governance.change_key(decoded(id)?, revision, change).await?
+                    self.governance
+                        .change_key(decoded(id)?, revision, change)
+                        .await?
                 };
                 json!({"key": key_metadata(&key)})
             }
