@@ -90,7 +90,9 @@ impl Application {
                 Ok(authorization) => authorization,
                 Err(rejection) => return *rejection,
             };
-            let mut response = usage.route(request).await;
+            let mut response = usage
+                .route(request, self.admin.debug_enabled(request.headers()))
+                .await;
             authorization.apply(&mut response);
             return response;
         }

@@ -18,13 +18,19 @@ pub(crate) fn options(
     db: &Connection,
     day: BusinessDay,
     defaults: &BTreeMap<String, String>,
+    include_stealth: bool,
 ) -> Result<Value> {
-    let keys = bounded(rows(db, "
+    let stealth_filter = if include_stealth {
+        ""
+    } else {
+        " AND COALESCE(json_extract(k.metadata_json,'$.stealth'),0)=0"
+    };
+    let keys = bounded(rows(db, &format!("
         SELECT ids.id,json_extract(k.metadata_json,'$.principal'),json_extract(k.metadata_json,'$.displayName'),
           json_extract(k.metadata_json,'$.archivedAtUnixSeconds') IS NOT NULL
         FROM (SELECT id FROM managed_keys UNION SELECT key_id FROM attempts UNION SELECT key_id FROM usage_daily
               UNION SELECT key_id FROM request_diagnostics) ids
-        LEFT JOIN managed_keys k ON k.id=ids.id ORDER BY ids.id LIMIT 257", &[], |row| {
+        LEFT JOIN managed_keys k ON k.id=ids.id WHERE 1=1{stealth_filter} ORDER BY ids.id LIMIT 257"), &[], |row| {
         let id: String = row.get(0)?;
         let details = json!({
             "id": id, "principal": row.get::<_, Option<String>>(1)?,
@@ -78,6 +84,9 @@ pub(crate) fn daily(
     // Archive keys are UTC midnight labels, not instants. Map the requested
     // business days to those labels before reading the indexed archive range.
     let mut archive = Predicate::default();
+    if !query.include_stealth {
+        archive.exclude_stealth("usage_daily.key_id");
+    }
     archive.bind("day_epoch>=?", query.start + offset);
     archive.bind("day_epoch<?", query.end + offset);
     if let Some(key) = &query.key {
@@ -173,8 +182,13 @@ pub(crate) fn in_flight(
     now: i64,
     limit: i64,
     first_events: &HashMap<String, bool>,
+    include_stealth: bool,
 ) -> Result<Value> {
-    let rows = rows(db, "
+    let stealth_filter = if include_stealth { "" } else { "
+          AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key
+              WHERE stealth_key.id=a.key_id
+                AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)" };
+    let rows = rows(db, &format!("
         SELECT a.id,a.key_id,COALESCE(json_extract(k.metadata_json,'$.principal'),
             CASE WHEN json_extract(a.admission_json,'$.mode')='priming' THEN a.principal END),
           json_extract(a.admission_json,'$.model'),COALESCE(json_extract(a.admission_json,'$.mode'),'generation'),
@@ -182,7 +196,8 @@ pub(crate) fn in_flight(
           json_extract(a.admission_json,'$.reasoningEffort'),json_extract(a.admission_json,'$.requestMetadataRecorded'),
           json_extract(a.admission_json,'$.serviceTier')
         FROM attempts a LEFT JOIN managed_keys k ON k.id=a.key_id LEFT JOIN accounts c ON c.id=a.identity
-        WHERE a.state='intent' ORDER BY a.created_at_epoch DESC,a.id DESC LIMIT ?", &[limit.into()], |row| {
+        WHERE a.state='intent'{stealth_filter}
+        ORDER BY a.created_at_epoch DESC,a.id DESC LIMIT ?"), &[limit.into()], |row| {
         let id: String = row.get(0)?;
         let start: Option<i64> = row.get(7)?;
         let mut record = json!({
@@ -219,11 +234,17 @@ pub(crate) fn key_token_usages(
     db: &Connection,
     start: i64,
     day: BusinessDay,
+    include_stealth: bool,
 ) -> Result<BTreeMap<String, Value>> {
     let end = start + DAY;
     let mapped_day = start + day.seconds();
     let covering_day = start.div_euclid(DAY) * DAY;
-    Ok(rows(db, "
+    let filter = if include_stealth {
+        ""
+    } else {
+        " AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key WHERE stealth_key.id=key_id AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)"
+    };
+    Ok(rows(db, &format!("
         SELECT key_id,COALESCE(SUM(input_count),0)+COALESCE(SUM(output_count),0),SUM(missing),
           SUM(input_count),SUM(output_count)
         FROM (
@@ -237,14 +258,14 @@ pub(crate) fn key_token_usages(
             CASE WHEN usage_json IS NULL OR json_extract(usage_json,'$.completeness')!='complete'
               OR (json_extract(usage_json,'$.nativeImages')=1 AND (json_extract(usage_json,'$.imageInputTokens') IS NULL
               OR json_extract(usage_json,'$.imageOutputTokens') IS NULL)) THEN 1 ELSE 0 END AS missing
-          FROM attempts WHERE created_at_epoch>=?1 AND created_at_epoch<?2
+          FROM attempts WHERE created_at_epoch>=?1 AND created_at_epoch<?2{filter}
           UNION ALL
           SELECT key_id,COALESCE(COALESCE(input_tokens,image_input_tokens)+COALESCE(svg_input_tokens,0),svg_input_tokens),
             COALESCE(COALESCE(output_tokens,image_output_tokens)+COALESCE(svg_output_tokens,0),svg_output_tokens),
             CASE WHEN completeness!='complete' OR usage_unknown=1 OR COALESCE(input_tokens,image_input_tokens) IS NULL
               OR COALESCE(output_tokens,image_output_tokens) IS NULL THEN 1 ELSE 0 END
-          FROM usage_daily WHERE day_epoch=?3 OR day_epoch=?4
-        ) GROUP BY key_id", &[start.into(), end.into(), mapped_day.into(), covering_day.into()], |row| {
+          FROM usage_daily WHERE (day_epoch=?3 OR day_epoch=?4){filter}
+        ) GROUP BY key_id"), &[start.into(), end.into(), mapped_day.into(), covering_day.into()], |row| {
         Ok((row.get(0)?, json!({"tokens": metric(row, 1)?, "incomplete": row.get::<_, i64>(2)? > 0,
             "breakdown": {"input": metric(row, 3)?, "output": metric(row, 4)?}})))
     })?.into_iter().collect())
@@ -255,12 +276,14 @@ pub(crate) fn keys(
     now: i64,
     day: BusinessDay,
     include_archived: bool,
+    include_stealth: bool,
 ) -> Result<Value> {
     let start = day.start(now);
     let end = start + DAY;
-    let token_usages = key_token_usages(db, start, day)?;
+    let token_usages = key_token_usages(db, start, day, include_stealth)?;
     // Aggregate the time range first. Joining every retained row to its key
     // before the date checks makes a one-day overview scale with all history.
+    let stealth_filter = if include_stealth { "" } else { " AND COALESCE(json_extract(k.metadata_json,'$.stealth'),0)=0" };
     let query = format!("
         WITH today AS (
           SELECT key_id,COUNT(*) admitted,
@@ -288,7 +311,7 @@ pub(crate) fn keys(
           json_extract(k.metadata_json,'$.revision'),COALESCE(json_extract(k.metadata_json,'$.fastMode'),0),
           EXISTS(SELECT 1 FROM attempts a WHERE a.key_id=k.id)
         FROM managed_keys k LEFT JOIN today t ON t.key_id=k.id
-        WHERE ?3 OR json_extract(k.metadata_json,'$.archivedAtUnixSeconds') IS NULL
+        WHERE (?3 OR json_extract(k.metadata_json,'$.archivedAtUnixSeconds') IS NULL){stealth_filter}
         ORDER BY k.id LIMIT 257");
     let usage = rows(
         db,

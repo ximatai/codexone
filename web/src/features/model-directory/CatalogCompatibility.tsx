@@ -181,6 +181,23 @@ export function CatalogCompatibility({
                   {versionSources[report.dataFallbackVersionSource]}） · Key
                   Fast {report.fastRequested ? "开启" : "关闭"}
                 </Text>
+                <Text size="sm" role="status">
+                  协议诊断 {report.protocol.clientVersion} · Responses HTTP{" "}
+                  {report.protocol.responses.http ? "✓" : "—"} / SSE{" "}
+                  {report.protocol.responses.sse ? "✓" : "—"} / WS{" "}
+                  {report.protocol.responses.websocket ? "✓" : "—"} · 续接{" "}
+                  {report.protocol.continuation.previousResponseId &&
+                  report.protocol.continuation.incrementalTools
+                    ? "✓"
+                    : "—"}{" "}
+                  · 压缩{" "}
+                  {report.protocol.compaction.streamingV2 &&
+                  report.protocol.compaction.compactEndpoint
+                    ? "✓"
+                    : "—"}{" "}
+                  · 预热{" "}
+                  {report.protocol.compaction.websocketPrewarm ? "✓" : "—"}
+                </Text>
                 <Text size="sm" c="dimmed">
                   档位更新指
                   configuration_update。账号可用性见下方，实际服务档位以请求记录为准。

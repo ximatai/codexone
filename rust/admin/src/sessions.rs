@@ -28,6 +28,9 @@ const LAN_COOKIE: &str = "codexone_admin";
 const ADMIN_USERNAME: &str = "admin";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CSRF_HEADER: &str = "x-codexone-csrf";
+const DEBUG_COOKIE: &str = "codexone_debug";
+const DEBUG_COMMAND: &str = "codexone-debug";
+const DEBUG_LIFETIME: Duration = Duration::from_secs(600);
 
 pub(crate) struct Sessions {
     digest: [u8; 32],
@@ -38,7 +41,20 @@ pub(crate) struct Sessions {
     entries: Mutex<HashMap<[u8; 32], Session>>,
 }
 
+struct DebugGrant {
+    digest: [u8; 32],
+    deadline: Instant,
+    revoked: CancellationToken,
+}
+
+impl Drop for DebugGrant {
+    fn drop(&mut self) {
+        self.revoked.cancel();
+    }
+}
+
 struct Session {
+    debug: Option<DebugGrant>,
     csrf: String,
     last_activity: Instant,
     absolute_deadline: Instant,
@@ -47,6 +63,13 @@ struct Session {
 }
 
 impl Session {
+    fn grant(&self, headers: &HeaderMap, now: Instant) -> Option<&DebugGrant> {
+        let token = cookie_value(headers, DEBUG_COOKIE)?;
+        self.debug
+            .as_ref()
+            .filter(|grant| now < grant.deadline && grant.digest == digest(token))
+    }
+
     fn valid_at(&self, now: Instant) -> bool {
         now < self.absolute_deadline && now.duration_since(self.last_activity) < IDLE_LIFETIME
     }
@@ -64,10 +87,15 @@ pub struct OverviewSession {
     owner: Arc<Sessions>,
     digest: [u8; 32],
     revoked: CancellationToken,
+    debug_deadline: Option<Instant>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl OverviewSession {
+    pub fn debug_deadline(&self) -> Option<Instant> {
+        self.debug_deadline
+    }
+
     pub async fn revoked(&self) {
         self.revoked.cancelled().await;
     }
@@ -83,6 +111,9 @@ impl OverviewSession {
         let now = Instant::now();
         entries.retain(|_, session| session.valid_at(now));
         let session = entries.get_mut(&self.digest)?;
+        if self.revoked.is_cancelled() || self.debug_deadline.is_some_and(|end| now >= end) {
+            return None;
+        }
         if renew_idle {
             session.last_activity = now;
         }
@@ -256,6 +287,7 @@ impl Sessions {
                 csrf: csrf.clone(),
                 last_activity: now,
                 absolute_deadline,
+                debug: None,
                 live_connections: Arc::new(Semaphore::new(2)),
                 revoked: CancellationToken::new(),
             },
@@ -300,10 +332,12 @@ impl Sessions {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Failure::OverviewCapacity)?;
+        let grant = session.grant(headers, now);
         Ok(OverviewSession {
             owner: self.clone(),
             digest,
-            revoked: session.revoked.clone(),
+            revoked: grant.map_or(&session.revoked, |g| &g.revoked).clone(),
+            debug_deadline: grant.map(|g| g.deadline),
             _permit: permit,
         })
     }
@@ -321,6 +355,63 @@ impl Sessions {
 
     pub(crate) fn revoke_all(&self) {
         self.entries.lock().expect("admin sessions").clear();
+    }
+
+    pub(crate) fn debug_enabled(&self, headers: &HeaderMap) -> bool {
+        let Ok(token) = self.browser_token(headers, false) else {
+            return false;
+        };
+        let entries = self.entries.lock().expect("admin sessions");
+        let now = Instant::now();
+        entries
+            .get(&digest(token))
+            .is_some_and(|s| s.valid_at(now) && s.grant(headers, now).is_some())
+    }
+
+    pub(crate) fn enable_debug(
+        &self,
+        headers: &HeaderMap,
+        command: &str,
+    ) -> Result<HeaderValue, Failure> {
+        self.set_debug(headers, Some(command))
+    }
+
+    pub(crate) fn disable_debug(&self, headers: &HeaderMap) -> Result<HeaderValue, Failure> {
+        self.set_debug(headers, None)
+    }
+
+    fn set_debug(
+        &self,
+        headers: &HeaderMap,
+        command: Option<&str>,
+    ) -> Result<HeaderValue, Failure> {
+        let owner = digest(self.browser_token(headers, true)?);
+        let mut entries = self.entries.lock().expect("admin sessions");
+        let now = Instant::now();
+        let session = entries
+            .get_mut(&owner)
+            .filter(|s| s.valid_at(now))
+            .ok_or(Failure::Credential)?;
+        Self::check_csrf(headers, session)?;
+        if let Some(command) = command {
+            if command != DEBUG_COMMAND {
+                return Err(Failure::Credential);
+            }
+            let value = nonce("db1_")?;
+            session.debug = Some(DebugGrant {
+                digest: digest(&value),
+                deadline: now + DEBUG_LIFETIME,
+                revoked: session.revoked.child_token(),
+            });
+            Ok(cookie_header(
+                DEBUG_COOKIE,
+                &value,
+                DEBUG_LIFETIME.as_secs(),
+            ))
+        } else {
+            session.debug = None;
+            Ok(cookie_header(DEBUG_COOKIE, "", 0))
+        }
     }
 
     fn check_csrf(headers: &HeaderMap, session: &Session) -> Result<(), Failure> {
@@ -393,6 +484,22 @@ fn single<'a>(mut headers: impl Iterator<Item = &'a HeaderValue>) -> Option<&'a 
     headers.next().is_none().then_some(first)
 }
 
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let cookie = single(headers.get_all(COOKIE).iter()).filter(|cookie| cookie.len() <= 4096)?;
+    let mut values = cookie.split(';').filter_map(|part| {
+        let (key, value) = part.trim_matches([' ', '\t']).split_once('=')?;
+        (key == name).then_some(value)
+    });
+    let value = values.next()?;
+    (values.next().is_none()
+        && value.len() == 47
+        && value.starts_with("db1_")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    .then_some(value)
+}
+
 fn digest(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
 }
@@ -432,6 +539,7 @@ mod tests {
     fn activity_slides_until_the_exact_idle_or_absolute_boundary() {
         let start = Instant::now();
         let mut session = Session {
+            debug: None,
             live_connections: Arc::new(Semaphore::new(2)),
             revoked: CancellationToken::new(),
             csrf: "synthetic-proof".into(),

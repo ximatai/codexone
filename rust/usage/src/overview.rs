@@ -45,9 +45,11 @@ impl Usage {
         self.reader
             .read(move |db| {
                 let flight = activity(db, now, day, &context);
-                let daily = daily_query(day, now, 7, None, None, None)
-                    .and_then(|query| summary::daily(db, &query, day, now, false));
-                let keys = summary::keys(db, now, day, false);
+                let daily = daily_query(day, now, 7, None, None, None).and_then(|mut query| {
+                    query.include_stealth = context.include_stealth;
+                    summary::daily(db, &query, day, now, false)
+                });
+                let keys = summary::keys(db, now, day, false, context.include_stealth);
                 let headroom = summary::headroom(db, now, day, &context);
                 Ok(BTreeMap::from([
                     (OverviewSource::InFlight, flight),
@@ -150,6 +152,22 @@ impl OverviewState {
         &self.sections
     }
 
+    /// Copy metadata as well as data. A stale shared section must stay stale.
+    pub fn share_public_sections(&mut self, ordinary: &Self) -> Result<()> {
+        for source in [
+            OverviewSource::System,
+            OverviewSource::Accounts,
+            OverviewSource::Storage,
+        ] {
+            self.sections
+                .insert(source, ordinary.sections[&source].clone());
+        }
+        if encoded_len(&self.sections)? > MAX_SECTIONS_BYTES {
+            return Err(Error::Capacity);
+        }
+        Ok(())
+    }
+
     pub fn update_usage(
         &mut self,
         now: i64,
@@ -221,7 +239,8 @@ fn activity(db: &Connection, now: i64, day: BusinessDay, context: &Context) -> R
     if context.clients.len() > 1024 {
         return Err(Error::Capacity);
     }
-    let mut document = summary::in_flight(db, now, 200, &context.first_events)?;
+    let mut document =
+        summary::in_flight(db, now, 200, &context.first_events, context.include_stealth)?;
     document["rows"]
         .as_array_mut()
         .expect("in-flight rows are an array")
@@ -233,10 +252,17 @@ fn activity(db: &Connection, now: i64, day: BusinessDay, context: &Context) -> R
     let mut days = Map::new();
     let mut recent = Vec::new();
     for start in (hour - 167 * 3600..=hour).step_by(3600) {
-        let mut rates: Vec<_> = samples(db, start, (start + 3600).min(now + 1), 256, None)?
-            .into_iter()
-            .map(|sample| sample.rate)
-            .collect();
+        let mut rates: Vec<_> = samples(
+            db,
+            start,
+            (start + 3600).min(now + 1),
+            256,
+            None,
+            context.include_stealth,
+        )?
+        .into_iter()
+        .map(|sample| sample.rate)
+        .collect();
         if let Some(value) = median(&mut rates) {
             hours.insert(
                 start.to_string(),
@@ -245,7 +271,14 @@ fn activity(db: &Connection, now: i64, day: BusinessDay, context: &Context) -> R
         }
     }
     for start in (today - 6 * DAY..=today).step_by(DAY as usize) {
-        let samples = samples(db, start, (start + DAY).min(now + 1), 4096, Some(now - 59))?;
+        let samples = samples(
+            db,
+            start,
+            (start + DAY).min(now + 1),
+            4096,
+            Some(now - 59),
+            context.include_stealth,
+        )?;
         recent.extend(
             samples
                 .iter()
@@ -268,15 +301,22 @@ fn activity(db: &Connection, now: i64, day: BusinessDay, context: &Context) -> R
     }
     document["recentlyFinished"] = json!([]);
     document["overflow"] = json!(context.activity_overflow);
-    let mut clients = context.clients.clone();
+    let mut clients = Vec::new();
     let mut names = db.prepare_cached(
-        "SELECT json_extract(metadata_json,'$.displayName') FROM managed_keys WHERE id=?",
+        "SELECT json_extract(metadata_json,'$.displayName'),COALESCE(json_extract(metadata_json,'$.stealth'),0)
+         FROM managed_keys WHERE id=?",
     )?;
-    for client in &mut clients {
-        client.display_name = names
-            .query_row([&client.key_id], |row| row.get(0))
+    for client in &context.clients {
+        let (name, hidden): (Option<String>, bool) = names
+            .query_row([&client.key_id], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?
-            .flatten();
+            .unwrap_or_default();
+        if hidden && !context.include_stealth {
+            continue;
+        }
+        let mut client = client.clone();
+        client.display_name = name;
+        clients.push(client);
     }
     document["clients"] = json!(clients);
     document["recentRequestOutputRateMedian"] = json!(median(&mut recent));
@@ -299,28 +339,34 @@ fn samples(
     end: i64,
     limit: i64,
     live_since: Option<i64>,
+    include_stealth: bool,
 ) -> Result<Vec<OutputSample>> {
     let mut statement = db.prepare_cached("
         SELECT output_rate_settled_at,output_rate,
             CASE WHEN output_rate_settled_at>=?4 THEN id END FROM attempts
         WHERE output_rate_settled_at>=?1 AND output_rate_settled_at<?2
+          AND (?5 OR NOT EXISTS (SELECT 1 FROM managed_keys k WHERE k.id=attempts.key_id
+              AND json_extract(k.metadata_json,'$.stealth')=1))
           AND CASE WHEN json_valid(usage_json) THEN COALESCE(json_extract(usage_json,'$.images'),0) ELSE 0 END=0
         ORDER BY output_rate_settled_at DESC,rowid DESC LIMIT ?3")?;
-    let rows = statement.query_map(params![start, end, limit, live_since], |row| {
-        let at: i64 = row.get(0)?;
-        let raw: Option<String> = row.get(1)?;
-        let rate = raw
-            .and_then(|raw| raw.parse::<f64>().ok())
-            .filter(|rate| rate.is_finite() && *rate >= 0.0);
-        rate.map(|rate| {
-            Ok(OutputSample {
-                attempt: row.get(2)?,
-                settled_at: at,
-                rate,
+    let rows = statement.query_map(
+        params![start, end, limit, live_since, include_stealth],
+        |row| {
+            let at: i64 = row.get(0)?;
+            let raw: Option<String> = row.get(1)?;
+            let rate = raw
+                .and_then(|raw| raw.parse::<f64>().ok())
+                .filter(|rate| rate.is_finite() && *rate >= 0.0);
+            rate.map(|rate| {
+                Ok(OutputSample {
+                    attempt: row.get(2)?,
+                    settled_at: at,
+                    rate,
+                })
             })
-        })
-        .transpose()
-    })?;
+            .transpose()
+        },
+    )?;
     Ok(rows
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()

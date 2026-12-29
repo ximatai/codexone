@@ -167,6 +167,26 @@ const compatibility = z.discriminatedUnion("status", [
       "built_in",
       "snapshot",
     ]),
+    protocol: z.object({
+      clientVersion: z.string().max(64),
+      responses: z.object({
+        http: z.boolean(),
+        sse: z.boolean(),
+        websocket: z.boolean(),
+      }),
+      continuation: z.object({
+        previousResponseId: z.boolean(),
+        incrementalTools: z.boolean(),
+        stickyTurnState: z.boolean(),
+      }),
+      compaction: z.object({
+        streamingV2: z.boolean(),
+        compactEndpoint: z.boolean(),
+        websocketPrewarm: z.boolean(),
+      }),
+      usage: z.object({ usageMe: z.boolean() }),
+      headerPolicy: z.literal("bounded"),
+    }),
     fastRequested: z.boolean(),
     models: z
       .array(

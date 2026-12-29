@@ -46,6 +46,7 @@ const schema = z
       tokens: integer,
       active: integer,
     }),
+    stealth: z.boolean().optional(),
   })
   .superRefine((value, context) => {
     if (value.models !== null && !value.models.length && !value.imageGeneration)
@@ -81,6 +82,7 @@ export function KeyEditor({
   hideCancel = false,
   hideSubmit = false,
   formId,
+  allowStealth = false,
 }: {
   entry?: ManagedKey;
   models: string[];
@@ -92,6 +94,7 @@ export function KeyEditor({
   hideCancel?: boolean;
   hideSubmit?: boolean;
   formId?: string;
+  allowStealth?: boolean;
 }) {
   const masked = usePrivacyMask();
   const [effortModel, setEffortModel] = useState<string | null>(null);
@@ -120,6 +123,7 @@ export function KeyEditor({
         tokens: entry ? entry.limits.tokens : 1_000_000,
         active: entry ? entry.limits.active : 4,
       },
+      stealth: entry?.stealth ?? false,
     },
   });
   function choices(
@@ -349,6 +353,14 @@ export function KeyEditor({
             disabled={disabled || !!entry}
             maxLength={64}
             {...form.getInputProps("principal")}
+          />
+        )}
+        {!entry && allowStealth && (
+          <Checkbox
+            label="隐身 Key"
+            description="不出现在普通管理列表和统计中"
+            disabled={disabled}
+            {...form.getInputProps("stealth", { type: "checkbox" })}
           />
         )}
         {entry && (

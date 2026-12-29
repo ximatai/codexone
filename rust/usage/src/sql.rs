@@ -107,6 +107,13 @@ pub struct Predicate {
 }
 
 impl Predicate {
+    pub fn exclude_stealth(&mut self, key_column: &'static str) {
+        self.terms.push(match key_column {
+            "usage_daily.key_id" => "NOT EXISTS (SELECT 1 FROM managed_keys stealth_key WHERE stealth_key.id=usage_daily.key_id AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)",
+            _ => "NOT EXISTS (SELECT 1 FROM managed_keys stealth_key WHERE stealth_key.id=key_id AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)",
+        });
+    }
+
     pub fn bind(&mut self, term: &'static str, value: impl Into<SqlValue>) {
         self.terms.push(term);
         self.values.push(value.into());
@@ -122,6 +129,9 @@ impl Predicate {
 
     pub fn usage(query: &Query, diagnostic: bool, timed: bool, now: i64) -> Self {
         let mut p = Self::default();
+        if !query.include_stealth {
+            p.exclude_stealth("key_id");
+        }
         if diagnostic {
             p.bind("at_epoch>=?", now - 30 * DAY);
         } else if query.rejected_only {

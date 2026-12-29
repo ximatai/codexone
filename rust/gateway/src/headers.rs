@@ -61,6 +61,9 @@ pub fn client(
         "x-openai-subagent",
         "x-openai-memgen-request",
     ];
+    // These fields influence provider identity and routing. They are service-owned
+    // protocol state and must never be accepted from an untrusted downstream client.
+    const CONTROLLED_CODEX_FIELDS: &[&str] = &["x-codex-installation-id", "x-codex-routing-hint"];
     let client = extensions.map(|_| crate::diagnostics::Client::inspect(headers));
     let mut result = HeaderMap::new();
     let turn_states = values(headers, "x-codex-turn-state");
@@ -71,6 +74,12 @@ pub fn client(
     }
     for (name, value) in headers {
         let codex = name.as_str().starts_with("x-codex-");
+        if CONTROLLED_CODEX_FIELDS.contains(&name.as_str()) {
+            if let Some((extensions, client)) = extensions.zip(client.as_ref()) {
+                extensions.client(name.as_str(), "blocked", client);
+            }
+            continue;
+        }
         if name == "x-codex-turn-state"
             || !(codex || ALLOWED.contains(&name.as_str()))
             || value.len() > 8192
@@ -345,5 +354,26 @@ mod tests {
             to_value(request_client(&h, Transport::Http)).unwrap()["kind"],
             "non_codex"
         );
+    }
+
+    #[test]
+    fn controlled_codex_fields_are_not_forwarded() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-codex-installation-id", HeaderValue::from_static("client-owned"));
+        headers.insert("x-codex-routing-hint", HeaderValue::from_static("account-b"));
+        headers.insert("x-codex-window-id", HeaderValue::from_static("window-1"));
+        headers.insert("x-codex-parent-thread-id", HeaderValue::from_static("thread-1"));
+        let result = client(
+            &headers,
+            &JsonValue::Null,
+            &ClientFingerprint::default(),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert!(!result.contains_key("x-codex-installation-id"));
+        assert!(!result.contains_key("x-codex-routing-hint"));
+        assert_eq!(result["x-codex-window-id"], "window-1");
+        assert_eq!(result["x-codex-parent-thread-id"], "thread-1");
     }
 }

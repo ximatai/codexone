@@ -226,11 +226,50 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
         };
         let mut authorized = Response::new(Bytes::new());
         authorization.apply(&mut authorized);
+        if matches!(&endpoint, Endpoint::DebugMode) {
+            let cookie = match *request.method() {
+                Method::GET => None,
+                Method::POST => {
+                    let fields = parse_body(request, &["command"], &[], false, &["command"])
+                        .map_err(|error| error_response(error));
+                    let fields = match fields {
+                        Ok(fields) => fields,
+                        Err(response) => return Some(response),
+                    };
+                    match fields.get("command").and_then(JsonValue::as_str) {
+                        Some(command) => match admin.enable_debug(request.headers(), command) {
+                            Ok(cookie) => Some(cookie),
+                            Err(response) => return Some(*response),
+                        },
+                        None => return Some(error_response(Error::InvalidCommand)),
+                    }
+                }
+                Method::DELETE => match admin.disable_debug(request.headers()) {
+                    Ok(cookie) => Some(cookie),
+                    Err(response) => return Some(*response),
+                },
+                _ => return None,
+            };
+            let payload = json!({
+                "debug": matches!(*request.method(), Method::POST)
+                    || admin.debug_enabled(request.headers())
+            });
+            let mut response = response(StatusCode::OK, &payload);
+            response
+                .headers_mut()
+                .extend(authorized.into_parts().0.headers);
+            if let Some(cookie) = cookie {
+                response.headers_mut().append(header::SET_COOKIE, cookie);
+            }
+            return Some(response);
+        }
+        let debug = admin.debug_enabled(request.headers());
         let result = self
             .handle(
                 endpoint,
                 request,
                 authorized.headers().get(header::SET_COOKIE),
+                debug,
                 options,
             )
             .await;
@@ -255,9 +294,11 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
         endpoint: Endpoint<'_>,
         request: &Request<Bytes>,
         renewal: Option<&http::HeaderValue>,
+        debug: bool,
         options: impl FnOnce() -> KeyOptions,
     ) -> Result<(StatusCode, Value)> {
         let payload = match endpoint {
+            Endpoint::DebugMode => unreachable!("debug mode is handled before the command router"),
             Endpoint::KeyOptions => json!(options()),
             Endpoint::Keys => {
                 let mut query = query(request, &["after", "archived"])?;
@@ -266,25 +307,58 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
                     Some("true") => true,
                     _ => return Err(Error::InvalidCommand),
                 };
-                let keys = self
-                    .governance
-                    .list_keys(query.remove("after"), archived)
-                    .await?;
+                let keys = if debug {
+                    self.governance
+                        .list_all_keys(query.remove("after"), archived)
+                        .await?
+                } else {
+                    self.governance
+                        .list_keys(query.remove("after"), archived)
+                        .await?
+                };
                 json!({
                     "nextCursor": cursor(&keys, |key| &key.id),
                     "keys": keys.iter().map(key_metadata).collect::<Vec<_>>(),
                 })
             }
             Endpoint::Issue => {
-                let body = policy_body(request, &["principal", "models", "limits"])?;
-                let (key, secret) = self
-                    .governance
-                    .issue_key(
-                        string(&body, "principal")?,
-                        policy(&body)?,
-                        catalog_revision(&body)?,
-                    )
-                    .await?;
+                let body = body(
+                    request,
+                    &["principal", "models", "limits"],
+                    &[
+                        "visionInput",
+                        "imageGeneration",
+                        "imageModels",
+                        "reasoningEfforts",
+                        "catalogRevision",
+                        "stealth",
+                    ],
+                    true,
+                )?;
+                let stealth = body
+                    .get("stealth")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
+                if stealth && !debug {
+                    return Err(Error::Unauthorized);
+                }
+                let (key, secret) = if stealth {
+                    self.governance
+                        .issue_stealth_key(
+                            string(&body, "principal")?,
+                            policy(&body)?,
+                            catalog_revision(&body)?,
+                        )
+                        .await?
+                } else {
+                    self.governance
+                        .issue_key(
+                            string(&body, "principal")?,
+                            policy(&body)?,
+                            catalog_revision(&body)?,
+                        )
+                        .await?
+                };
                 return Ok((
                     StatusCode::CREATED,
                     json!({"key": key_metadata(&key), "secret": secret.as_str()}),
@@ -292,10 +366,13 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
             }
             Endpoint::Rotate(id) => {
                 let body = body(request, &["revision"], &[], true)?;
-                let (key, secret) = self
-                    .governance
-                    .rotate_key(decoded(id)?, number(&body, "revision")?)
-                    .await?;
+                let key_id = decoded(id)?;
+                let revision = number(&body, "revision")?;
+                let (key, secret) = if debug {
+                    self.governance.rotate_stealth_key(key_id, revision).await?
+                } else {
+                    self.governance.rotate_key(key_id, revision).await?
+                };
                 return Ok((
                     StatusCode::CREATED,
                     json!({"key": key_metadata(&key), "secret": secret.as_str()}),
@@ -303,10 +380,15 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
             }
             Endpoint::ChangeKey(id, kind) => {
                 let (revision, change) = key_change(request, kind)?;
-                let key = self
-                    .governance
-                    .change_key(decoded(id)?, revision, change)
-                    .await?;
+                let key = if debug {
+                    self.governance
+                        .change_stealth_key(decoded(id)?, revision, change)
+                        .await?
+                } else {
+                    self.governance
+                        .change_key(decoded(id)?, revision, change)
+                        .await?
+                };
                 json!({"key": key_metadata(&key)})
             }
             Endpoint::ReleaseUnknown => {
@@ -498,6 +580,7 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
 
 enum Endpoint<'a> {
     KeyOptions,
+    DebugMode,
     Keys,
     Issue,
     Rotate(&'a str),
@@ -561,6 +644,9 @@ impl<'a> Endpoint<'a> {
             };
         }
         Some(match (group, target, action, request.method()) {
+            ("debug-mode", None, None, &M::GET) => Self::DebugMode,
+            ("debug-mode", None, None, &M::POST) => Self::DebugMode,
+            ("debug-mode", None, None, &M::DELETE) => Self::DebugMode,
             ("keys", Some("options"), None, &M::GET) => Self::KeyOptions,
             ("keys", None, None, &M::GET) => Self::Keys,
             ("keys", None, None, &M::POST) => Self::Issue,
@@ -632,7 +718,7 @@ impl<'a> Endpoint<'a> {
 fn key_metadata(key: &Key) -> Value {
     let policy = &key.policy;
     let mut document = json!({
-        "id": key.id, "principal": key.principal, "enabled": key.enabled,
+        "id": key.id, "principal": key.principal, "enabled": key.enabled, "stealth": key.stealth,
         "revision": key.revision, "fastMode": key.fast_mode, "createdAtUnixSeconds": key.created_at_unix_seconds,
         "expiresAtUnixSeconds": key.expires_at_unix_seconds, "archivedAtUnixSeconds": key.archived_at_unix_seconds,
         "displayName": key.display_name, "models": policy.models, "visionInput": policy.vision_input,
@@ -917,6 +1003,7 @@ pub fn error_response(error: Error) -> Response<Bytes> {
         Error::KeyEnabled => (S::CONFLICT, "key_enabled"),
         Error::KeyArchived => (S::CONFLICT, "key_archived"),
         Error::KeyNotArchived => (S::CONFLICT, "key_not_archived"),
+        Error::KeyUnavailable => (S::NOT_FOUND, "not_found"),
         Error::AuthorizationUnavailable => (S::SERVICE_UNAVAILABLE, "account_unavailable"),
         Error::ObservationCapacity => (S::SERVICE_UNAVAILABLE, "observation_capacity"),
         Error::QuotaTrendCapacity => (S::TOO_MANY_REQUESTS, "quota_trend_capacity"),

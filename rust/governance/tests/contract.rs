@@ -592,7 +592,7 @@ async fn key_http_contract_matches_swift_metadata_and_errors() {
     let id = issued["key"]["id"].as_str().unwrap();
     let key_uri = format!("/api/keys/{id}");
     let expected = json!({
-        "id": id, "principal": "synthetic-principal", "revision": 1, "enabled": true, "fastMode": false,
+        "id": id, "principal": "synthetic-principal", "revision": 1, "enabled": true, "stealth": false, "fastMode": false,
         "models": ["synthetic-text"], "limits": {"active": null, "tokens": 30},
         "visionInput": false, "imageGeneration": false, "imageModels": [], "reasoningEfforts": {},
         "displayName": null, "archivedAtUnixSeconds": null, "expiresAtUnixSeconds": null,
@@ -676,6 +676,25 @@ async fn key_http_contract_matches_swift_metadata_and_errors() {
     )
     .await;
     error(&rotated, 409, "key_archived");
+}
+
+#[tokio::test]
+async fn stealth_keys_are_separate_from_default_listing() {
+    let fixture = Fixture::new();
+    let (key, _) = fixture
+        .governance
+        .issue_stealth_key("synthetic-stealth".into(), policy(), Some(0))
+        .await
+        .unwrap();
+    assert!(fixture.governance.list_keys(None, false).await.unwrap().is_empty());
+    let visible = fixture
+        .governance
+        .list_stealth_keys(None, false)
+        .await
+        .unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, key.id);
+    assert!(visible[0].stealth);
 }
 
 #[tokio::test]

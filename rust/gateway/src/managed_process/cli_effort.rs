@@ -58,6 +58,15 @@ fn continuation(lane: &str, id: &str) -> Value {
     frame
 }
 
+fn changed_tools(mut frame: Value) -> Value {
+    frame["tools"] = json!([{
+        "type": "function",
+        "name": "changed_sample",
+        "parameters": {"type": "object"}
+    }]);
+    frame
+}
+
 fn turn(socket: &mut WebSocket<TcpStream>, frame: &Value) -> Value {
     socket.send(Message::text(frame.to_string())).unwrap();
     ws_event(socket)
@@ -329,6 +338,10 @@ fn effort_policy_on_real_sockets() {
         "generation",
     );
     let next = scenario.allow_ws(&mut socket, 1, &continuation("text", &first), "generation");
+    // A continuation must retain its response lineage while carrying a changed
+    // tool set in full. This is the incremental-tool regression for native WS.
+    let changed = changed_tools(continuation("text", &next));
+    let changed_id = scenario.allow_ws(&mut socket, 1, &changed, "generation");
 
     let mut persistent = create(input(&[]), "persistent");
     persistent["reasoning"] = json!({"effort":"disabled","context":"all_turns"});
@@ -359,7 +372,7 @@ fn effort_policy_on_real_sockets() {
     );
     assert_eq!(status, 200, "{updated}");
     assert_eq!(updated["key"]["reasoningEfforts"][MODEL], json!(["low"]));
-    scenario.deny_ws(&mut socket, &continuation("text", &next));
+    scenario.deny_ws(&mut socket, &continuation("text", &changed_id));
     scenario.deny_ws(&mut socket, &continuation("updated", &updated_id));
     scenario.deny_ws(&mut socket, &persistent);
     scenario.deny_http(data, RESPONSES, body(input(&["disabled"])));

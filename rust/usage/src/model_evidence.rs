@@ -37,13 +37,18 @@ fn reason<'a>(fault: Option<&'a str>, failure: Option<&'a str>) -> &'a str {
 
 // Only report models with positive prior use. If the bounded window cannot
 // reach 30 days, no model can satisfy the HAVING clause.
-pub(crate) fn idle(db: &Connection, now: i64) -> Result<Value> {
-    let mut stmt=db.prepare("WITH recent AS (
+pub(crate) fn idle(db: &Connection, now: i64, include_stealth: bool) -> Result<Value> {
+    let stealth_filter = if include_stealth { "" } else { "
+        AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key
+            WHERE stealth_key.id=attempts.key_id
+              AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)" };
+    let mut stmt=db.prepare(&format!("WITH recent AS (
         SELECT created_at_epoch,admission_json FROM attempts INDEXED BY attempts_created
-        WHERE created_at_epoch IS NOT NULL ORDER BY created_at_epoch DESC LIMIT 10000)
+        WHERE created_at_epoch IS NOT NULL{stealth_filter}
+        ORDER BY created_at_epoch DESC LIMIT 10000)
         SELECT h.model FROM recent r JOIN health_models h ON h.model=json_extract(r.admission_json,'$.model')
         WHERE coalesce(json_extract(r.admission_json,'$.mode'),'generation')='generation'
-        GROUP BY h.model HAVING MAX(r.created_at_epoch)<=?1 LIMIT 48")?;
+        GROUP BY h.model HAVING MAX(r.created_at_epoch)<=?1 LIMIT 48"))?;
     let models = stmt
         .query_map([now - 30 * DAY], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

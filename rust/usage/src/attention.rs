@@ -125,9 +125,9 @@ fn unavailable_ledger() -> Vec<Item> {
 fn ledger(db: &Connection, now: i64, day: BusinessDay, context: &Context) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     for (source, result) in [
-        ("accounts", accounts(db, now)),
-        ("keys", keys(db, now, day)),
-        ("executions", executions(db, now)),
+        ("accounts", accounts(db, now, context.include_stealth)),
+        ("keys", keys(db, now, day, context.include_stealth)),
+        ("executions", executions(db, now, context.include_stealth)),
         ("capacity", capacity(db, now, day, context)),
     ] {
         match result {
@@ -355,7 +355,7 @@ struct AccountEvidence {
     priming: Option<String>,
 }
 
-fn accounts(db: &Connection, now: i64) -> Result<Vec<Item>> {
+fn accounts(db: &Connection, now: i64, include_stealth: bool) -> Result<Vec<Item>> {
     let accounts = bounded(
         rows(
             db,
@@ -440,7 +440,7 @@ fn accounts(db: &Connection, now: i64) -> Result<Vec<Item>> {
             add(
                 "quota_high",
                 maximum >= QUOTA_CRITICAL,
-                json!({"usedPercent": maximum, "keyRanking": ranking(db, &account.id, now)?}),
+                json!({"usedPercent": maximum, "keyRanking": ranking(db, &account.id, now, include_stealth)?}),
                 quota.observed_at_unix_seconds,
             );
         }
@@ -503,13 +503,20 @@ fn accounts(db: &Connection, now: i64) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-fn ranking(db: &Connection, id: &str, now: i64) -> Result<String> {
+fn ranking(db: &Connection, id: &str, now: i64, include_stealth: bool) -> Result<String> {
+    let stealth_filter = if include_stealth {
+        ""
+    } else {
+        " AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key
+            WHERE stealth_key.id=a.key_id
+              AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)"
+    };
     let query = format!("
         SELECT COALESCE(json_extract(k.metadata_json,'$.displayName'),json_extract(k.metadata_json,'$.principal'),a.key_id),
           SUM({PRICE}),COUNT(*),COALESCE(SUM(a.usage_json IS NULL OR
             COALESCE(json_extract(a.usage_json,'$.priceCompleteness'),json_extract(a.usage_json,'$.completeness'))!='complete'),0)
         FROM attempts a LEFT JOIN managed_keys k ON k.id=a.key_id
-        WHERE a.identity=? AND a.created_at_epoch>=? AND a.created_at_epoch<=?
+        WHERE a.identity=? AND a.created_at_epoch>=? AND a.created_at_epoch<=?{stealth_filter}
         GROUP BY a.key_id ORDER BY 2 DESC,a.key_id LIMIT 5");
     let accounts = rows(
         db,
@@ -532,17 +539,22 @@ fn ranking(db: &Connection, id: &str, now: i64) -> Result<String> {
     Ok(accounts.join(" | "))
 }
 
-fn keys(db: &Connection, now: i64, day: BusinessDay) -> Result<Vec<Item>> {
-    let keys = bounded(rows(db, "
+fn keys(db: &Connection, now: i64, day: BusinessDay, include_stealth: bool) -> Result<Vec<Item>> {
+    let stealth_filter = if include_stealth {
+        ""
+    } else {
+        " WHERE COALESCE(json_extract(metadata_json,'$.stealth'),0)=0"
+    };
+    let keys = bounded(rows(db, &format!("
         SELECT id,json_extract(metadata_json,'$.principal'),json_extract(metadata_json,'$.displayName'),
           json_extract(metadata_json,'$.enabled'),json_extract(metadata_json,'$.archivedAtUnixSeconds'),
           json_extract(metadata_json,'$.expiresAtUnixSeconds'),json_extract(metadata_json,'$.policy.limits.tokens')
-        FROM managed_keys ORDER BY id LIMIT 257", &[], |row| {
+        FROM managed_keys{stealth_filter} ORDER BY id LIMIT 257"), &[], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?,
             row.get::<_, bool>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, Option<i64>>(5)?,
             row.get::<_, Option<i64>>(6)?))
     })?, 256).map_err(|_| Error::Unavailable)?;
-    let tokens = summary::key_token_usages(db, day.start(now), day)?;
+    let tokens = summary::key_token_usages(db, day.start(now), day, include_stealth)?;
     let mut items = Vec::new();
     for (id, principal, name, enabled, archived, expires, limit) in keys {
         if !enabled || archived.is_some() {
@@ -587,14 +599,23 @@ fn keys(db: &Connection, now: i64, day: BusinessDay) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-fn executions(db: &Connection, now: i64) -> Result<Vec<Item>> {
+fn executions(db: &Connection, now: i64, include_stealth: bool) -> Result<Vec<Item>> {
     let since = now - 3600;
+    let stealth_filter = if include_stealth {
+        ""
+    } else {
+        " AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key
+            WHERE stealth_key.id=attempts.key_id
+              AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)"
+    };
     let (admitted, failed, unknown): (i64, i64, i64) = db.query_row(
-        "SELECT COUNT(*),COALESCE(SUM(json_extract(outcome_json,'$.kind')='failed'
+        &format!(
+            "SELECT COUNT(*),COALESCE(SUM(json_extract(outcome_json,'$.kind')='failed'
           AND COALESCE(json_extract(outcome_json,'$.failure'),'')!='client_cancelled'),0),
           COALESCE(SUM((state='unknown' OR closed_unknown_at_epoch IS NOT NULL)
           AND COALESCE(json_extract(outcome_json,'$.failure'),'')!='client_cancelled'),0)
-         FROM attempts WHERE created_at_epoch>=? AND created_at_epoch<=?",
+         FROM attempts WHERE created_at_epoch>=? AND created_at_epoch<=?{stealth_filter}"
+        ),
         params![since, now],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;

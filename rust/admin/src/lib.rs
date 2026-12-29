@@ -197,6 +197,39 @@ impl AdminRouter {
             .authorize(method, headers)
             .map_err(|failure| Box::new(failure.response()))
     }
+
+    pub fn debug_enabled(&self, headers: &HeaderMap) -> bool {
+        self.sessions
+            .as_ref()
+            .is_some_and(|sessions| sessions.debug_enabled(headers))
+    }
+
+    pub fn enable_debug(
+        &self,
+        headers: &HeaderMap,
+        command: &str,
+    ) -> Result<HeaderValue, Box<Response<Bytes>>> {
+        let sessions = self
+            .sessions
+            .as_ref()
+            .ok_or_else(|| Box::new(not_found()))?;
+        sessions
+            .enable_debug(headers, command)
+            .map_err(|failure| Box::new(failure.response()))
+    }
+
+    pub fn disable_debug(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<HeaderValue, Box<Response<Bytes>>> {
+        let sessions = self
+            .sessions
+            .as_ref()
+            .ok_or_else(|| Box::new(not_found()))?;
+        sessions
+            .disable_debug(headers)
+            .map_err(|failure| Box::new(failure.response()))
+    }
 }
 
 #[must_use = "apply the session renewal and no-store headers to the management response"]

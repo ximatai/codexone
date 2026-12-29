@@ -45,6 +45,7 @@ pub enum Error {
     KeyEnabled,
     KeyArchived,
     KeyNotArchived,
+    KeyUnavailable,
     AuthorizationRequired,
     AuthorizationUnavailable,
     AccountStorageUnavailable,

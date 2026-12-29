@@ -461,6 +461,22 @@ test("diagnoses the selected Key's actual catalog and warns before discovery", a
         discoveryVersionSource: "built_in",
         dataFallbackVersion: "0.180.0",
         dataFallbackVersionSource: "built_in",
+        protocol: {
+          clientVersion: "0.180.0",
+          responses: { http: true, sse: true, websocket: true },
+          continuation: {
+            previousResponseId: true,
+            incrementalTools: true,
+            stickyTurnState: true,
+          },
+          compaction: {
+            streamingV2: true,
+            compactEndpoint: true,
+            websocketPrewarm: true,
+          },
+          usage: { usageMe: true },
+          headerPolicy: "bounded",
+        },
         fastRequested: true,
         models: [
           {
@@ -552,6 +568,22 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
         discoveryVersionSource: "built_in",
         dataFallbackVersion: "0.180.0",
         dataFallbackVersionSource: "built_in",
+        protocol: {
+          clientVersion: "0.180.0",
+          responses: { http: true, sse: true, websocket: true },
+          continuation: {
+            previousResponseId: true,
+            incrementalTools: true,
+            stickyTurnState: true,
+          },
+          compaction: {
+            streamingV2: true,
+            compactEndpoint: true,
+            websocketPrewarm: true,
+          },
+          usage: { usageMe: true },
+          headerPolicy: "bounded",
+        },
         fastRequested: true,
         models: [
           {

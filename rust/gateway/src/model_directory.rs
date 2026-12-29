@@ -6,7 +6,8 @@ use std::{
 use bytes::Bytes;
 use codexone_admin::AdminRouter;
 use codexone_config::{
-    ImageConfiguration, Model, ModelReasoningSettings, ResponsesConfiguration, valid_models,
+    ImageConfiguration, Model, ModelReasoningSettings, ResponsesConfiguration, UpstreamTransport,
+    valid_models,
 };
 use codexone_governance::{self as governance, Error, KeyOptions, Result, Work, Writer};
 use codexone_identity_runtime::IdentityRuntime;
@@ -416,6 +417,26 @@ impl Directory {
             "built_in"
         } else {
             "snapshot"
+        });
+        report["protocol"] = json!({
+            "clientVersion": crate::headers::CODEX_VERSION,
+            "responses": {
+                "http": true,
+                "sse": true,
+                "websocket": true,
+            },
+            "continuation": {
+                "previousResponseId": true,
+                "incrementalTools": true,
+                "stickyTurnState": true,
+            },
+            "compaction": {
+                "streamingV2": true,
+                "compactEndpoint": true,
+                "websocketPrewarm": self.config.upstream_transport == UpstreamTransport::WebSocket,
+            },
+            "usage": {"usageMe": true},
+            "headerPolicy": "bounded",
         });
         Ok(report)
     }
