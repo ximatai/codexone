@@ -4,7 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.83](https://github.com/ximatai/codexone/releases/tag/v1.26.83)**（2026-12-29），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.84](https://github.com/ximatai/codexone/releases/tag/v1.26.84)**（2026-12-29），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+
+v1.26.84 支持在管理台在线启用图片模型配置，配置立即对新请求生效，并在热更新期间保持统一的图片并发上限和当前模型费率。升级前请排空请求、核验独立备份并保留原镜像摘要。
 
 v1.26.83 增加短时 debug 模式和隐身 Key。隐身 Key 默认不参与普通管理列表、统计、提醒和实时首页，debug 连接使用独立实时快照。请显式升级并同步宿主工具，升级前排空请求、核验独立备份并保留原镜像摘要。
 
