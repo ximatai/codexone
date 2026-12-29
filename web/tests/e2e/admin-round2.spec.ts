@@ -244,6 +244,8 @@ test("round two overview, usage, account name and key expiration", async ({
         lastResult: null,
         attention: null,
       };
+    } else if (path === "/api/debug-mode") {
+      json = { debug: false };
     } else throw new Error("Unmocked synthetic API " + path);
     return route.fulfill({ json });
   });
