@@ -275,8 +275,9 @@ class Installation:
         uid, gid = (int(value) for value in self.gateway_user.split(':', 1))
         info = path.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                and not info.st_mode & 0o077 and info.st_uid == uid,
-                '账号池配置权限或所有者异常。')
+                and not info.st_mode & 0o077 and info.st_uid == uid
+                and info.st_size <= 65536,
+                '账号池配置权限、所有者或大小异常。')
         raw = path.read_bytes()
         require(len(raw) <= 65536, '账号池配置超过允许的大小。')
         try:

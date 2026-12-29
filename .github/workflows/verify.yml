@@ -61,6 +61,7 @@ jobs:
       - run: python3 scripts/backend_shards.py --check
       - run: python3 scripts/check_ci.py
       - run: python3 scripts/test_check_ci.py
+      - run: python3 scripts/test_transport_switch.py
   backend-rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'

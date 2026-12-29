@@ -463,6 +463,7 @@ test("diagnoses the selected Key's actual catalog and warns before discovery", a
         dataFallbackVersionSource: "built_in",
         protocol: {
           clientVersion: "0.180.0",
+          upstreamTransport: "websocket",
           responses: { http: true, sse: true, websocket: true },
           continuation: {
             previousResponseId: true,
@@ -570,6 +571,7 @@ test("separates Key visibility, fresh discovery, routing and settled outcomes", 
         dataFallbackVersionSource: "built_in",
         protocol: {
           clientVersion: "0.180.0",
+          upstreamTransport: "websocket",
           responses: { http: true, sse: true, websocket: true },
           continuation: {
             previousResponseId: true,
