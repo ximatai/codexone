@@ -187,7 +187,7 @@ export function CatalogCompatibility({
                     ? "WebSocket"
                     : "HTTP"}{" "}
                   · Responses HTTP {report.protocol.responses.http ? "✓" : "—"}{" "}
-                  / SSE {report.protocol.responses.sse ? "✓" : "—"} / WS{" "}
+                  / SSE {report.protocol.responses.sse ? "✓" : "—"} / 下游 WS{" "}
                   {report.protocol.responses.websocket ? "✓" : "—"} · 续接{" "}
                   {report.protocol.continuation.previousResponseId &&
                   report.protocol.continuation.incrementalTools
