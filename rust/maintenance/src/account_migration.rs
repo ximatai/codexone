@@ -423,8 +423,11 @@ mod tests {
         let workspace = tempdir().unwrap();
         let source_path = workspace.path().join("source.sqlite");
         let target_path = workspace.path().join("target.sqlite");
+        let wrong_target_path = workspace.path().join("wrong.sqlite");
+        let corrupt_target_path = workspace.path().join("corrupt.sqlite");
         let replay_target_path = workspace.path().join("replay.sqlite");
         let package_path = workspace.path().join("account.pkg");
+        let corrupt_package_path = workspace.path().join("corrupt.pkg");
         let cipher = AccountCredentialCipher::from_hex(&"ab".repeat(32), &[]).unwrap();
         let account = AccountCredential::new(
             "synthetic-access".into(),
@@ -455,7 +458,12 @@ mod tests {
             b"synthetic-password",
         )
         .unwrap();
-        for path in [&target_path, &replay_target_path] {
+        for path in [
+            &target_path,
+            &wrong_target_path,
+            &corrupt_target_path,
+            &replay_target_path,
+        ] {
             drop(Database::open_or_create(path).unwrap());
         }
         let source_check = Database::open_for_credential_maintenance(&source_path).unwrap();
@@ -520,5 +528,56 @@ mod tests {
             .unwrap();
         assert!(replayed);
         drop(replay_db);
+        assert!(matches!(
+            import_with_password(
+                &replay_target_path,
+                &package_path,
+                &cipher,
+                b"synthetic-password",
+                false,
+            ),
+            Err(Error::Conflict)
+        ));
+
+        assert!(matches!(
+            import_with_password(
+                &wrong_target_path,
+                &package_path,
+                &cipher,
+                b"wrong-password",
+                false,
+            ),
+            Err(Error::Credential)
+        ));
+        let wrong_target = Database::open_for_credential_maintenance(&wrong_target_path).unwrap();
+        let wrong_count: i64 = wrong_target
+            .connection()
+            .query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(wrong_count, 0);
+        drop(wrong_target);
+
+        std::fs::copy(&package_path, &corrupt_package_path).unwrap();
+        let mut corrupt: Package =
+            serde_json::from_slice(&std::fs::read(&corrupt_package_path).unwrap()).unwrap();
+        corrupt.ciphertext.replace_range(0..1, "A");
+        std::fs::write(&corrupt_package_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
+        assert!(matches!(
+            import_with_password(
+                &corrupt_target_path,
+                &corrupt_package_path,
+                &cipher,
+                b"synthetic-password",
+                false,
+            ),
+            Err(Error::Credential) | Err(Error::Invalid)
+        ));
+        let corrupt_target =
+            Database::open_for_credential_maintenance(&corrupt_target_path).unwrap();
+        let corrupt_count: i64 = corrupt_target
+            .connection()
+            .query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(corrupt_count, 0);
     }
 }
