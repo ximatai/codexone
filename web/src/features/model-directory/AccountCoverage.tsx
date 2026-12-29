@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Group, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { Link } from "react-router";
 import { accountName } from "../../shared/account-presentation";
 import { PrivateName } from "../../shared/privacy-mask";
@@ -8,6 +8,7 @@ import type { Directory } from "./api";
 import { coverage, type Traffic } from "./routing";
 import { ScopeResult, type SavedScope } from "./ScopeResult";
 import { ScopeEditor, joinEdit, type Edit } from "./ScopeEditor";
+import { discoveredImageCapableModels } from "./image-capability";
 
 export function AccountCoverage({
   account,
@@ -76,6 +77,10 @@ export function RouteReview({
   const [saved, setSaved] = useState<SavedScope>();
   const [saving, setSaving] = useState(false);
   const { excluded, models } = coverage(directory, account.id, traffic);
+  const imageCapableModels = discoveredImageCapableModels([
+    ...directory.active,
+    ...directory.candidates,
+  ]).map((model) => model.id);
   return (
     <Stack gap="xs">
       <Text fw={600}>
@@ -85,6 +90,13 @@ export function RouteReview({
         范围内 {models.length} / {directory.active.length} 个模型
         {account.mode === "disabled" ? " · 启用后刷新模型列表" : ""}
       </Text>
+      {directory.imageModels.length === 0 && imageCapableModels.length > 0 && (
+        <Alert color="violet" title="发现图片能力，但服务尚未配置图片模型">
+          {imageCapableModels.join("、")}{" "}
+          已声明支持图片工具。请先在服务私有账号池配置中增加
+          `imageGeneration`，完成配置检查并重启网关。Key 图片权限仍需单独授权。
+        </Alert>
+      )}
       {traffic.message && (
         <Text size="xs" c="dimmed">
           {traffic.message}

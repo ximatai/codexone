@@ -639,6 +639,11 @@ export function ModelDirectory() {
           <Stack gap="xs" className={styles.details}>
             <Group gap="md">
               {item.visionInput && <Badge variant="light">视觉输入</Badge>}
+              {item.imageGeneration && (
+                <Badge variant="light" color="violet">
+                  图片工具
+                </Badge>
+              )}
               {item.contextWindow != null && (
                 <Text size="xs">
                   上下文 {item.contextWindow.toLocaleString("zh-CN")}

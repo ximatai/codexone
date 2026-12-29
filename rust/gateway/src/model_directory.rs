@@ -1124,6 +1124,7 @@ fn metadata(model: &Model, state: &str, old_vision: Option<bool>, reset: bool) -
     let settings = model.reasoning_settings.as_ref();
     json!({
         "id": model.id, "state": state, "visionInput": model.vision_input == Some(true),
+        "imageGeneration": model.image_generation == Some(true),
         "contextWindow": number("context_window").or_else(|| model.catalog.as_ref()?.context_window),
         "maxContextWindow": number("max_context_window").or_else(|| model.catalog.as_ref()?.max_context_window),
         "previousVisionInput": old_vision, "reasoningEfforts": model.effective_reasoning_efforts(),
@@ -1134,6 +1135,21 @@ fn metadata(model: &Model, state: &str, old_vision: Option<bool>, reset: bool) -
         "configuredDefaultReasoningEffort": settings.and_then(|settings| settings.preferred.as_ref()),
         "resetReasoningRequired": reset,
     })
+}
+
+#[test]
+fn model_metadata_exposes_image_generation_capability() {
+    let mut model = from_candidate(
+        "image-capable",
+        &json!({"input_modalities": ["text", "image"], "base_instructions": "Synthetic"}),
+        0,
+        0,
+    );
+    model.image_generation = Some(true);
+    assert_eq!(
+        metadata(&model, "enabled", None, false)["imageGeneration"],
+        true
+    );
 }
 
 fn fields_only(body: &Map<String, Value>, names: &[&str]) -> bool {

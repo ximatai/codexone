@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import {
+  Alert,
   Button,
   Group,
   Paper,
@@ -10,6 +11,7 @@ import {
 } from "@mantine/core";
 import { IconHistory, IconPhoto, IconSearch } from "@tabler/icons-react";
 import type { Directory, Model } from "./api";
+import { discoveredImageCapableModels } from "./image-capability";
 import styles from "./ModelDirectory.module.css";
 
 export function ModelCatalog({
@@ -30,8 +32,21 @@ export function ModelCatalog({
   const enabled = active.filter((m) => matches(m.id));
   const images = imageModels.filter(matches);
   const disabled = retired.filter((m) => matches(m.id));
+  const imageCapableHosts = discoveredImageCapableModels([
+    ...directory.active,
+    ...directory.candidates,
+  ]);
   return (
     <Stack gap="md">
+      {imageModels.length === 0 && imageCapableHosts.length > 0 && (
+        <Alert color="violet" title="发现图片能力，但服务尚未配置图片模型">
+          {imageCapableHosts.map((item) => item.id).join("、")}{" "}
+          已声明支持图片工具。 请在服务的私有账号池配置中增加
+          `imageGeneration`，填写图片模型
+          ID、估算费率和默认模型，完成配置检查并重启网关。重启后，访问密钥编辑器才会出现“图片生成与参考图编辑”开关。已有
+          Key 不会自动获得图片权限。
+        </Alert>
+      )}
       <Group justify="space-between" gap="xs">
         <Group gap="xs">
           <Title order={2} size="h4">

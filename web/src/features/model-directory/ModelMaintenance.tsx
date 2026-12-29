@@ -34,6 +34,11 @@ function profileChanges(model: Model) {
       model.visionInput ? "支持" : "未启用",
       next.visionInput ? "支持" : "未启用",
     ],
+    [
+      "图片工具",
+      model.imageGeneration ? "支持" : "未启用",
+      next.imageGeneration ? "支持" : "未启用",
+    ],
     ["上下文", window(model.contextWindow), window(next.contextWindow)],
     ["最大窗口", window(model.maxContextWindow), window(next.maxContextWindow)],
     [
@@ -168,6 +173,7 @@ export function ModelMaintenance({
     ["状态", m.state === "enabled" ? "启用" : "停用"],
     ["路由范围", names(scopeOf(m))],
     ["视觉输入", m.visionInput ? "支持" : "未启用"],
+    ["图片工具", m.imageGeneration ? "支持" : "未启用"],
     [
       "上下文 / 最大窗口",
       [m.contextWindow, m.maxContextWindow]

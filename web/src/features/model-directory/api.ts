@@ -5,6 +5,7 @@ const profile = z.object({
   state: z.enum(["enabled", "retired", "candidate", "incomplete"]),
   reasoningEfforts: z.array(z.string().max(32)).max(9),
   visionInput: z.boolean().optional(),
+  imageGeneration: z.boolean().optional(),
   previousVisionInput: z.boolean().nullable().optional(),
   defaultReasoningEffort: z.string().max(32).nullable(),
   supportedReasoningEfforts: z.array(z.string().max(32)).max(9).optional(),
