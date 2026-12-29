@@ -519,6 +519,7 @@ export function useAccounts() {
   }
   return {
     accounts,
+    csrf: session?.csrf ?? "",
     reviewId,
     setReviewId,
     readAt,

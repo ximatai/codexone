@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 pub use accounts::{
     Account, AccountMode, AuthorizationState, RefreshIntent, bump_quota_revision,
-    change_quota_settings, quota_account, recover_refreshes,
+    change_quota_settings, quota_account, quota_reserve, recover_refreshes,
 };
 pub use authorization::{
     AuthorizationMethod, AuthorizationProvider, Authorizations, DeviceCode, DeviceGrant,

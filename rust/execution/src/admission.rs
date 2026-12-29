@@ -751,6 +751,8 @@ pub(crate) fn admit_priming(
 impl pool::QuotaReader for PoolRouting {
     fn rank(&self, db: &Connection, id: &str, revision: i64, now: i64) -> Option<pool::QuotaRank> {
         let limit = codexone_identity_runtime::Observation::routing_limit(db, id, now)?;
+        let reserve = codexone_storage::QuotaReserve::read(db, id).ok()?.percent;
+        let limit = limit.with_reserve(reserve);
         let mut exhausted = limit.allowed == Some(false) || limit.limit_reached == Some(true);
         let mut earliest = None;
         let mut windows = [None; 2];
@@ -895,7 +897,19 @@ pub(crate) fn admit_pool(
         selection,
         now_micros,
         |tx, now| Ok(key_authorizes(tx, &request, now, day, offset)?),
-        |tx, candidate| Ok(catalog_allows(tx, &candidate.identity.id, &request)?),
+        |tx, candidate| {
+            if let Some(limit) = codexone_identity_runtime::Observation::routing_limit(
+                tx, &candidate.identity.id, now,
+            ) {
+                let reserve = codexone_storage::QuotaReserve::read(tx, &candidate.identity.id)
+                    .map_err(|_| Error::AccountUnavailable)?
+                    .percent;
+                if limit.with_reserve(reserve).limit_reached == Some(true) {
+                    return Ok(false);
+                }
+            }
+            Ok(catalog_allows(tx, &candidate.identity.id, &request)?)
+        },
         |tx, candidate, now, decision| {
             let identity = &candidate.identity;
             let active = active_intents(tx, &identity.namespace, &identity.id)?;

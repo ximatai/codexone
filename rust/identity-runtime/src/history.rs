@@ -43,9 +43,10 @@ pub fn quota_trend(db: &Connection, id: &str) -> Result<QuotaHistory> {
     validate_id(id)?;
     require_account(db, id)?;
     let legacy = load_quota(db, id)?.trend.unwrap_or_default();
+    let reserve = codexone_storage::QuotaReserve::read(db, id)?.percent;
     Ok(QuotaHistory {
-        primary: cycle(db, id, 0, legacy.primary)?,
-        secondary: cycle(db, id, 1, legacy.secondary)?,
+        primary: cycle(db, id, 0, legacy.primary, reserve)?,
+        secondary: cycle(db, id, 1, legacy.secondary, reserve)?,
     })
 }
 
@@ -54,6 +55,7 @@ fn cycle(
     id: &str,
     kind: i64,
     legacy: Option<WindowTrend>,
+    reserve: i64,
 ) -> Result<Option<Cycle>> {
     let meta = db
         .query_row(
@@ -83,9 +85,9 @@ fn cycle(
                 .ok_or(Error::Unavailable)?;
             samples.push((row.get(0)?, remaining));
         }
-        (reset, duration, samples)
+        (reset, duration, samples.into_iter().map(|(at, remaining)| (at, codexone_storage::QuotaReserve::scale_remaining(remaining, reserve))).collect::<Vec<_>>())
     } else if let Some(legacy) = legacy {
-        (legacy.reset, legacy.duration, legacy.samples)
+        (legacy.reset, legacy.duration, legacy.samples.into_iter().map(|(at, remaining)| (at, codexone_storage::QuotaReserve::scale_remaining(remaining, reserve))).collect::<Vec<_>>())
     } else {
         return Ok(None);
     };

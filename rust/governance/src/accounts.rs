@@ -286,6 +286,32 @@ impl<W: Writer> Governance<W> {
             .await
     }
 
+    pub async fn set_quota_reserve_percent(&self, account_id: String, revision: i64, percent: i64) -> Result<Account> {
+        id(&account_id)?; check_revision(revision)?;
+        if !(0..=95).contains(&percent) { return Err(Error::InvalidCommand); }
+        self.writer.run(Work::Optional, move |db, now, _| {
+            let tx = db.begin_immediate()?;
+            let previous = codexone_storage::QuotaReserve::read(&tx, &account_id)?.percent;
+            let next = change_quota_settings(&tx, &account_id, revision, "quota_reserve_percent", now)?;
+            codexone_storage::QuotaReserve::write(&tx, &account_id, percent, now)?;
+            let account = quota_account(&tx, &account_id)?;
+            tx.execute(
+                "UPDATE account_events SET metadata_json=? WHERE account_id=? AND revision=?",
+                rusqlite::params![serde_json::json!({
+                    "account": account,
+                    "quotaReservePercent": {"previous": previous, "current": percent}
+                }).to_string(), account_id, next],
+            )?;
+            tx.commit()?;
+            Ok(account)
+        }).await
+    }
+
+    pub async fn read_quota_reserve(&self, account_id: String) -> Result<codexone_storage::QuotaReserve> {
+        id(&account_id)?;
+        self.writer.run(Work::Read, move |db, _, _| quota_reserve(db.connection(), &account_id)).await
+    }
+
     pub async fn credential_times(&self, account_id: String) -> Result<(Option<i64>, Option<i64>)> {
         id(&account_id)?;
         let cipher = self.cipher.clone();
@@ -583,4 +609,10 @@ pub fn bump_quota_revision(tx: &Transaction<'_>, account_id: &str) -> Result<()>
         save(tx, &account, &envelope)?;
     }
     Ok(())
+}
+
+/// Read the optional debug-only reserve setting. Missing extension storage means zero.
+pub fn quota_reserve(db: &Connection, account_id: &str) -> Result<codexone_storage::QuotaReserve> {
+    id(account_id)?;
+    Ok(codexone_storage::QuotaReserve::read(db, account_id)?)
 }

@@ -40,6 +40,7 @@ import {
   Switch,
   Text,
   TextInput,
+  NumberInput,
   Title,
 } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
@@ -503,6 +504,13 @@ export function AccountManagement({
             </Group>
           </details>
         )}
+        {account && account.quotaReservePercent !== undefined && (
+          <QuotaReserveEditor
+            account={account}
+            state={state}
+            blocked={blocked}
+          />
+        )}
         {account && (
           <AccountDetailPanels
             embedded={embedded}
@@ -676,6 +684,74 @@ function AccountModeControl({
         }
       />
     </Group>
+  );
+}
+
+function QuotaReserveEditor({
+  account,
+  state,
+  blocked,
+}: {
+  account: api.Account;
+  state: ReturnType<typeof useAccounts>;
+  blocked: boolean;
+}) {
+  const [value, setValue] = useState<number | string>(
+    account.quotaReservePercent ?? 0,
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Paper withBorder p="sm" mt="sm">
+      <Text fw={600}>Debug · 保留容量</Text>
+      <Text size="xs" c="dimmed" mb="xs">
+        仅 Debug 会话可见。该值不会修改上游额度快照，只影响可调度容量。
+      </Text>
+      {error && (
+        <Alert color="red" mb="xs">
+          {error}
+        </Alert>
+      )}
+      <Group align="end">
+        <NumberInput
+          label="保留比例（%）"
+          min={0}
+          max={95}
+          allowDecimal={false}
+          value={value}
+          onChange={setValue}
+          disabled={blocked || saving}
+        />
+        <Button
+          disabled={
+            blocked ||
+            saving ||
+            typeof value !== "number" ||
+            value < 0 ||
+            value > 95
+          }
+          loading={saving}
+          onClick={() => {
+            if (typeof value !== "number") return;
+            setSaving(true);
+            setError(null);
+            void api
+              .setQuotaReserve(account, value, state.csrf, undefined)
+              .then(() => state.reread())
+              .catch((cause) => {
+                setError(
+                  cause instanceof Error
+                    ? cause.message
+                    : "保存失败，请刷新后重试",
+                );
+              })
+              .finally(() => setSaving(false));
+          }}
+        >
+          保存
+        </Button>
+      </Group>
+    </Paper>
   );
 }
 

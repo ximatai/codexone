@@ -201,3 +201,7 @@ SVG 作者输入、输出 Token 与宿主/渲染计数分别保存，reasoning �
 Key 每日 Token 沿用 Responses 宿主或原生 Images 渲染的基数，额外累计作者输入＋输出；缓存和 reasoning 不重复累计，不改变 Responses 渲染口径，历史不回算。
 
 计数 completeness 与 priceCompleteness 独立。作者计数完整、费率未配置时可结算计数并消耗额度；价格标 partial（已有估算下界）或 unavailable（无可信价格）。作者费率仅取可信配置精确模型映射。明细、合计、归档日汇总和费用提醒保留该区别。容量提示按同一业务日明细的可用价格求和，排除标记为不可计价的旧估算值，保留可计价的 SVG 作者费用。缺失作者计数不补零。schema v12 保留作者计数及日汇总价格未知次数，升级/回退遵守 O16。
+
+### U10-R：Debug 账号额度保留线
+
+管理员可在 Debug 会话中为单个订阅账号设置 0–95% 的本地保留比例。对 codex 主、次窗口，管理投影和被动调度使用 `effectiveUsed = min(100, rawUsed / (100-reserve) * 100)`，剩余趋势按相同可用区间折算。达到 100% 后不再把该账号作为新请求的额度优先候选。原始上游快照、账本、费用、reset credit 和实际请求用量不变。设置保存在可选扩展表，旧数据库缺表等同 0%，不升级既有 schema 版本。观测陈旧、失败或无窗口时沿用原有 unavailable/stale/fallback 语义。普通管理响应不返回比例，Debug 响应才返回。写入必须携带账号 revision，冲突返回 409，不能自动给任何 Key 授权。

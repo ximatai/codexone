@@ -295,11 +295,12 @@ impl<W: Writer> IdentityRuntime<W> {
     async fn observation_dto(&self, account: &str, detail: bool) -> Result<Value> {
         validate_id(account)?;
         let id = account.to_owned();
-        let (quota, mut health, now, revision) = self
+        let read_id = id.clone();
+        let (mut quota, mut health, now, revision) = self
             .read(move |db, now, _| {
-                let revision = store::require_account(db.connection(), &id)?;
-                let quota = store::load_quota(db.connection(), &id)?;
-                let health = store::health(db.connection(), &id, now)?;
+                let revision = store::require_account(db.connection(), &read_id)?;
+                let quota = store::load_quota(db.connection(), &read_id)?;
+                let health = store::health(db.connection(), &read_id, now)?;
                 Ok((quota, health, now, revision))
             })
             .await?;
@@ -308,6 +309,18 @@ impl<W: Writer> IdentityRuntime<W> {
                 .as_object_mut()
                 .expect("health DTO")
                 .remove("cooldowns");
+        }
+        let reserve = self
+            .read({ let id = id.clone(); move |db, _, _| Ok(codexone_storage::QuotaReserve::read(db.connection(), &id)?.percent) })
+            .await?;
+        if reserve > 0 {
+            if let Some(subscription) = quota.quota.as_mut() {
+                for limit in &mut subscription.limits {
+                    if limit.id == "codex" {
+                        *limit = limit.with_reserve(reserve);
+                    }
+                }
+            }
         }
         let mut quota = quota_dto(quota, now, detail);
         if let Some(seconds) = self.inner.reset_plans.seconds_until(account, revision, now) {

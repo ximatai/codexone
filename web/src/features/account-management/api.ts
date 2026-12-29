@@ -18,6 +18,7 @@ export interface Account {
   credentialUpdatedAtUnixSeconds?: number | null;
   observability?: AccountObservability;
   inFlight?: number;
+  quotaReservePercent?: number;
 }
 export interface AuthorizationFlow {
   flowID: string;
@@ -89,6 +90,14 @@ export function parseAccount(raw: unknown): Account {
     ...(value.observability === undefined
       ? {}
       : { observability: parseObservability(value.observability) }),
+    ...(value.quotaReservePercent === undefined
+      ? {}
+      : {
+          quotaReservePercent:
+            value.quotaReservePercent === 0
+              ? 0
+              : integer(value.quotaReservePercent, 95),
+        }),
   };
 }
 export async function fetchAccounts(signal?: AbortSignal): Promise<Account[]> {
@@ -352,6 +361,27 @@ export async function setDisplayName(
             revision: account.revision,
             displayName: name === null ? null : displayName(name),
           },
+          csrf,
+          signal,
+        },
+      ),
+    ).account,
+  );
+}
+
+export async function setQuotaReserve(
+  account: Account,
+  percent: number,
+  csrf: string,
+  signal?: AbortSignal,
+): Promise<Account> {
+  return parseAccount(
+    object(
+      await request(
+        "/api/accounts/" + encodeURIComponent(account.id) + "/quota-reserve",
+        {
+          method: "PUT",
+          body: { revision: account.revision, reservePercent: percent },
           csrf,
           signal,
         },

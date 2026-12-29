@@ -377,3 +377,7 @@ Token 输出速率图表默认显示「近 7 天」，切换到「今日」时�
 管理员存储快照（HTTP 和实时）可包含 `resources`，最多 121 个时间戳样本，最近一小时保存在进程内。Linux 每 30 秒采样进程 RSS、主机可用内存、主机总内存和 CPU 使用率（区间内非空闲比例）。首页按 CPU、内存、数据盘使用率和 CodexOne 进程 RSS 的顺序展示最近一小时趋势，使用率按百分比展示，进程 RSS 按 MiB 展示。内存使用率按各样本的总量与可用量计算，数据盘按当前卷总量折算。缺少有效总量时使用率未知，独立取得的剩余空间仍可展示。重启清空历史。
 
 Rust 的管理运行时维护一份采样历史，供 HTTP 与实时存储快照共用。Linux 采样同时记录 1 分钟负载和数据盘余量，无查看者时继续采样。首个样本尚无 CPU 区间读数，其他平台返回空资源历史。
+
+### A12-R：Debug 账号额度保留设置
+
+`PUT /api/accounts/{id}/quota-reserve` 仅接受 Debug 管理会话，正文为 `revision` 与 `reservePercent`，比例为 0–95 的整数。普通会话返回未授权。响应沿用账号 DTO 和 revision CAS 语义。`GET /api/accounts` 仅在 Debug 会话为账号 DTO 增加 `quotaReservePercent`，普通响应省略该字段。该设置不改变账号发现结果、Key 权限或上游快照。

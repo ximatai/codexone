@@ -78,6 +78,29 @@ pub struct QuotaLimit {
 }
 
 impl QuotaLimit {
+    pub fn with_reserve(&self, reserve_percent: i64) -> Self {
+        if reserve_percent == 0 { return self.clone(); }
+        let mut adjusted = self.clone();
+        for window in [&mut adjusted.primary, &mut adjusted.secondary].into_iter().flatten() {
+            if let Some(used) = window.used_percent {
+                window.used_percent = Some(codexone_storage::QuotaReserve::scale_used(used, reserve_percent));
+            }
+        }
+        let reached = [&adjusted.primary, &adjusted.secondary]
+            .into_iter()
+            .flatten()
+            .any(|window| window.used_percent.is_some_and(|used| used >= 100.0));
+        adjusted.limit_reached = match adjusted.limit_reached {
+            Some(true) => Some(true),
+            Some(false) => Some(reached),
+            None if reached => Some(true),
+            None => None,
+        };
+        adjusted
+    }
+}
+
+impl QuotaLimit {
     fn parse(doc: &Value, id: &str) -> Result<Self, QuotaFailure> {
         if !doc.is_object() || !visible(id, 128) {
             return Err(QuotaFailure::InvalidResponse);
@@ -261,7 +284,7 @@ impl Observation {
             .quota?
             .limits
             .into_iter()
-            .find(|limit| limit.id == "codex")
+.find(|limit| limit.id == "codex")
     }
 
     pub fn is_fresh(&self, now: i64) -> bool {

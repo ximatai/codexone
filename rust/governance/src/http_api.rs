@@ -401,7 +401,7 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
             }
             Endpoint::Accounts => {
                 let mut query = query(request, &["after"])?;
-                self.accounts_document(query.remove("after"), false).await?
+                self.accounts_document(query.remove("after"), false, debug).await?
             }
             Endpoint::Account(id, kind) => {
                 let id = decoded(id)?;
@@ -415,6 +415,14 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
                                 parse(fields.get("mode"))?,
                             )
                             .await?
+                    }
+                    AccountCommand::QuotaReserve => {
+                        if !debug { return Err(Error::Unauthorized); }
+                        let fields = body(request, &["revision", "reservePercent"], &[], false)?;
+                        let account = self.governance.set_quota_reserve_percent(
+                            id, number(&fields, "revision")?, number(&fields, "reservePercent")?
+                        ).await?;
+                        return Ok((StatusCode::OK, json!({"account": self.account_metadata(&account).await?, "quotaReservePercent": number(&fields, "reservePercent")?})));
                     }
                     AccountCommand::DisplayName => {
                         no_query(request)?;
@@ -547,14 +555,19 @@ impl<W: Writer, P: AuthorizationProvider, R: AccountRuntime> GovernanceApi<W, P,
             return Err(Error::AuthorizationUnavailable);
         }
         let _permit = self.capacity.try_acquire().map_err(|_| Error::Capacity)?;
-        self.accounts_document(None, true).await
+        self.accounts_document(None, true, false).await
     }
 
-    async fn accounts_document(&self, after: Option<String>, all: bool) -> Result<Value> {
+    async fn accounts_document(&self, after: Option<String>, all: bool, debug: bool) -> Result<Value> {
         let accounts = self.governance.list_accounts(after).await?;
         let mut entries = Vec::with_capacity(accounts.len());
         for account in &accounts {
             let mut metadata = self.account_metadata(account).await?;
+            if debug {
+                if let Ok(reserve) = self.governance.read_quota_reserve(account.id.clone()).await {
+                    metadata["quotaReservePercent"] = json!(reserve.percent);
+                }
+            }
             metadata["observability"] = self.runtime.observability(&account.id).await?;
             entries.push(metadata);
         }
@@ -605,6 +618,7 @@ enum KeyCommand {
 }
 enum AccountCommand {
     Mode,
+    QuotaReserve,
     DisplayName,
     ForceStop,
     Refresh,
@@ -703,6 +717,9 @@ impl<'a> Endpoint<'a> {
             ("accounts", Some(id), None, &M::PUT) => Self::Account(id, AccountCommand::Mode),
             ("accounts", Some(id), Some("display-name"), &M::PUT) => {
                 Self::Account(id, AccountCommand::DisplayName)
+            }
+            ("accounts", Some(id), Some("quota-reserve"), &M::PUT) => {
+                Self::Account(id, AccountCommand::QuotaReserve)
             }
             ("accounts", Some(id), Some("force-stop"), &M::POST) => {
                 Self::Account(id, AccountCommand::ForceStop)
