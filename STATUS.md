@@ -4,9 +4,9 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.84](https://github.com/ximatai/codexone/releases/tag/v1.26.84)**（2026-12-29），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.85](https://github.com/ximatai/codexone/releases/tag/v1.26.85)**（2026-12-29），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
 
-v1.26.84 支持在管理台在线启用图片模型配置，配置立即对新请求生效，并在热更新期间保持统一的图片并发上限和当前模型费率。升级前请排空请求、核验独立备份并保留原镜像摘要。
+v1.26.85 支持单订阅账号离线迁移，并支持在管理台在线启用图片模型配置，配置立即对新请求生效，并在热更新期间保持统一的图片并发上限和当前模型费率。升级前请排空请求、核验独立备份并保留原镜像摘要。
 
 v1.26.85 增加单订阅账号离线迁移 CLI。管理员可以导出加密迁移包，在另一台服务器通过交互式密码或受控 `--password-fd` 导入。导入使用目标 master key 重新封装凭证，默认拒绝覆盖和重复导入。见[升级指南](docs/guide/backup-upgrade.md)和[变更提案](docs/changes/account-migration/proposal.md)。
 
