@@ -94,8 +94,8 @@ export function RouteReview({
         <Alert color="violet" title="发现图片能力，但服务尚未配置图片模型">
           {imageCapableModels.join("、")}{" "}
           已声明支持图片工具。请回到“模型与路由”的模型目录，打开在线配置向导，确认图片模型、
-          估算费率和并发上限。保存后新请求立即生效。未启用图片能力的 Key 不会自动授权，已选择
-          全部图片模型的 Key 会跟随目录变化。
+          估算费率和并发上限。保存后新请求立即生效。未启用图片能力的 Key
+          不会自动授权，已选择 全部图片模型的 Key 会跟随目录变化。
         </Alert>
       )}
       {traffic.message && (
