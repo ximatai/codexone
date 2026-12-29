@@ -26,3 +26,7 @@
 ## 非目标
 
 本阶段不做管理台入口、业务 HTTP API、批量导出、移动语义、公钥模式或跨账号合并。
+
+## 相关文档
+
+[维护指南](../../guide/backup-upgrade.md) · [主密钥维护](../../operations/master-key-maintenance.md)

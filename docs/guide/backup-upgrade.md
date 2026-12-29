@@ -16,6 +16,32 @@ Compose 默认使用独立 backups 卷，启动 10 分钟后首次备份，随�
 
 离线维护先停服。`codexone --backup <new-absolute-bundle>` 导出一致性 bundle，`--verify-backup <absolute-bundle>` 检查完整性和解密依赖。恢复使用全新空数据目录和原密钥，执行 `--restore <absolute-bundle>` 后进入维护态；按[快照维护](../operations/snapshot-maintenance.md)核对缺失区间与审计基线，换发 Key、重新授权账号，再恢复接单。不要直接复制旧数据库覆盖在线库。
 
+### 单账号离线迁移
+
+迁移命令由网关离线二进制提供。先排空并停止正常 `gateway` 容器，确保只有一个维护容器打开数据卷。标准 Compose 安装可直接运行以下命令，迁移包放在备份卷中，便于用 Docker 工具取出并复制到另一台服务器。
+
+```sh
+docker compose stop gateway
+docker compose run --rm --no-deps gateway \
+  /usr/local/bin/codexone --account-export \
+  /var/backups/codexone/account-migration.pkg ACCOUNT_ID
+
+docker compose run --rm --no-deps gateway \
+  /usr/local/bin/codexone --account-import \
+  /var/backups/codexone/account-migration.pkg
+```
+
+如果已经启动了仅用于维护的唯一 `gateway` 容器，可使用等价的 `exec` 入口。
+
+```sh
+docker compose exec gateway /usr/local/bin/codexone \
+  --account-export /var/backups/codexone/account-migration.pkg ACCOUNT_ID
+docker compose exec gateway /usr/local/bin/codexone \
+  --account-import /var/backups/codexone/account-migration.pkg
+```
+
+不要对正常运行并持有数据库锁的网关执行迁移命令。不要加 `-T`，命令需要保留 TTY 才能从 `/dev/tty` 读取隐藏密码。迁移包只允许当前运维用户读取，文件权限应为 `0600`。确认目标端成功导入并完成核对后，删除源端和目标端的迁移包。
+
 ## 用安装工具切换同库兼容镜像
 
 `codexone-ctl.py` 适用于标准 Linux amd64 Compose 安装，要求 Python 3、Docker、Compose、当前网关正常就绪，以及新旧发行镜像都能安全读写同一份 v19 账本。**先读升级注意，确认凭证信封、模型、Key 规则和恢复状态兼容。** 结构号相同只能通过第一道检查。发生迁移、恢复未核对、服务未就绪或安装模板经过定制时，请走下文的人工流程。
