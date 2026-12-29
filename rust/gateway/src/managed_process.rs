@@ -2358,6 +2358,11 @@ fn directory_rates_and_control_health_survive_normal_entry_points() {
     assert_eq!(full["catalogBytes"], listed.to_string().len());
     assert_eq!(full["models"][1]["defaultEffort"], "persistent");
     assert_eq!(full["models"][1]["defaultValid"], true);
+    assert_eq!(full["protocol"]["clientVersion"], "0.180.0");
+    assert_eq!(full["protocol"]["continuation"]["previousResponseId"], true);
+    assert_eq!(full["protocol"]["continuation"]["incrementalTools"], true);
+    assert_eq!(full["protocol"]["compaction"]["compactEndpoint"], true);
+    assert_eq!(full["protocol"]["headerPolicy"], "bounded");
     assert!(!full.to_string().contains("Synthetic guidance"));
     assert_eq!(
         manage(
