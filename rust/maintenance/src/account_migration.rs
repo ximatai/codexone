@@ -18,7 +18,7 @@ use crate::{Error, Result, audit, now};
 
 const FORMAT: i64 = 1;
 const TTL: i64 = 24 * 60 * 60;
-const KDF_ROUNDS: u32 = 100_000;
+const KDF_ROUNDS: u32 = 600_000;
 const MAX_PACKAGE: usize = 128 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -508,6 +508,33 @@ mod tests {
             .unwrap();
         assert_eq!(audit_count, 1);
         drop(target);
+        assert!(matches!(
+            import_with_password(
+                &target_path,
+                &package_path,
+                &cipher,
+                b"synthetic-password",
+                false,
+            ),
+            Err(Error::Conflict)
+        ));
+        let target_after_duplicate =
+            Database::open_for_credential_maintenance(&target_path).unwrap();
+        let duplicate_account_count: i64 = target_after_duplicate
+            .connection()
+            .query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
+            .unwrap();
+        let duplicate_audit_count: i64 = target_after_duplicate
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM maintenance_events WHERE action='account_import'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(duplicate_account_count, 1);
+        assert_eq!(duplicate_audit_count, 1);
+        drop(target_after_duplicate);
         let package: Package =
             serde_json::from_slice(&std::fs::read(&package_path).unwrap()).unwrap();
         let replay_db = Database::open_for_credential_maintenance(&replay_target_path).unwrap();
