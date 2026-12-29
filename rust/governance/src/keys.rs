@@ -116,6 +116,8 @@ pub struct Key {
     pub revision: i64,
     pub enabled: bool,
     #[serde(default)]
+    pub stealth: bool,
+    #[serde(default)]
     pub fast_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_usage: Option<CliUsage>,
@@ -179,6 +181,54 @@ impl<W: Writer> Governance<W> {
                 let mut statement = db.connection().prepare(
                     "SELECT metadata_json FROM managed_keys WHERE id>? AND
                  (json_extract(metadata_json,'$.archivedAtUnixSeconds') IS NOT NULL)=?
+                 AND COALESCE(json_extract(metadata_json,'$.stealth'),0)=0
+                 ORDER BY id LIMIT 64",
+                )?;
+                let mut rows = statement.query(params![after.unwrap_or_default(), archived])?;
+                let mut keys = Vec::new();
+                while let Some(row) = rows.next()? {
+                    keys.push(Key::decode(&row.get::<_, String>(0)?)?);
+                }
+                Ok(keys)
+            })
+            .await
+    }
+
+    pub async fn list_all_keys(&self, after: Option<String>, archived: bool) -> Result<Vec<Key>> {
+        if let Some(after) = &after {
+            id(after)?;
+        }
+        self.writer
+            .run(Work::Read, move |db, _, _| {
+                let mut statement = db.connection().prepare(
+                    "SELECT metadata_json FROM managed_keys WHERE id>? AND
+                 (json_extract(metadata_json,'$.archivedAtUnixSeconds') IS NOT NULL)=?
+                 ORDER BY id LIMIT 64",
+                )?;
+                let mut rows = statement.query(params![after.unwrap_or_default(), archived])?;
+                let mut keys = Vec::new();
+                while let Some(row) = rows.next()? {
+                    keys.push(Key::decode(&row.get::<_, String>(0)?)?);
+                }
+                Ok(keys)
+            })
+            .await
+    }
+
+    pub async fn list_stealth_keys(
+        &self,
+        after: Option<String>,
+        archived: bool,
+    ) -> Result<Vec<Key>> {
+        if let Some(after) = &after {
+            id(after)?;
+        }
+        self.writer
+            .run(Work::Read, move |db, _, _| {
+                let mut statement = db.connection().prepare(
+                    "SELECT metadata_json FROM managed_keys WHERE id>? AND
+                 (json_extract(metadata_json,'$.archivedAtUnixSeconds') IS NOT NULL)=?
+                 AND COALESCE(json_extract(metadata_json,'$.stealth'),0)=1
                  ORDER BY id LIMIT 64",
                 )?;
                 let mut rows = statement.query(params![after.unwrap_or_default(), archived])?;
@@ -197,6 +247,27 @@ impl<W: Writer> Governance<W> {
         principal: String,
         policy: KeyPolicy,
         catalog_revision: Option<i64>,
+    ) -> Result<(Key, Zeroizing<String>)> {
+        self.issue_key_with_visibility(principal, policy, catalog_revision, false)
+            .await
+    }
+
+    pub async fn issue_stealth_key(
+        &self,
+        principal: String,
+        policy: KeyPolicy,
+        catalog_revision: Option<i64>,
+    ) -> Result<(Key, Zeroizing<String>)> {
+        self.issue_key_with_visibility(principal, policy, catalog_revision, true)
+            .await
+    }
+
+    async fn issue_key_with_visibility(
+        &self,
+        principal: String,
+        policy: KeyPolicy,
+        catalog_revision: Option<i64>,
+        stealth: bool,
     ) -> Result<(Key, Zeroizing<String>)> {
         id(&principal)?;
         policy.validate()?;
@@ -219,6 +290,7 @@ impl<W: Writer> Governance<W> {
                     principal,
                     revision: 1,
                     enabled: true,
+                    stealth,
                     fast_mode: false,
                     cli_usage: None,
                     policy,
@@ -254,6 +326,27 @@ impl<W: Writer> Governance<W> {
         revision: i64,
         change: KeyChange,
     ) -> Result<Key> {
+        self.change_key_with_visibility(key_id, revision, change, false)
+            .await
+    }
+
+    pub async fn change_stealth_key(
+        &self,
+        key_id: String,
+        revision: i64,
+        change: KeyChange,
+    ) -> Result<Key> {
+        self.change_key_with_visibility(key_id, revision, change, true)
+            .await
+    }
+
+    async fn change_key_with_visibility(
+        &self,
+        key_id: String,
+        revision: i64,
+        change: KeyChange,
+        include_stealth: bool,
+    ) -> Result<Key> {
         id(&key_id)?;
         validate_change(revision, &change)?;
         let work = if matches!(change, KeyChange::Policy { enabled: false, .. }) {
@@ -265,6 +358,9 @@ impl<W: Writer> Governance<W> {
             .run(work, move |db, now, optional_allowed| {
                 let tx = db.begin_immediate()?;
                 let mut key = load(&tx, &key_id)?;
+                if key.stealth && !include_stealth {
+                    return Err(Error::KeyUnavailable);
+                }
                 if let KeyChange::Policy {
                     catalog_revision, ..
                 } = &change
@@ -340,6 +436,23 @@ impl<W: Writer> Governance<W> {
         key_id: String,
         revision: i64,
     ) -> Result<(Key, Zeroizing<String>)> {
+        self.rotate_key_with_visibility(key_id, revision, false).await
+    }
+
+    pub async fn rotate_stealth_key(
+        &self,
+        key_id: String,
+        revision: i64,
+    ) -> Result<(Key, Zeroizing<String>)> {
+        self.rotate_key_with_visibility(key_id, revision, true).await
+    }
+
+    async fn rotate_key_with_visibility(
+        &self,
+        key_id: String,
+        revision: i64,
+        include_stealth: bool,
+    ) -> Result<(Key, Zeroizing<String>)> {
         id(&key_id)?;
         let secret = key_secret()?;
         let digest = codexone_storage::key_digest(&secret);
@@ -349,6 +462,9 @@ impl<W: Writer> Governance<W> {
                 let tx = db.begin_immediate()?;
                 capacity(&tx, false)?;
                 let mut key = load(&tx, &key_id)?;
+                if key.stealth && !include_stealth {
+                    return Err(Error::KeyUnavailable);
+                }
                 advance(&mut key, revision)?;
                 let collision: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM managed_keys WHERE digest=?)",

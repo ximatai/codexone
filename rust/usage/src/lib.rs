@@ -108,6 +108,7 @@ pub struct ProtocolExtensions {
 /// immutable context across the sampler and HTTP requests.
 #[derive(Clone)]
 pub struct Context {
+    pub include_stealth: bool,
     pub default_reasoning_efforts: BTreeMap<String, String>,
     pub first_events: HashMap<String, bool>,
     pub clients: Vec<ClientActivity>,
@@ -127,6 +128,7 @@ pub struct Context {
 impl Default for Context {
     fn default() -> Self {
         Self {
+            include_stealth: false,
             default_reasoning_efforts: BTreeMap::new(),
             first_events: HashMap::new(),
             clients: Vec::new(),
@@ -228,22 +230,26 @@ impl Usage {
     ) -> Result<Value> {
         validate_now(now)?;
         let day = self.day;
+        let include_stealth = context.include_stealth;
         match endpoint {
             Endpoint::History => {
-                let query = Query::parse(raw)?;
+                let mut query = Query::parse(raw)?;
+                query.include_stealth = include_stealth;
                 self.reader
                     .read(move |db| history::report(db, &query, day, now))
                     .await
             }
             Endpoint::Breakdown => {
-                let (query, by) = Query::parse_parameters(raw, true)?;
+                let (mut query, by) = Query::parse_parameters(raw, true)?;
+                query.include_stealth = include_stealth;
                 let by = by.ok_or(Error::Invalid)?;
                 self.reader
                     .read(move |db| breakdown::report(db, &query, now, &by))
                     .await
             }
             Endpoint::Performance => {
-                let query = Query::parse(raw)?;
+                let mut query = Query::parse(raw)?;
+                query.include_stealth = include_stealth;
                 self.reader
                     .read(move |db| performance::report(db, &query, now))
                     .await
@@ -274,7 +280,8 @@ impl Usage {
                     .await
             }
             Endpoint::Cost => {
-                let query = Query::parse(raw)?;
+                let mut query = Query::parse(raw)?;
+                query.include_stealth = include_stealth;
                 if query.cursor.is_some() || query.page_only {
                     return Err(Error::Invalid);
                 }
@@ -285,7 +292,7 @@ impl Usage {
             Endpoint::Daily => {
                 let mut values = parameters(raw, &["days", "end", "key", "model", "forecast"])?;
                 let forecast = boolean(&values, "forecast", false)?;
-                let query = daily_query(
+                let mut query = daily_query(
                     day,
                     now,
                     number(&values, "days")?.unwrap_or(7),
@@ -293,6 +300,7 @@ impl Usage {
                     values.remove("key"),
                     values.remove("model"),
                 )?;
+                query.include_stealth = include_stealth;
                 if forecast
                     && (query.end != day.start(now)
                         || query.end - query.start != 7 * DAY
@@ -327,7 +335,14 @@ impl Usage {
                     return Err(Error::Invalid);
                 }
                 self.reader
-                    .read(move |db| summary::options(db, day, &context.default_reasoning_efforts))
+                    .read(move |db| {
+                        summary::options(
+                            db,
+                            day,
+                            &context.default_reasoning_efforts,
+                            include_stealth,
+                        )
+                    })
                     .await
             }
             Endpoint::Keys => {
@@ -337,7 +352,9 @@ impl Usage {
                     true,
                 )?;
                 self.reader
-                    .read(move |db| summary::keys(db, now, day, include_archived))
+                    .read(move |db| {
+                        summary::keys(db, now, day, include_archived, include_stealth)
+                    })
                     .await
             }
             Endpoint::Attention => {

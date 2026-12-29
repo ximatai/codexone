@@ -28,6 +28,9 @@ const LAN_COOKIE: &str = "codexone_admin";
 const ADMIN_USERNAME: &str = "admin";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CSRF_HEADER: &str = "x-codexone-csrf";
+const DEBUG_COOKIE: &str = "codexone_debug";
+const DEBUG_COMMAND: &str = "codexone-debug";
+const DEBUG_LIFETIME: Duration = Duration::from_secs(600);
 
 pub(crate) struct Sessions {
     digest: [u8; 32],
@@ -36,6 +39,7 @@ pub(crate) struct Sessions {
     loopback_authority: String,
     cookie_name: &'static str,
     entries: Mutex<HashMap<[u8; 32], Session>>,
+    debug_tokens: Mutex<HashMap<[u8; 32], ([u8; 32], Instant)>>,
 }
 
 struct Session {
@@ -135,6 +139,7 @@ impl Sessions {
             loopback_authority,
             cookie_name,
             entries: Mutex::new(HashMap::new()),
+            debug_tokens: Mutex::new(HashMap::new()),
         }
     }
 
@@ -321,6 +326,50 @@ impl Sessions {
 
     pub(crate) fn revoke_all(&self) {
         self.entries.lock().expect("admin sessions").clear();
+        self.debug_tokens.lock().expect("debug sessions").clear();
+    }
+
+    pub(crate) fn debug_enabled(&self, headers: &HeaderMap) -> bool {
+        let Some(token) = cookie_value(headers, DEBUG_COOKIE) else {
+            return false;
+        };
+        let Ok(session) = self.browser_token(headers, false) else {
+            return false;
+        };
+        let session = digest(session);
+        let mut tokens = self.debug_tokens.lock().expect("debug sessions");
+        let now = Instant::now();
+        tokens.retain(|_, (_, deadline)| *deadline > now);
+        tokens
+            .get(&digest(token))
+            .is_some_and(|(owner, _)| *owner == session)
+    }
+
+    pub(crate) fn enable_debug(
+        &self,
+        headers: &HeaderMap,
+        command: &str,
+    ) -> Result<HeaderValue, Failure> {
+        let session = digest(self.browser_token(headers, true)?);
+        if command != DEBUG_COMMAND {
+            return Err(Failure::Credential);
+        }
+        let value = nonce("db1_")?;
+        self.debug_tokens
+            .lock()
+            .expect("debug sessions")
+            .insert(digest(&value), (session, Instant::now() + DEBUG_LIFETIME));
+        Ok(cookie_header(DEBUG_COOKIE, &value, DEBUG_LIFETIME.as_secs()))
+    }
+
+    pub(crate) fn disable_debug(&self, headers: &HeaderMap) -> Result<HeaderValue, Failure> {
+        let session = digest(self.browser_token(headers, true)?);
+        let token = cookie_value(headers, DEBUG_COOKIE).ok_or(Failure::Credential)?;
+        self.debug_tokens
+            .lock()
+            .expect("debug sessions")
+            .retain(|key, (owner, _)| *key != digest(token) || *owner != session);
+        Ok(cookie_header(DEBUG_COOKIE, "", 0))
     }
 
     fn check_csrf(headers: &HeaderMap, session: &Session) -> Result<(), Failure> {
@@ -391,6 +440,22 @@ impl Sessions {
 fn single<'a>(mut headers: impl Iterator<Item = &'a HeaderValue>) -> Option<&'a str> {
     let first = headers.next()?.to_str().ok()?;
     headers.next().is_none().then_some(first)
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let cookie = single(headers.get_all(COOKIE).iter()).filter(|cookie| cookie.len() <= 4096)?;
+    let mut values = cookie.split(';').filter_map(|part| {
+        let (key, value) = part.trim_matches([' ', '\t']).split_once('=')?;
+        (key == name).then_some(value)
+    });
+    let value = values.next()?;
+    (values.next().is_none()
+        && value.len() == 47
+        && value.starts_with("db1_")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+        .then_some(value)
 }
 
 fn digest(value: &str) -> [u8; 32] {

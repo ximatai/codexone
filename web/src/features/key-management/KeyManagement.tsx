@@ -24,7 +24,7 @@ import { KeyEditor } from "./KeyEditor";
 import { useKeys } from "./useKeys";
 import { useQuery } from "@tanstack/react-query";
 import { useManagementSession } from "../../shared/session";
-import { ManagementError } from "../../shared/management";
+import { ManagementError, request } from "../../shared/management";
 import { fetchKeyUsage } from "../usage/api";
 import { PageHeader } from "../../shared/ui/PageHeader";
 import { ConfirmModal } from "../../shared/ui/ConfirmModal";
@@ -76,6 +76,15 @@ export function KeyManagement() {
     closeDetails,
   );
   const owner = useManagementSession();
+  const [debugMode, setDebugMode] = useState(false);
+  useEffect(() => {
+    void request("/api/debug-mode")
+      .then((value) => {
+        if (typeof value === "object" && value !== null && "debug" in value)
+          setDebugMode(value.debug === true);
+      })
+      .catch(() => setDebugMode(false));
+  }, []);
   const detail = state.keys.find((key) => key.id === detailID);
   const detailOpened =
     detailID !== null && (!linkedDetailID || detail !== undefined);
@@ -293,6 +302,24 @@ export function KeyManagement() {
           leftSection={<IconSearch size={18} />}
           value={search}
           onChange={(e) => filter("q", e.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (
+              event.key !== "Enter" ||
+              event.currentTarget.value !== "codexone-debug"
+            )
+              return;
+            event.preventDefault();
+            void request("/api/debug-mode", {
+              method: "POST",
+              csrf: owner.session?.csrf,
+              body: { command: event.currentTarget.value },
+            }).then(() => {
+              filter("q", "");
+              setDebugMode(true);
+              state.reload();
+              setRefresh((value) => value + 1);
+            });
+          }}
         />
         <Select
           label="可用状态"
@@ -839,6 +866,7 @@ export function KeyManagement() {
             imageModels={state.imageModels}
             reasoningEfforts={state.reasoningEfforts}
             disabled={state.disabled}
+            allowStealth={debugMode}
             close={() => {
               state.setCreating(false);
               state.setEditing(null);

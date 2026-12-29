@@ -45,9 +45,11 @@ impl Usage {
         self.reader
             .read(move |db| {
                 let flight = activity(db, now, day, &context);
-                let daily = daily_query(day, now, 7, None, None, None)
-                    .and_then(|query| summary::daily(db, &query, day, now, false));
-                let keys = summary::keys(db, now, day, false);
+                let daily = daily_query(day, now, 7, None, None, None).and_then(|mut query| {
+                    query.include_stealth = context.include_stealth;
+                    summary::daily(db, &query, day, now, false)
+                });
+                let keys = summary::keys(db, now, day, false, context.include_stealth);
                 let headroom = summary::headroom(db, now, day, &context);
                 Ok(BTreeMap::from([
                     (OverviewSource::InFlight, flight),

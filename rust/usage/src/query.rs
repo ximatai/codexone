@@ -224,6 +224,7 @@ pub(crate) struct Query {
     pub cursor: Option<Cursor>,
     pub limit: usize,
     pub page_only: bool,
+    pub include_stealth: bool,
 }
 
 impl Query {

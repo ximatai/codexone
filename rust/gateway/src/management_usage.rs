@@ -120,7 +120,7 @@ impl ManagementUsage {
             || (method == Method::GET && path == "/api/runtime/storage")
     }
 
-    pub async fn route(&self, request: &Request<Bytes>) -> Response<Bytes> {
+    pub async fn route(&self, request: &Request<Bytes>, include_stealth: bool) -> Response<Bytes> {
         let path = request.uri().path().trim_end_matches('/');
         let now = unix_now();
         if crate::system::System::matches(request.method(), path) {
@@ -140,7 +140,7 @@ impl ManagementUsage {
         } else {
             Value::Null
         };
-        let context = match path {
+        let mut context = match path {
             "/api/usage/options" => Context {
                 default_reasoning_efforts: (self.defaults)(),
                 ..self.context(storage)
@@ -148,6 +148,7 @@ impl ManagementUsage {
             "/api/attention" => self.attention_context(storage),
             _ => self.context(storage),
         };
+        context.include_stealth = include_stealth;
         self.usage
             .route(request, now, Arc::new(context))
             .await

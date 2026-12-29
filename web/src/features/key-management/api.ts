@@ -16,6 +16,7 @@ export interface ManagedKey {
   principal: string;
   revision: number;
   enabled: boolean;
+  stealth?: boolean;
   fastMode?: boolean;
   cliUsage?: { monthlyBudgetCents: number | null };
   models: string[] | null;
@@ -35,6 +36,7 @@ export interface ImagePermissions {
   imageModels?: string[] | null;
 }
 export interface KeyDraft extends ImagePermissions {
+  stealth?: boolean;
   catalogRevision?: number;
   displayName?: string | null;
   principal: string;
@@ -147,6 +149,7 @@ export function parseKey(value: unknown): ManagedKey {
         }),
     principal: data.principal,
     enabled: data.enabled,
+    ...(data.stealth === undefined ? {} : { stealth: boolean(data.stealth) }),
     ...(budget === undefined
       ? {}
       : {

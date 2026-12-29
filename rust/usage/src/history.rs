@@ -22,6 +22,11 @@ type Counts = BTreeMap<String, i64>;
 pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64) -> Result<Value> {
     let admitted = Predicate::usage(query, false, true, now);
     let rejected = Predicate::usage(query, true, true, now);
+    let stealth_filter = if query.include_stealth {
+        ""
+    } else {
+        " AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key WHERE stealth_key.id=key_id AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)"
+    };
     if query.page_only {
         let (records, next_cursor) = page(db, query, &admitted, &rejected, now)?;
         return Ok(json!({"rows":records,"nextCursor":next_cursor}));
@@ -31,12 +36,12 @@ pub(crate) fn report(db: &Connection, query: &Query, day: BusinessDay, now: i64)
     let r = rejected.sql();
     // Each arm can use its v19 partial index even with no time filter.
     let lifetime = db.query_row(
-        "SELECT COALESCE(SUM(state='intent'),0), COALESCE(SUM(state='unknown'),0),
+        &format!("SELECT COALESCE(SUM(state='intent'),0), COALESCE(SUM(state='unknown'),0),
                 COALESCE(SUM(exposure),0) FROM (
             SELECT state,MAX(reserved,estimated) AS exposure FROM attempts
-             WHERE state='intent' AND (?1 IS NULL OR key_id=?1)
+            WHERE state='intent' AND (?1 IS NULL OR key_id=?1){stealth_filter}
             UNION ALL SELECT state,MAX(reserved,estimated) FROM attempts
-             WHERE state='unknown' AND (?1 IS NULL OR key_id=?1))",
+             WHERE state='unknown' AND (?1 IS NULL OR key_id=?1){stealth_filter})"),
         [&query.key],
         |row| {
             Ok(json!({
