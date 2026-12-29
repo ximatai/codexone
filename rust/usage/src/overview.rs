@@ -223,7 +223,13 @@ fn activity(db: &Connection, now: i64, day: BusinessDay, context: &Context) -> R
     if context.clients.len() > 1024 {
         return Err(Error::Capacity);
     }
-    let mut document = summary::in_flight(db, now, 200, &context.first_events)?;
+    let mut document = summary::in_flight(
+        db,
+        now,
+        200,
+        &context.first_events,
+        context.include_stealth,
+    )?;
     document["rows"]
         .as_array_mut()
         .expect("in-flight rows are an array")

@@ -257,7 +257,7 @@ impl Usage {
             Endpoint::ModelIdle => {
                 parameters(raw, &[])?;
                 self.reader
-                    .read(move |db| model_evidence::idle(db, now))
+                    .read(move |db| model_evidence::idle(db, now, include_stealth))
                     .await
             }
             Endpoint::ModelEvidence => {
@@ -327,7 +327,9 @@ impl Usage {
                     return Err(Error::Invalid);
                 }
                 self.reader
-                    .read(move |db| summary::in_flight(db, now, limit, &context.first_events))
+                    .read(move |db| {
+                        summary::in_flight(db, now, limit, &context.first_events, include_stealth)
+                    })
                     .await
             }
             Endpoint::Options => {

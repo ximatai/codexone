@@ -182,8 +182,13 @@ pub(crate) fn in_flight(
     now: i64,
     limit: i64,
     first_events: &HashMap<String, bool>,
+    include_stealth: bool,
 ) -> Result<Value> {
-    let rows = rows(db, "
+    let stealth_filter = if include_stealth { "" } else { "
+          AND NOT EXISTS (SELECT 1 FROM managed_keys stealth_key
+              WHERE stealth_key.id=a.key_id
+                AND COALESCE(json_extract(stealth_key.metadata_json,'$.stealth'),0)=1)" };
+    let rows = rows(db, &format!("
         SELECT a.id,a.key_id,COALESCE(json_extract(k.metadata_json,'$.principal'),
             CASE WHEN json_extract(a.admission_json,'$.mode')='priming' THEN a.principal END),
           json_extract(a.admission_json,'$.model'),COALESCE(json_extract(a.admission_json,'$.mode'),'generation'),
@@ -191,7 +196,8 @@ pub(crate) fn in_flight(
           json_extract(a.admission_json,'$.reasoningEffort'),json_extract(a.admission_json,'$.requestMetadataRecorded'),
           json_extract(a.admission_json,'$.serviceTier')
         FROM attempts a LEFT JOIN managed_keys k ON k.id=a.key_id LEFT JOIN accounts c ON c.id=a.identity
-        WHERE a.state='intent' ORDER BY a.created_at_epoch DESC,a.id DESC LIMIT ?", &[limit.into()], |row| {
+        WHERE a.state='intent'{stealth_filter}
+        ORDER BY a.created_at_epoch DESC,a.id DESC LIMIT ?"), &[limit.into()], |row| {
         let id: String = row.get(0)?;
         let start: Option<i64> = row.get(7)?;
         let mut record = json!({
