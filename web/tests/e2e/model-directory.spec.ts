@@ -2,6 +2,96 @@ import { expect, test } from "./fixtures";
 import { expectNoHorizontalOverflow } from "./layout";
 import { reviewFixture } from "./ui-review-fixture";
 
+test("offers manual image setup when discovery omits the capability declaration", async ({
+  page,
+}) => {
+  const fixture = await reviewFixture(page);
+  let revision = 4;
+  let configured = false;
+  let conflict = true;
+  const writes: string[] = [];
+  const document = () => ({
+    revision,
+    active: [
+      {
+        id: "demo-sol",
+        state: "enabled",
+        reasoningEfforts: ["medium"],
+        defaultReasoningEffort: "medium",
+      },
+    ],
+    retired: [],
+    candidates: [],
+    imageModels: configured ? ["gpt-image-2"] : [],
+    imageGeneration: configured
+      ? {
+          defaultModel: "gpt-image-2",
+          models: [
+            {
+              id: "gpt-image-2",
+              inputMicrosPerMillion: 5_000_000,
+              outputMicrosPerMillion: 30_000_000,
+            },
+          ],
+        }
+      : null,
+    imageConcurrency: configured ? 2 : undefined,
+    account: "synthetic-account-0",
+    candidateModels: ["demo-sol"],
+    fetchedAt: 1_785_000_000,
+  });
+  await page.route("**/api/models", async (route) => {
+    await route.fulfill({ json: document() });
+  });
+  await page.route("**/api/models/images", async (route) => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().postDataJSON()).toEqual({
+      revision: 4,
+      enabled: true,
+      defaultModel: "gpt-image-2",
+      models: [
+        {
+          id: "gpt-image-2",
+          inputMicrosPerMillion: 5_000_000,
+          outputMicrosPerMillion: 30_000_000,
+        },
+      ],
+      imageConcurrency: 2,
+    });
+    writes.push("/api/models/images");
+    if (conflict) {
+      conflict = false;
+      return route.fulfill({
+        status: 409,
+        json: { error: { code: "revision_conflict" } },
+      });
+    }
+    configured = true;
+    revision++;
+    await route.fulfill({ json: document() });
+  });
+  await page.route("**/api/keys/options", (route) =>
+    route.fulfill({ json: { models: ["demo-sol"], imageModels: [] } }),
+  );
+  await page.goto("/#/models");
+  const alert = page.getByRole("alert", {
+    name: "未声明图片能力，但可以手动配置",
+  });
+  await expect(alert).toContainText("上游未返回能力声明，请确认订阅权限");
+  await page.getByRole("button", { name: "手动配置图片能力" }).click();
+  const modal = page.getByRole("dialog", { name: "手动配置图片能力" });
+  await expect(modal).toContainText("上游未返回能力声明，请确认订阅权限");
+  await modal.getByRole("button", { name: "在线启用图片能力" }).click();
+  await expect(modal).toContainText("图片配置保存失败");
+  await modal.getByRole("button", { name: "在线启用图片能力" }).click();
+  await expect(modal).not.toBeVisible();
+  await expect(page.getByText("gpt-image-2", { exact: true })).toBeVisible();
+  expect(writes).toEqual(["/api/models/images", "/api/models/images"]);
+  expect(fixture.writes.some(({ path }) => path.startsWith("/api/keys"))).toBe(
+    false,
+  );
+});
+
 test("reviews enabled model profile changes before applying incompatible settings", async ({
   page,
 }) => {

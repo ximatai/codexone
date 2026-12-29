@@ -21,6 +21,7 @@ import {
 
 export function ImageCapabilityWizard({
   models,
+  manual = false,
   opened,
   onClose,
   revision,
@@ -28,6 +29,7 @@ export function ImageCapabilityWizard({
   onSaved,
 }: {
   models: Model[];
+  manual?: boolean;
   opened: boolean;
   onClose: () => void;
   revision?: number;
@@ -74,10 +76,17 @@ export function ImageCapabilityWizard({
     }
   }
   return (
-    <Modal opened={opened} onClose={onClose} title="配置图片能力向导" size="lg">
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={manual ? "手动配置图片能力" : "配置图片能力向导"}
+      size="lg"
+    >
       <Stack gap="md">
         <Alert color="violet" icon={<IconPhoto size={16} />}>
-          已从账号发现 {models.map((model) => model.id).join("、")} 的图片能力。
+          {manual
+            ? "上游未返回能力声明，请确认订阅权限。"
+            : `已从账号发现 ${models.map((model) => model.id).join("、")} 的图片能力。`}
           在线启用会把图片模型目录写入数据库并立即对新请求生效。未启用图片能力的
           Key 不会自动授权，已选择全部图片模型的 Key 会跟随目录变化。
         </Alert>

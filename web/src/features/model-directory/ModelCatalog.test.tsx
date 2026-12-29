@@ -65,3 +65,20 @@ it("does not show the setup prompt when discovery reports no image capability", 
     }),
   ).not.toBeInTheDocument();
 });
+
+it("offers manual image setup after a completed discovery without a capability declaration", () => {
+  renderCatalog(
+    directory({
+      active: [{ ...capable, imageGeneration: undefined }],
+      candidateModels: ["gpt-6.1-sol"],
+      account: "synthetic-account",
+      fetchedAt: 1_785_000_000,
+    }),
+  );
+  expect(
+    screen.getByRole("alert", { name: "未声明图片能力，但可以手动配置" }),
+  ).toHaveTextContent("上游未返回能力声明，请确认订阅权限");
+  expect(
+    screen.getByRole("button", { name: "手动配置图片能力" }),
+  ).toBeInTheDocument();
+});
