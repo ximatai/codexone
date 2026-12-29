@@ -235,6 +235,15 @@ impl DataPlane {
                 .await
                 .unwrap_or_else(|error| error.reply(&request_id, HeaderMap::new()));
         }
+        if self.websocket.is_none()
+            && request
+                .headers()
+                .get(header::UPGRADE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+        {
+            crate::diagnostics::websocket_upgrade_rejected("upstream_transport_http");
+        }
         let result = async {
             if let Some(connector) = &self.websocket
                 && let Some(mut response) = codexone_websocket::upgrade_response(&request, true)?

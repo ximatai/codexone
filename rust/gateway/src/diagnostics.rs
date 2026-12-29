@@ -41,6 +41,7 @@ static REQUEST_SHAPES: Gate<16> = Gate::new();
 static COMPACT_FAILURES: Gate<16> = Gate::new();
 static WEBSOCKET_ENDS: Gate<16> = Gate::new();
 static WEBSOCKET_INGRESS: Gate<16> = Gate::new();
+static WEBSOCKET_REJECTIONS: Gate<16> = Gate::new();
 static HTTP_INGRESS: Gate<16> = Gate::new();
 static UPLOAD_TIMEOUTS: Gate<16> = Gate::new();
 static EXTENSION_LOGS: Gate<128> = Gate::new();
@@ -146,6 +147,12 @@ pub(crate) fn websocket_ingress(
     eprintln!(
         "Responses WebSocket ingress connection_id={connection_id} stage={stage} request_id={request_id}"
     );
+}
+
+pub(crate) fn websocket_upgrade_rejected(reason: &'static str) {
+    if WEBSOCKET_REJECTIONS.admit() {
+        eprintln!("Responses WebSocket upgrade rejected reason={reason}");
+    }
 }
 
 pub(crate) fn websocket_session_end(
