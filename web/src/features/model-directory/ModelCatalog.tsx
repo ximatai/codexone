@@ -12,6 +12,7 @@ import {
 import { IconHistory, IconPhoto, IconSearch } from "@tabler/icons-react";
 import type { Directory, Model } from "./api";
 import { discoveredImageCapableModels } from "./image-capability";
+import { ImageCapabilityWizard } from "./ImageCapabilityWizard";
 import styles from "./ModelDirectory.module.css";
 
 export function ModelCatalog({
@@ -26,6 +27,7 @@ export function ModelCatalog({
   busy: boolean;
 }) {
   const [search, setSearch] = useState("");
+  const [wizardOpen, setWizardOpen] = useState(false);
   const { active, retired, imageModels } = directory;
   const query = search.trim().toLowerCase();
   const matches = (id: string) => id.toLowerCase().includes(query);
@@ -45,8 +47,22 @@ export function ModelCatalog({
           `imageGeneration`，填写图片模型
           ID、估算费率和默认模型，完成配置检查并重启网关。重启后，访问密钥编辑器才会出现“图片生成与参考图编辑”开关。已有
           Key 不会自动获得图片权限。
+          <Button
+            size="xs"
+            variant="light"
+            color="violet"
+            mt="sm"
+            onClick={() => setWizardOpen(true)}
+          >
+            打开配置向导
+          </Button>
         </Alert>
       )}
+      <ImageCapabilityWizard
+        models={imageCapableHosts}
+        opened={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+      />
       <Group justify="space-between" gap="xs">
         <Group gap="xs">
           <Title order={2} size="h4">
