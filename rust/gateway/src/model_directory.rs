@@ -40,6 +40,16 @@ pub struct Snapshot {
     routing: Routing,
     #[serde(default)]
     auto_discovery: bool,
+    #[serde(default)]
+    pub image_generation: Option<ImageConfiguration>,
+    #[serde(default = "default_image_concurrency")]
+    pub image_concurrency: u8,
+    #[serde(default)]
+    image_state_initialized: bool,
+}
+
+fn default_image_concurrency() -> u8 {
+    2
 }
 
 // Preserve the legacy string representation for a single pinned account.
@@ -138,12 +148,16 @@ impl Snapshot {
         row["routeAccounts"] = json!(ids);
     }
 
-    fn validate(&self, images: Option<&ImageConfiguration>) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         if !self.account_for_model.values().all(AccountScope::valid)
             || !self.routing.valid()
             || !valid_models(&self.active)
             || (!self.retired.is_empty() && !valid_models(&self.retired))
-            || images.is_some_and(|images| !images.is_valid(&self.active))
+            || !(1..=8).contains(&self.image_concurrency)
+            || self
+                .image_generation
+                .as_ref()
+                .is_some_and(|images| !images.is_valid(&self.active))
         {
             return Err(Error::InvalidCommand);
         }
@@ -239,10 +253,17 @@ impl Directory {
             account_for_model: HashMap::new(),
             routing: Routing::default(),
             auto_discovery: false,
+            image_generation: None,
+            image_concurrency: default_image_concurrency(),
+            image_state_initialized: false,
         });
-        snapshot
-            .validate(config.image_generation.as_ref())
-            .map_err(|_| Error::Unavailable)?;
+        let mut snapshot = snapshot;
+        if !snapshot.image_state_initialized {
+            snapshot.image_generation = config.image_generation.clone();
+            snapshot.image_concurrency = config.image_concurrency;
+            snapshot.image_state_initialized = true;
+        }
+        snapshot.validate().map_err(|_| Error::Unavailable)?;
         let (history, capabilities) = writer
             .run(Work::Read, |db, _, _| {
                 Ok(maintenance::load(db.connection()))
@@ -294,7 +315,7 @@ impl Directory {
     }
 
     fn image_models(&self) -> Vec<String> {
-        self.config
+        self.snapshot()
             .image_generation
             .iter()
             .flat_map(|images| &images.models)
@@ -340,6 +361,10 @@ impl Directory {
                     let body = serde_json::from_slice::<Value>(&body.encode(false)).map_err(|_| Error::InvalidCommand)?;
                     let fields = body.as_object().ok_or(Error::InvalidCommand)?;
                     if matches!(route,Endpoint::Preview){return self.preview(fields).await;}
+                    if matches!(route, Endpoint::Images) {
+                        self.change_images(fields).await?;
+                        return Ok(self.document());
+                    }
                     if matches!(route, Endpoint::Compatibility) {
                         return self.compatibility(fields).await;
                     }
@@ -625,6 +650,12 @@ impl Directory {
             .iter()
             .filter(|(_, entry)| (0..DISCOVERY_TTL).contains(&(now - entry.observed_at)))
             .collect();
+        let image_models: Vec<_> = snapshot
+            .image_generation
+            .iter()
+            .flat_map(|images| &images.models)
+            .map(|model| model.id.clone())
+            .collect();
         json!({
             "autoDiscovery":snapshot.auto_discovery,
             "historyCount":state.history.as_ref().map(Vec::len),
@@ -633,7 +664,10 @@ impl Directory {
                 "inherited":self.inherited,"effective":snapshot.routing.effective(self.inherited)},
             "observations":observations,"observationTtlSeconds":DISCOVERY_TTL,
             "revision": snapshot.revision, "active": active, "retired": retired, "candidates": candidates,
-            "imageModels": self.image_models(), "account": discovery.map(|entry| &entry.account),
+            "imageModels": image_models,
+            "imageGeneration": snapshot.image_generation,
+            "imageConcurrency": snapshot.image_concurrency,
+            "account": discovery.map(|entry| &entry.account),
             "candidateAccountRevision":discovery.map(|d|d.account_revision),
             "candidateModels":discovery.map(|d|d.entries.iter().filter_map(|e|e["slug"].as_str()).collect::<Vec<_>>()),
             "candidateRevision": discovery.map(|entry| &entry.revision), "fetchedAt": discovery.map(|entry| entry.fetched_at),
@@ -765,10 +799,15 @@ impl Directory {
             if let Some(scope) = body.get("routeAccounts") {
                 next.set_scope(id, scope)?;
             }
+            if !next.image_state_initialized {
+                next.image_generation = self.config.image_generation.clone();
+                next.image_concurrency = self.config.image_concurrency;
+                next.image_state_initialized = true;
+            }
             if body.contains_key("routeAccounts") || matches!(route, Endpoint::Restore) {
                 check_accounts.extend(next.route_accounts(id).iter().cloned());
             }
-            next.validate(self.config.image_generation.as_ref())?;
+            next.validate()?;
             (next, account, state.snapshot.clone(), check_accounts)
         };
         let images = self.image_models();
@@ -841,6 +880,98 @@ impl Directory {
             Ok(())
         }).await
     }
+
+    async fn change_images(&self, body: &Map<String, Value>) -> Result<()> {
+        if !fields_only(
+            body,
+            &[
+                "revision",
+                "enabled",
+                "defaultModel",
+                "models",
+                "imageConcurrency",
+            ],
+        ) {
+            return Err(Error::InvalidCommand);
+        }
+        let expected = body
+            .get("revision")
+            .and_then(Value::as_i64)
+            .filter(|revision| (0..i64::MAX).contains(revision))
+            .ok_or(Error::InvalidCommand)?;
+        let enabled = body
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or(Error::InvalidCommand)?;
+        let concurrency = body
+            .get("imageConcurrency")
+            .and_then(Value::as_i64)
+            .and_then(|value| u8::try_from(value).ok())
+            .filter(|value| (1..=8).contains(value))
+            .ok_or(Error::InvalidCommand)?;
+        let image_generation = if enabled {
+            let default_model = body
+                .get("defaultModel")
+                .and_then(Value::as_str)
+                .ok_or(Error::InvalidCommand)?;
+            let models = body.get("models").ok_or(Error::InvalidCommand)?;
+            Some(
+                serde_json::from_value(json!({"defaultModel": default_model, "models": models}))
+                    .map_err(|_| Error::InvalidCommand)?,
+            )
+        } else {
+            None
+        };
+        let (next, previous) = {
+            let state = self.state.lock().unwrap();
+            if state.snapshot.revision != expected {
+                return Err(Error::Conflict);
+            }
+            let mut next = (*state.snapshot).clone();
+            next.revision += 1;
+            next.image_generation = image_generation;
+            next.image_concurrency = concurrency;
+            next.image_state_initialized = true;
+            next.validate()?;
+            (next, state.snapshot.clone())
+        };
+        let state = self.state.clone();
+        self.writer
+            .run(Work::Optional, move |db, _, _| {
+                let serialized = serde_json::to_string(&next).map_err(|_| Error::Unavailable)?;
+                if serialized.len() > DIRECTORY_BYTES {
+                    return Err(Error::Capacity);
+                }
+                let tx = db.begin_immediate()?;
+                let actual: i64 = tx.query_row(
+                    "SELECT coalesce((SELECT revision FROM model_directory WHERE singleton=1),0)",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if actual != expected {
+                    return Err(Error::Conflict);
+                }
+                let saved = crate::unix_time();
+                if state.lock().unwrap().history.is_some() {
+                    maintenance::save(&tx, &previous, saved)?;
+                }
+                let images: Vec<String> = next
+                    .image_generation
+                    .as_ref()
+                    .map(|images| images.models.iter().map(|model| model.id.clone()).collect())
+                    .unwrap_or_default();
+                store(&tx, &next, &serialized, &images)?;
+                tx.commit()?;
+                let mut current = state.lock().unwrap();
+                if let Some(history) = &mut current.history {
+                    history.insert(0, (saved, previous));
+                    history.truncate(5);
+                }
+                current.snapshot = Arc::new(next);
+                Ok(())
+            })
+            .await
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -859,6 +990,7 @@ enum Endpoint<'a> {
     Rates,
     Reasoning,
     Profile,
+    Images,
     Refresh(&'a str),
 }
 
@@ -879,6 +1011,7 @@ impl<'a> Endpoint<'a> {
             (&Method::PUT, "/api/models/rates") => Self::Rates,
             (&Method::PUT, "/api/models/reasoning") => Self::Reasoning,
             (&Method::PUT, "/api/models/profile") => Self::Profile,
+            (&Method::PUT, "/api/models/images") => Self::Images,
             (&Method::POST, path) => {
                 let account = path
                     .strip_prefix("/api/accounts/")?

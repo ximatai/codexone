@@ -1030,6 +1030,14 @@ export function ModelDirectory() {
                 directory={data}
                 row={row}
                 busy={!!working}
+                csrf={owner.session.csrf}
+                onImageConfigured={() => {
+                  setFailure("");
+                  setNotice(
+                    "图片能力已在线启用。现有 Key 仍需单独授权图片模型。",
+                  );
+                  void query.refetch();
+                }}
                 history={
                   !masked && accounts.data
                     ? () => {

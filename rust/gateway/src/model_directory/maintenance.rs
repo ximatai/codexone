@@ -54,7 +54,7 @@ fn load_history(db: &Connection) -> Result<Saved> {
             if snapshot.revision < 0 || snapshot.revision != row.get::<_, i64>(2)? {
                 return Err(Error::Unavailable);
             }
-            snapshot.validate(None)?;
+            snapshot.validate()?;
             history.push((row.get(0)?, Arc::new(snapshot)));
         }
     }

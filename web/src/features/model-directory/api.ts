@@ -80,6 +80,23 @@ const directory = z.object({
   retired: z.array(model).max(32),
   candidates: z.array(model).max(128),
   imageModels: z.array(z.string().max(128)).max(16),
+  imageGeneration: z
+    .object({
+      defaultModel: z.string().min(1).max(128),
+      models: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(128),
+            hostModel: z.string().max(128).optional(),
+            inputMicrosPerMillion: z.number().int().min(0).max(500_000_000),
+            outputMicrosPerMillion: z.number().int().min(0).max(500_000_000),
+          }),
+        )
+        .max(16),
+    })
+    .nullable()
+    .optional(),
+  imageConcurrency: z.number().int().min(1).max(8).optional(),
   account: z.string().nullable(),
   candidateModels: z.array(z.string().max(128)).max(128).nullish(),
   candidateAccountRevision: z.number().int().nullish(),
@@ -96,6 +113,27 @@ export function parse(value: unknown): Directory {
 
 export async function fetchDirectory(signal?: AbortSignal) {
   return parse(await request("/api/models", { signal }));
+}
+
+export async function updateImageConfiguration(
+  body: {
+    revision: number;
+    enabled: boolean;
+    defaultModel?: string;
+    models?: unknown[];
+    imageConcurrency: number;
+  },
+  csrf: string,
+  signal?: AbortSignal,
+) {
+  return parse(
+    await request("/api/models/images", {
+      method: "PUT",
+      csrf,
+      body,
+      signal,
+    }),
+  );
 }
 const previewSchema = z.object({
   autoResetInSeconds: z.number().int().positive().max(21600).optional(),

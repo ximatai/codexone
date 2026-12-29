@@ -67,8 +67,9 @@ impl Upgrade {
         };
         trace("upgrade_ready");
         let _client = clients.map(|clients| clients.register(&session.key_id));
+        let configuration = session.images.current_configuration();
         let options = NativeOptions {
-            budget: super::budget(session.images.configuration().budget, false),
+            budget: super::budget(configuration.budget, false),
         };
         let socket = websocket::downstream_socket(TokioIo::new(io), self.bodies);
         let began = Instant::now();
@@ -136,7 +137,7 @@ impl Session {
                 (Authorization::Static(auth), id, None)
             }
         };
-        let config = images.configuration();
+        let config = images.current_configuration();
         let forwarded = headers::client(
             headers,
             &JsonValue::Null,
@@ -333,8 +334,11 @@ impl NativeApplication for Session {
 
     fn first_response_timeout(&self, attempt: &TurnAttempt) -> Option<std::time::Duration> {
         Some(
-            super::budget(self.images.configuration().budget, attempt.inner.images())
-                .first_response,
+            super::budget(
+                self.images.current_configuration().budget,
+                attempt.inner.images(),
+            )
+            .first_response,
         )
     }
 
@@ -562,10 +566,10 @@ impl Session {
             response_id: &snapshot.response_id,
             uses_responses_lite: snapshot.uses_lite,
         });
-        let config = self.images.configuration();
-        let ids = data::image_ids(config);
+        let config = self.images.current_configuration();
+        let ids = data::image_ids(&config);
         let mut request =
-            websocket::parse_create(document, data::image_models(config, &ids), previous)?;
+            websocket::parse_create(document, data::image_models(&config, &ids), previous)?;
         let snapshot = match &self.authorization {
             Authorization::Managed(route, _) => route.snapshot(),
             Authorization::Static(_) => None,
@@ -633,8 +637,8 @@ impl Session {
         deadline: Instant,
         rejection: &mut diagnostics::Rejection,
     ) -> Result<Admitted<TurnAttempt, Identity>, ResponseError> {
-        let config = self.images.configuration();
-        let ids = data::image_ids(config);
+        let config = self.images.current_configuration();
+        let ids = data::image_ids(&config);
         if let (Some(fixed), Some(key)) = (&identity, &input.key)
             && (fixed.owner.key != key.id() || fixed.owner.principal != key.principal())
         {
@@ -665,7 +669,7 @@ impl Session {
             }
         });
         let (mut admission, usage, reasoning_context) = data::prepare_admission(
-            config,
+            &config,
             models,
             &ids,
             &input.protocol_request,
@@ -689,7 +693,7 @@ impl Session {
                 let hints = response::bindings(input.protocol_request.affinity_hints);
                 let updated;
                 let admitted_route = if let Some(snapshot) = &snapshot {
-                    updated = route.versioned(config, snapshot)?;
+                    updated = route.versioned(&config, snapshot)?;
                     &updated
                 } else {
                     route.as_ref()

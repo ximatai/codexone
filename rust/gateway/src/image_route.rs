@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use codexone_config::ResponsesConfiguration;
@@ -40,7 +40,9 @@ self_cell! {
 }
 
 pub struct NativeImages {
-    configured: ConfiguredImages,
+    base_configuration: ResponsesConfiguration,
+    upstream: HttpUpstream,
+    configured: Mutex<(i64, Arc<ConfiguredImages>)>,
     base: Uri,
     account_headers: HeaderMap,
     managed: Option<Arc<ManagedRoute>>,
@@ -65,11 +67,14 @@ impl NativeImages {
         if let Some(authorization) = authorization {
             account_headers.insert(header::AUTHORIZATION, authorization.clone());
         }
+        let configured = ConfiguredImages::try_new(configuration.clone(), |configuration| {
+            ImageService::new(configuration, upstream.clone())
+        })
+        .map_err(|_| ())?;
         Ok(Self {
-            configured: ConfiguredImages::try_new(configuration, |configuration| {
-                ImageService::new(configuration, upstream)
-            })
-            .map_err(|_| ())?,
+            base_configuration: configuration,
+            upstream,
+            configured: Mutex::new((-1, Arc::new(configured))),
             base,
             account_headers,
             managed,
@@ -78,7 +83,39 @@ impl NativeImages {
     }
 
     pub fn configuration(&self) -> &ResponsesConfiguration {
-        self.configured.borrow_owner()
+        &self.base_configuration
+    }
+
+    pub fn current_configuration(&self) -> ResponsesConfiguration {
+        self.live_configuration()
+    }
+
+    fn live_configuration(&self) -> ResponsesConfiguration {
+        let mut configuration = self.base_configuration.clone();
+        if let Some(snapshot) = self.managed.as_deref().and_then(ManagedRoute::snapshot) {
+            configuration.image_generation = snapshot.image_generation.clone();
+            configuration.image_concurrency = snapshot.image_concurrency;
+        }
+        configuration
+    }
+
+    fn current_configured(&self) -> Result<Arc<ConfiguredImages>, ()> {
+        let revision = self
+            .managed
+            .as_deref()
+            .and_then(ManagedRoute::snapshot)
+            .map_or(-1, |snapshot| snapshot.revision);
+        let mut configured = self.configured.lock().map_err(|_| ())?;
+        if configured.0 != revision {
+            let configuration = self.live_configuration();
+            let upstream = self.upstream.clone();
+            let replacement = ConfiguredImages::try_new(configuration, |configuration| {
+                ImageService::new(configuration, upstream)
+            })
+            .map_err(|_| ())?;
+            *configured = (revision, Arc::new(replacement));
+        }
+        Ok(configured.1.clone())
     }
 
     pub async fn handle(
@@ -122,7 +159,10 @@ impl NativeImages {
         };
 
         let cancellation = CancellationToken::new();
-        let request = match self.configured.borrow_dependent().parse(
+        let configured = self.current_configured().map_err(|_| {
+            ResponseError::from(ProtocolError::new(503, "image_configuration_unavailable"))
+        })?;
+        let request = match configured.borrow_dependent().parse(
             route,
             &parts.method,
             &parts.headers,
@@ -137,7 +177,7 @@ impl NativeImages {
         {
             return Err(ProtocolError::new(403, "model_not_allowed").into());
         }
-        let configuration = self.configuration();
+        let configuration = configured.borrow_owner();
         let client = headers::request_client(&parts.headers, codexone_execution::Transport::Images);
         let client_metadata = headers::client(
             &parts.headers,
@@ -152,7 +192,7 @@ impl NativeImages {
         let mut output = Box::pin(async_stream::stream! {
             let _ingress_permit = ingress_permit;
             let _cancel_on_drop = cancellation.clone().drop_guard();
-            let service = images.configured.borrow_dependent();
+            let service = configured.borrow_dependent();
             let mut selected = None;
             let result = service
                 .start_authorized(
@@ -164,7 +204,8 @@ impl NativeImages {
                         cancellation: &cancellation,
                     },
                     |request| async {
-                        let dispatch = images.admit(&execution, &authorization, request, &client_metadata, client).await?;
+                        let configuration = configured.borrow_owner().clone();
+                        let dispatch = images.admit(&execution, &authorization, request, &client_metadata, client, &configuration).await?;
                         if let Authorization::Managed(key) = &authorization {
                             let owner = &dispatch.execution.admission().owner;
                             selected = Some((key.id(), AccountIdentity {
@@ -273,6 +314,7 @@ impl NativeImages {
         request: ImageAdmission,
         headers: &HeaderMap,
         client: codexone_execution::RequestClient,
+        configuration: &ResponsesConfiguration,
     ) -> Result<ImageDispatch, ExecutionError> {
         let admission = StaticAdmissionRequest {
             client: Some(client),
@@ -295,7 +337,7 @@ impl NativeImages {
                 let managed = self.managed.as_ref().ok_or(ExecutionError::Unauthorized)?;
                 let updated;
                 let managed = if let Some(snapshot) = managed.snapshot() {
-                    updated = managed.versioned(self.configuration(), &snapshot)?;
+                    updated = managed.versioned(configuration, &snapshot)?;
                     &updated
                 } else {
                     managed.as_ref()

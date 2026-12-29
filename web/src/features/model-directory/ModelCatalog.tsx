@@ -20,11 +20,15 @@ export function ModelCatalog({
   row,
   history,
   busy,
+  csrf,
+  onImageConfigured,
 }: {
   directory: Directory;
   row: (item: Model) => ReactNode;
   history?: () => void;
   busy: boolean;
+  csrf?: string;
+  onImageConfigured?: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -43,9 +47,7 @@ export function ModelCatalog({
       {imageModels.length === 0 && imageCapableHosts.length > 0 && (
         <Alert color="violet" title="发现图片能力，但服务尚未配置图片模型">
           {imageCapableHosts.map((item) => item.id).join("、")}{" "}
-          已声明支持图片工具。 请在服务的私有账号池配置中增加
-          `imageGeneration`，填写图片模型
-          ID、估算费率和默认模型，完成配置检查并重启网关。重启后，访问密钥编辑器才会出现“图片生成与参考图编辑”开关。已有
+          已声明支持图片工具。确认图片模型、估算费率和并发上限后，可以在线写入服务状态。已有
           Key 不会自动获得图片权限。
           <Button
             size="xs"
@@ -62,6 +64,9 @@ export function ModelCatalog({
         models={imageCapableHosts}
         opened={wizardOpen}
         onClose={() => setWizardOpen(false)}
+        revision={directory.revision}
+        csrf={csrf}
+        onSaved={onImageConfigured}
       />
       <Group justify="space-between" gap="xs">
         <Group gap="xs">

@@ -146,7 +146,7 @@ impl DataPlane {
         Ok(Self {
             validators: catalog::Validators::default(),
             images: Arc::new(NativeImages::new(
-                configuration,
+                configuration.clone(),
                 base.parse().map_err(|_| ())?,
                 upstream_authorization.as_ref(),
                 upstream.clone(),
@@ -182,6 +182,10 @@ impl DataPlane {
 
     fn configuration(&self) -> &ResponsesConfiguration {
         self.images.configuration()
+    }
+
+    fn live_configuration(&self) -> ResponsesConfiguration {
+        self.images.current_configuration()
     }
 
     pub async fn handle(
@@ -246,9 +250,10 @@ impl DataPlane {
                 )
                 .await?;
                 let snapshot = self.managed.as_deref().and_then(ManagedRoute::snapshot);
+                let configuration = self.live_configuration();
                 if let Some(tag) =
                     self.validators
-                        .hint(self.configuration(), snapshot.as_deref(), key.as_ref())
+                        .hint(&configuration, snapshot.as_deref(), key.as_ref())
                 {
                     response.headers_mut().insert("x-models-etag", tag);
                 }
@@ -283,7 +288,7 @@ impl DataPlane {
         request_id: &str,
         pending: FlushDeliveries,
     ) -> Result<Reply, ResponseError> {
-        let configuration = self.configuration();
+        let configuration = self.live_configuration();
         let spend = incoming.uri().path() == "/v1/usage/me";
         let endpoint = incoming
             .uri()
@@ -357,7 +362,7 @@ impl DataPlane {
                 None,
             )?;
             let mut document = catalog::document(
-                configuration,
+                &configuration,
                 models,
                 incoming.uri(),
                 authorization.as_ref(),
@@ -437,7 +442,7 @@ impl DataPlane {
             static_authorization,
             key_id,
         } = context;
-        let configuration = self.configuration();
+        let configuration = self.live_configuration();
         let (parts, incoming) = incoming.into_parts();
         let declared_length = incoming.size_hint().exact();
         let ingress_began = Instant::now();
@@ -513,7 +518,7 @@ impl DataPlane {
                 ingress_began.elapsed(),
             );
         }
-        let image_ids = image_ids(configuration);
+        let image_ids = image_ids(&configuration);
         let mut request = protocol::Request::parse(
             &body,
             if compact {
@@ -521,7 +526,7 @@ impl DataPlane {
             } else {
                 protocol::Mode::Generation
             },
-            image_models(configuration, &image_ids),
+            image_models(&configuration, &image_ids),
         )?;
         crate::diagnostics::request_shape(request_id, "http", body.len(), &request);
         drop(body);
@@ -552,7 +557,7 @@ impl DataPlane {
         }
         let began = Instant::now();
         let (mut admission, usage, reasoning_context) = prepare_admission(
-            configuration,
+            &configuration,
             models,
             &image_ids,
             &request,
@@ -616,7 +621,7 @@ impl DataPlane {
         };
         let hint = if client_sse && !stream_compaction {
             self.validators
-                .hint(configuration, snapshot.as_deref(), authorization.as_ref())
+                .hint(&configuration, snapshot.as_deref(), authorization.as_ref())
         } else {
             None
         };
@@ -633,7 +638,7 @@ impl DataPlane {
                 let key_id = key.id().to_owned();
                 let updated;
                 let route = if let Some(snapshot) = &snapshot {
-                    updated = managed.versioned(configuration, snapshot)?;
+                    updated = managed.versioned(&configuration, snapshot)?;
                     &updated
                 } else {
                     managed.as_ref()

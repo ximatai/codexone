@@ -3200,6 +3200,39 @@ fn directory_updates_apply_to_native_ws_and_http_bridge_without_repricing_admitt
     assert_eq!(options["supportsWebsockets"], true);
     assert_eq!(options["catalogRevision"], 2);
     assert_eq!(options["models"], json!(["synth-alt"]));
+    let (status, enabled_images) = manage(
+        "PUT",
+        "/api/models/images",
+        Some(json!({
+            "revision": 2,
+            "enabled": true,
+            "defaultModel": "synth-image",
+            "models": [{"id": "synth-image", "inputMicrosPerMillion": 7, "outputMicrosPerMillion": 11}],
+            "imageConcurrency": 1,
+        })),
+    );
+    assert_eq!(status, 200, "{enabled_images}");
+    assert_eq!(enabled_images["imageModels"], json!(["synth-image"]));
+    assert_eq!(enabled_images["imageConcurrency"], 1);
+    assert_eq!(
+        manage("GET", "/api/keys/options", None).1["imageModels"],
+        json!(["synth-image"])
+    );
+    assert_eq!(
+        manage(
+            "PUT",
+            "/api/models/images",
+            Some(json!({
+                "revision": 2,
+                "enabled": true,
+                "defaultModel": "synth-image",
+                "models": [{"id": "synth-image", "inputMicrosPerMillion": 7, "outputMicrosPerMillion": 11}],
+                "imageConcurrency": 1,
+            })),
+        )
+        .0,
+        409
+    );
     assert_eq!(
         request(data, "GET", "/v1/models", Some(key), None).1["data"],
         json!([])

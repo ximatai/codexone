@@ -291,14 +291,14 @@ impl Catalog {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImageConfiguration {
     pub default_model: String,
     pub models: Vec<ImageModel>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub enum ImageSizePolicy {
     #[default]
@@ -306,7 +306,8 @@ pub enum ImageSizePolicy {
     Flexible3840,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImageModel {
     pub id: String,
     pub host_model: String,
