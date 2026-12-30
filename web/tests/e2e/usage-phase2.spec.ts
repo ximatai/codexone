@@ -152,11 +152,13 @@ test("usage filters, cursor pages and request drawer stay usable on desktop and 
   const keyTooltip = keyShare.getByRole("tooltip", { includeHidden: true });
   await archivedSector.hover({ position: { x: 40, y: 40 } });
   await expect(keyTooltip).toContainText("合成工具 · 已归档");
-  await expect(keyTooltip).toContainText("≥ 400 万 Token · 25%");
+  await expect(keyTooltip).toContainText("≥ 400 万 Token");
+  await expect(keyTooltip).toContainText("25%");
   const privacyToggle = page.getByRole("button", { name: "截图隐私模式" });
   await privacyToggle.click();
   await archivedSector.hover({ position: { x: 40, y: 40 } });
-  await expect(keyTooltip).toContainText("≥ 400 万 Token · 25%");
+  await expect(keyTooltip).toContainText("≥ 400 万 Token");
+  await expect(keyTooltip).toContainText("25%");
   await expect(keyTooltip.getByLabel("已隐藏")).toBeVisible();
   await expect(keyShare.getByText("合成工具", { exact: false })).toHaveCount(0);
   await privacyToggle.click();

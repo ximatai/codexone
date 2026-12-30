@@ -151,7 +151,7 @@ export function KeyUsageShare({
                               c="dimmed"
                               className={styles.keyShareTooltipTokens}
                             >
-                              {row.tokenLabel} Token
+                              {row.tokenLabel} Token ·
                             </Text>
                             <Text
                               size="sm"

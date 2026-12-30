@@ -110,6 +110,11 @@ test("overview keeps accessible trends, principal names, details and responsive 
         ],
       },
       "/api/session": { authenticated: true, csrf: "ac1_" + "a".repeat(43) },
+      "/api/runtime/maintenance": {
+        status: "ok",
+        active: false,
+        revision: 1,
+      },
       "/api/system": {
         service: "codexone",
         ready: true,
