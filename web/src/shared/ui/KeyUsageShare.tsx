@@ -1,5 +1,5 @@
 import { DonutChart } from "@mantine/charts";
-import { Box, Paper, Text, VisuallyHidden } from "@mantine/core";
+import { Box, Group, Paper, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { compactKeyTokens } from "../compact-count";
 import { PrivateName, usePrivacyMask } from "../privacy-mask";
@@ -126,21 +126,42 @@ export function KeyUsageShare({
                         : undefined;
                     if (!active || !row) return null;
                     return (
-                      <Paper withBorder p="xs" shadow="sm" role="tooltip">
-                        <Text
-                          size="xs"
-                          className={styles.keyShareName}
-                          maw={200}
-                        >
-                          {row.keyID === null ? (
-                            row.name
-                          ) : (
-                            <PrivateName>{row.name}</PrivateName>
-                          )}
-                        </Text>
-                        <Text size="sm" fw={600}>
-                          {row.tokenLabel} Token · {shareLabel(row.ratio)}
-                        </Text>
+                      <Paper
+                        withBorder
+                        p="sm"
+                        shadow="sm"
+                        role="tooltip"
+                        className={styles.keyShareTooltip}
+                      >
+                        <Stack gap={4}>
+                          <Text
+                            size="sm"
+                            fw={650}
+                            className={styles.keyShareTooltipName}
+                          >
+                            {row.keyID === null ? (
+                              row.name
+                            ) : (
+                              <PrivateName>{row.name}</PrivateName>
+                            )}
+                          </Text>
+                          <Group justify="space-between" gap="md" wrap="nowrap">
+                            <Text
+                              size="sm"
+                              c="dimmed"
+                              className={styles.keyShareTooltipTokens}
+                            >
+                              {row.tokenLabel} Token
+                            </Text>
+                            <Text
+                              size="sm"
+                              fw={700}
+                              className={styles.keyShareTooltipPercent}
+                            >
+                              {shareLabel(row.ratio)}
+                            </Text>
+                          </Group>
+                        </Stack>
                       </Paper>
                     );
                   },

@@ -1,7 +1,15 @@
 import { HeaderSlot } from "../shared/header-slot";
 import { AttentionNavigation } from "../shared/attention-navigation";
 import styles from "./Workspace.module.css";
-import { ActionIcon, Burger, Drawer, Group, Stack, Text } from "@mantine/core";
+import {
+  ActionIcon,
+  Burger,
+  Drawer,
+  Group,
+  Stack,
+  Text,
+  Tooltip,
+} from "@mantine/core";
 import {
   IconBrandGithub,
   IconLayoutDashboard,
@@ -16,6 +24,12 @@ import {
 } from "@tabler/icons-react";
 import { NavLink, useLocation } from "react-router";
 import { useEffect, useState, type ReactNode } from "react";
+import { fetchSession } from "../shared/management";
+import {
+  checkUpdate,
+  fetchMaintenance,
+  versionComparison,
+} from "../features/system-status/maintenance-api";
 const links = [
   { path: "/", title: "服务概览", icon: IconLayoutDashboard },
   { path: "/accounts", title: "订阅账号", icon: IconUsers },
@@ -39,6 +53,33 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
   });
   const location = useLocation();
   const [critical, setCritical] = useState(false);
+  const [installedVersion, setInstalledVersion] = useState<string | null>(null);
+  const [latestRelease, setLatestRelease] = useState<string | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchSession(controller.signal)
+      .then((session) =>
+        fetchMaintenance(controller.signal).then((status) => ({
+          session,
+          status,
+        })),
+      )
+      .then(({ session, status }) => {
+        setInstalledVersion(status.version);
+        if (status.version) return checkUpdate(session.csrf);
+        return null;
+      })
+      .then((tag) => {
+        if (tag) setLatestRelease(tag);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  const hasNewRelease = !!(
+    installedVersion &&
+    latestRelease &&
+    versionComparison(installedVersion, latestRelease) === "有新版本"
+  );
   useEffect(() => setOpened(false), [location.pathname]);
   const toggleLabel = collapsed ? "展开侧栏" : "收起侧栏";
   function toggleSidebar() {
@@ -74,20 +115,39 @@ export function WorkspaceFrame({ children }: { children: ReactNode }) {
     </Stack>
   );
   const githubLink = (
-    <ActionIcon
-      className={styles.githubLink}
-      component="a"
-      href="https://github.com/ximatai/codexone"
-      target="_blank"
-      rel="noreferrer"
-      variant="subtle"
-      color="gray"
-      size={44}
-      aria-label="在新标签页打开 CodexOne 的 GitHub 仓库"
-      title="在新标签页打开 CodexOne 的 GitHub 仓库"
+    <Tooltip
+      label={
+        installedVersion
+          ? `CodexOne v${installedVersion}${latestRelease ? ` · ${versionComparison(installedVersion, latestRelease)}` : ""}`
+          : "在新标签页打开 CodexOne 的 GitHub 仓库"
+      }
+      position="right"
     >
-      <IconBrandGithub size={21} aria-hidden="true" />
-    </ActionIcon>
+      <ActionIcon
+        className={styles.githubLink}
+        component="a"
+        href="https://github.com/ximatai/codexone"
+        target="_blank"
+        rel="noreferrer"
+        variant="subtle"
+        color="gray"
+        size={44}
+        aria-label="在新标签页打开 CodexOne 的 GitHub 仓库"
+        title={
+          installedVersion
+            ? `CodexOne v${installedVersion}`
+            : "在新标签页打开 CodexOne 的 GitHub 仓库"
+        }
+      >
+        <IconBrandGithub size={21} aria-hidden="true" />
+        {hasNewRelease && (
+          <span
+            className={styles.releaseDot}
+            aria-label={`发现新版本 ${latestRelease}`}
+          />
+        )}
+      </ActionIcon>
+    </Tooltip>
   );
   return (
     <AttentionNavigation.Provider value={setCritical}>

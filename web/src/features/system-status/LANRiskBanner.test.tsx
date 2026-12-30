@@ -1,10 +1,13 @@
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "../../../tests/render";
 import { LANRiskBanner } from "./LANRiskBanner";
 import { fetchSystemStatus } from "./api";
 vi.mock("./api", () => ({ fetchSystemStatus: vi.fn() }));
-afterEach(() => vi.resetAllMocks());
+afterEach(() => {
+  vi.resetAllMocks();
+  window.localStorage.clear();
+});
 it("shows the persistent risk text and documentation for LAN HTTP", async () => {
   vi.mocked(fetchSystemStatus).mockResolvedValue({
     service: "codexone",
@@ -22,7 +25,24 @@ it("shows the persistent risk text and documentation for LAN HTTP", async () => 
     "href",
     expect.stringContaining("#局域网-http-风险"),
   );
-  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "不再显示" })).toBeInTheDocument();
+});
+it("remembers a dismissed banner in local storage", async () => {
+  vi.mocked(fetchSystemStatus).mockResolvedValue({
+    service: "codexone",
+    ready: true,
+    checks: [],
+    transportMode: "lan_http",
+  });
+  const view = render(<LANRiskBanner />);
+  fireEvent.click(await screen.findByRole("button", { name: "不再显示" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(window.localStorage.getItem("codexone.lan-http-risk-dismissed")).toBe(
+    "true",
+  );
+  view.unmount();
+  render(<LANRiskBanner />);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 it.each(["loopback", undefined] as const)(
   "omits the banner for existing mode %s",

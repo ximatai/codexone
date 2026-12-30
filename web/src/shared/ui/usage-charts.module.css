@@ -50,6 +50,27 @@
 .keyShareTokens {
   color: var(--mantine-color-dimmed);
 }
+.keyShareTooltip {
+  width: 220px;
+  max-width: min(220px, calc(100vw - 32px));
+  box-sizing: border-box;
+}
+.keyShareTooltipName,
+.keyShareTooltipTokens,
+.keyShareTooltipPercent {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.keyShareTooltipName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.keyShareTooltipTokens {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @media (max-width: 767px) {
   .chartCard {
     padding: var(--mantine-spacing-sm);
