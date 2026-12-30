@@ -281,6 +281,17 @@ it("labels a lone weekly primary window by its duration", async () => {
   expect(screen.queryByText("5 小时额度", { exact: true })).toBeNull();
 });
 
+it("rounds fractional quota percentages in the account card", async () => {
+  const fixture = observationFixture();
+  fixture.quota.limits[0].primary.usedPercent = 3.6363636363636362;
+  vi.mocked(api.fetchAccounts).mockResolvedValue([
+    { ...account, observability: observations.parseObservability(fixture) },
+  ]);
+  render(<AccountManagement />);
+  expect(await screen.findByText("剩余 96%", { exact: true })).toBeVisible();
+  expect(screen.queryByText(/96\.363636/)).toBeNull();
+});
+
 it("shows unavailable quota before elapsed freshness for an account with no successful observation", async () => {
   vi.mocked(sessions.fetchSession).mockResolvedValue({
     csrf: "synthetic-csrf",

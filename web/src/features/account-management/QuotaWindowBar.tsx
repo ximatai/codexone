@@ -61,6 +61,7 @@ export function QuotaWindowBar({
       : null;
   const remaining =
     value?.usedPercent == null ? null : Math.max(0, 100 - value.usedPercent);
+  const displayPercent = (percent: number) => Math.round(percent);
   const track = remaining !== null && (
     <div className={styles.quotaTrack}>
       <Progress
@@ -95,8 +96,8 @@ export function QuotaWindowBar({
         remaining === null
           ? "比例未提供"
           : showUsed
-            ? `已用 ${value?.usedPercent}%`
-            : `剩余 ${remaining}%`
+            ? `已用 ${displayPercent(value?.usedPercent ?? 0)}%`
+            : `剩余 ${displayPercent(remaining ?? 0)}%`
       }
     />
   );
@@ -157,7 +158,7 @@ export function QuotaWindowBar({
         <div className={styles.quotaMetrics}>
           <Text>{usage}</Text>
           {trend && remaining !== null && (
-            <Text>剩余 {Number(remaining.toFixed(2))}%</Text>
+            <Text>剩余 {displayPercent(remaining)}%</Text>
           )}
         </div>
         {track}
@@ -192,7 +193,7 @@ export function QuotaWindowBar({
               aria-label={`${trend.expanded ? "收起" : "查看"}${title}趋势`}
               aria-expanded={trend.expanded}
               aria-controls={trend.controls}
-              title={`剩余 ${Number(remaining.toFixed(2))}%`}
+              title={`剩余 ${displayPercent(remaining)}%`}
               onClick={trend.toggle}
             >
               <span aria-hidden="true">
