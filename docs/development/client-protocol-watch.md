@@ -16,6 +16,10 @@
 
 ## 待验证的客户端变化
 
+- Codex CLI 0.181.0-alpha.34 是当前公开预发布观察版本。它继续强化 Responses Lite 工具包、WebSocket 错误来源和服务端 Retry-After 处理。正式兼容基线仍为 0.180.0，在 0.181.0 进入稳定版前不自动改变内置目录版本。
+- Astra/Lite 验收必须保持 `additional_tools`、`custom_tool_call`、`custom_tool_call_output`、`collaboration` namespace 及显式空 `tools` 的区别。代理层不得因默认值或缓存规范化改变客户端发出的工具结构。
+- `response.incomplete` 携带 usage 时按终态结算，不得因为客户端重试策略被网关改写为可重放的流错误。Retry-After 仍按 HTTP 头、SSE 失败 envelope 和 WS 内外层 headers 分别验收。
+
 - GIF 工具参数受客户端门控。使用启用 GIF 的客户端分别验收原生生成和参考图编辑，检查实际格式。客户端附件存储可能返回文件引用，出现兼容问题时再核对文件归属和访问范围。 [GIF 请求源码](https://github.com/openai/codex/blob/1f1f6ebb6c156d5ab1d4745155f340b897b24f02/codex-rs/codex-api/src/images.rs) · [稳定版图片工具](https://github.com/openai/codex/blob/ce21072c90d32c40af7a55b60b2fb35c84a43a6a/codex-rs/ext/image-generation/src/tool.rs#L266)
 - CLI 0.180.0 按活跃账号和 provider 决定是否显示 ChatGPT 账号分析入口。网关月度费用使用 `/status`，已验收其 RPC，实际终端的 `/usage` 和 `/status` 呈现待复核。 [上游变更](https://github.com/openai/codex/pull/69005)
 - CLIProxyAPI 与 Sub2API 已加入可选视频上传和 `video_read` 桥接。若后续需要接入，先确认文件访问归属、暂存容量、清理时机和按轮结算。 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI/pull/9106) · [Sub2API](https://github.com/Wei-Shaw/sub2api/releases/tag/v0.2.30)

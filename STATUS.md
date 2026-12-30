@@ -4,7 +4,7 @@
 
 ## 版本与能力
 
-当前稳定版本为 **[v1.26.86](https://github.com/ximatai/codexone/releases/tag/v1.26.86)**（2026-12-29），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
+当前稳定版本为 **[v1.26.88](https://github.com/ximatai/codexone/releases/tag/v1.26.88)**（2026-12-30），核心数据库 schema v19。镜像发布在 GHCR `ghcr.io/ximatai/codexone`（Linux amd64），附来源证明。也可以从源码构建。
 
 v1.26.86 支持在上游未声明 `imageGeneration` 时手动配置图片能力，保存继续使用 revision 冲突保护，且不会自动授权 Key。已有能力声明的在线配置向导保持不变。
 

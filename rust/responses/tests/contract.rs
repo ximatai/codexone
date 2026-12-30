@@ -194,6 +194,52 @@ fn distinct_references_and_affinity_hints_cannot_grant_each_other() {
 }
 
 #[test]
+fn responses_lite_tools_and_collaboration_namespace_survive_normalization() {
+    let body = br#"{"model":"synthetic","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent"}]}]},{"type":"message","role":"developer","content":"keep this instruction"},{"type":"custom_tool_call","call_id":"call_a","name":"spawn_agent","input":"{}"},{"type":"custom_tool_call_output","call_id":"call_a","output":"done"}],"stream":true}"#;
+    let request = Request::parse(body, Mode::Generation, None).unwrap();
+    assert!(request.uses_responses_lite);
+    let upstream = request
+        .into_upstream_document(Contract::CodexSubscription, false)
+        .unwrap();
+    assert!(upstream.get("tools").is_none());
+    assert_eq!(
+        upstream.get("input").unwrap().encode(true),
+        br#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"collaboration","tools":[{"type":"function","name":"spawn_agent"}]}]},{"type":"message","role":"developer","content":"keep this instruction"},{"type":"custom_tool_call","call_id":"call_a","name":"spawn_agent","input":"{}"},{"type":"custom_tool_call_output","call_id":"call_a","output":"done"}]"#
+    );
+}
+
+#[test]
+fn explicit_empty_tools_remains_distinct_from_responses_lite_default() {
+    let lite = Request::parse(
+        br#"{"model":"synthetic","input":[{"type":"additional_tools","tools":[]}]}"#,
+        Mode::Generation,
+        None,
+    )
+    .unwrap();
+    assert!(lite
+        .into_upstream_document(Contract::CodexSubscription, false)
+        .unwrap()
+        .get("tools")
+        .is_none());
+
+    let explicit = Request::parse(
+        br#"{"model":"synthetic","input":"x","tools":[]}"#,
+        Mode::Generation,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        explicit
+            .into_upstream_document(Contract::CodexSubscription, false)
+            .unwrap()
+            .get("tools")
+            .unwrap()
+            .encode(true),
+        br#"[]"#
+    );
+}
+
+#[test]
 fn turn_state_and_model_permissions_are_bound_to_trusted_configuration() {
     let body = br#"{"model":"synthetic","input":"x","client_metadata":{"x-codex-turn-state":"state"},"reasoning":{"effort":"high"}}"#;
     let request = Request::parse(body, Mode::Generation, None).unwrap();

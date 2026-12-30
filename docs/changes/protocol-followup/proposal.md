@@ -1,6 +1,6 @@
 # Codex 协议跟进
 
-对齐 Codex CLI 0.180.0 及当前主线源码中的受控请求头策略，并在现有模型目录诊断中展示网关实际支持的 Responses 协议能力。
+对齐 Codex CLI 0.180.0 及当前主线源码中的受控请求头策略，并在现有模型目录诊断中展示网关实际支持的 Responses 协议能力。跟踪 0.181.0-alpha 系列时，补强 Responses Lite、Astra 工具包和终态重试语义的回归边界。
 
 ## 变更
 
@@ -8,6 +8,8 @@
 - 窗口、父线程、turn state 以及其他已支持的会话字段继续按原策略转发。
 - 模型目录兼容性报告增加协议诊断，展示客户端版本、HTTP/SSE/WebSocket、轮次续接、增量工具集、压缩、预热和 usage 能力。
 - 增加连续轮次在保持 `previous_response_id` 的同时变更工具集的回归覆盖。
+- 保持 `additional_tools`、`custom_tool_call`、`custom_tool_call_output` 和 `collaboration` namespace 的结构，不因默认字段或缓存规范化改变上游请求。
+- 保持显式空 `tools` 与缺省 `tools` 的区别，带 usage 的 `response.incomplete` 按终态结算。
 
 ## 取舍与影响
 
